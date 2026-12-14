@@ -58,6 +58,7 @@ from .source_set import (
     PathspecMagicError,
     Snapshot,
     group_go_packages_by_module,
+    is_exclusion_value,
     module_relative,
     narrow_files,
     parse_git_diff_names,
@@ -925,12 +926,25 @@ _MARKER_RE = re.compile(
     r"(?:no-report|parse-skip|nil-return|long-comment|test-skip|dup-ok):"
 )
 
-# A gated file whose additions the host could not enumerate. The gate cannot
-# decide, so it asks - never a silent allow (the whole point of the wall).
-_UNCLASSIFIED = (
-    "cannot classify what this edit adds (register paste, move, or unrecognized"
-    " operation): {rel}"
+# Pre: unverified must block before any ask; post: a policy result outranks a gap that only warns.
+_PRE_PRECEDENCE = (
+    hookproto.OutcomeKind.VIOLATION,
+    hookproto.OutcomeKind.UNVERIFIED,
+    hookproto.OutcomeKind.APPROVAL_REQUIRED,
 )
+_POST_PRECEDENCE = (
+    hookproto.OutcomeKind.VIOLATION,
+    hookproto.OutcomeKind.UNVERIFIED,
+)
+# The tool each host's agent replaces a whole file with; Codex has none.
+_GATE_WRITERS = {
+    "edit": "`write`",
+    "write": "`write`",
+    "Edit": "Write",
+    "MultiEdit": "Write",
+    "Write": "Write",
+    "apply_patch": None,
+}
 
 
 def _run_hook() -> int:
@@ -1073,23 +1087,26 @@ def _hook_outcome(event: hookproto.Event) -> hookproto.Outcome:
         groups.setdefault(repository, []).append(target)
     outcomes: list[tuple[str, hookproto.Outcome]] = []
     for repository, targets in groups.items():
-        label = str(repository.root) if repository.root is not None else ", ".join(str(t.path) for t in targets)
+        label = (
+            str(repository.root) if repository.root is not None
+            else ", ".join(str(target.path) for target in targets)
+        )
         outcome = _hook_event_outcome(repository, replace(event, targets=tuple(targets)))
         outcomes.append((label, outcome))
+
+    def labelled(label: str, text: str) -> str:
+        return f"{label}:\n{text}" if len(groups) > 1 else text
+
+    precedence = _PRE_PRECEDENCE if event.phase == hookproto.PRE else _POST_PRECEDENCE
     kinds = {outcome.kind for _label, outcome in outcomes}
-    if hookproto.OutcomeKind.VIOLATION in kinds:
-        kind = hookproto.OutcomeKind.VIOLATION
-    elif hookproto.OutcomeKind.UNVERIFIED in kinds:
-        kind = hookproto.OutcomeKind.UNVERIFIED
-    elif hookproto.OutcomeKind.APPROVAL_REQUIRED in kinds:
-        kind = hookproto.OutcomeKind.APPROVAL_REQUIRED
-    else:
+    kind = next((candidate for candidate in precedence if candidate in kinds), None)
+    if kind is None:
         return hookproto.Outcome(hookproto.OutcomeKind.ALLOW)
-    reasons = [
-        f"{label}:\n{outcome.reason}" if len(groups) > 1 else outcome.reason
-        for label, outcome in outcomes if outcome.reason
+    reasons = [labelled(label, outcome.reason) for label, outcome in outcomes if outcome.reason]
+    unverified = [
+        labelled(label, outcome.unverified) for label, outcome in outcomes if outcome.unverified
     ]
-    return hookproto.Outcome(kind, "\n".join(reasons))
+    return hookproto.Outcome(kind, "\n".join(reasons), "\n".join(unverified))
 
 
 def _hook_event_outcome(
@@ -1120,6 +1137,7 @@ def _post_unverified_outcome(
             f"Tackbox verification did not complete: {outcome.reason}",
             "Do not repeat the mutation; dev.py check remains required.",
         )),
+        outcome.unverified,
     )
 
 def _hook_event_outcome_inner(
@@ -1156,17 +1174,15 @@ def _claude_event(phase: str, event: dict) -> hookproto.Event:
     if not isinstance(tool, str):
         return hookproto.Event(
             phase=phase,
-            cwd=cwd,
             tool="",
             unknown="Claude Code supplied a non-string tool name",
         )
     if tool not in _HOOK_TOOLS:
-        return hookproto.Event(phase=phase, cwd=cwd, tool=tool)
+        return hookproto.Event(phase=phase, tool=tool)
     tool_input = event.get("tool_input")
     if not isinstance(tool_input, dict):
         return hookproto.Event(
             phase=phase,
-            cwd=cwd,
             tool=tool,
             unknown="Claude Code supplied a non-object tool input",
         )
@@ -1174,82 +1190,75 @@ def _claude_event(phase: str, event: dict) -> hookproto.Event:
     if not isinstance(file_path, str) or not file_path:
         return hookproto.Event(
             phase=phase,
-            cwd=cwd,
             tool=tool,
-            unknown="Claude Code supplied a non-empty string file path",
+            unknown="Claude Code supplied no non-empty string file path",
         )
     try:
-        target = _claude_target(Path(file_path), tool, tool_input, cwd)
+        target = _claude_target(Path(file_path), tool, tool_input, cwd, phase)
     except hookproto.HookProtocolError as e:
         # no-report: malformed Claude tool input must deny before execution
         return hookproto.Event(
             phase=phase,
-            cwd=cwd,
             tool=tool,
             unknown=f"Claude Code supplied malformed {tool} input: {e}",
         )
-    return hookproto.Event(phase=phase, cwd=cwd, tool=tool, targets=(target,))
+    return hookproto.Event(phase=phase, tool=tool, targets=(target,))
 
 
 def _claude_target(
-    path: Path, tool: str, tool_input: dict, cwd: object
+    path: Path, tool: str, tool_input: dict, cwd: object, phase: str
 ) -> hookproto.Target:
     """Validate Claude fields through the same strict protocol as OMP."""
     if not path.is_absolute():
         if not isinstance(cwd, str) or not Path(cwd).is_absolute():
             raise hookproto.HookProtocolError("relative Claude file path requires an absolute cwd")
         path = Path(cwd) / path
+    target: dict[str, object] = {"path": str(path), "expectedPresent": True}
     if tool == "Write":
-        target = {
-            "path": str(path),
-            "op": hookproto.WRITE,
-            "expectedPresent": True,
-            "content": _claude_string(tool_input, "content", "Write"),
-        }
+        target["op"] = hookproto.WRITE
+        if phase == hookproto.PRE:
+            target["content"] = _claude_string(tool_input, "content", "Write")
+        elif "content" in tool_input:
+            _claude_string(tool_input, "content", "Write")
         protocol_tool = hookproto.WRITE
-    elif tool == "MultiEdit":
-        edits = tool_input.get("edits", [])
-        if not isinstance(edits, list):
-            raise hookproto.HookProtocolError("Claude Code MultiEdit edits must be a list")
-        added: list[str] = []
-        removed: list[str] = []
-        for index, edit in enumerate(edits):
-            if not isinstance(edit, dict):
-                raise hookproto.HookProtocolError(
-                    f"Claude Code MultiEdit edits[{index}] must be an object"
-                )
-            added.append(_claude_string(edit, "new_string", f"MultiEdit edits[{index}]"))
-            removed.append(_claude_string(edit, "old_string", f"MultiEdit edits[{index}]"))
-        target = {
-            "path": str(path),
-            "op": hookproto.EDIT,
-            "expectedPresent": True,
-            "added": added,
-            "removed": removed,
-        }
-        protocol_tool = hookproto.EDIT
     else:
-        target = {
-            "path": str(path),
-            "op": hookproto.EDIT,
-            "expectedPresent": True,
-            "added": [_claude_string(tool_input, "new_string", "Edit")],
-            "removed": [_claude_string(tool_input, "old_string", "Edit")],
-        }
+        added = [new for new in _claude_new_strings(tool, tool_input) if new]
+        target["op"] = hookproto.EDIT
+        if phase == hookproto.POST and added:
+            target["added"] = added
         protocol_tool = hookproto.EDIT
-    request = {
-        "phase": hookproto.PRE,
-        "cwd": cwd,
-        "tool": protocol_tool,
-        "targets": [target],
-    }
+    request = {"phase": phase, "tool": protocol_tool, "targets": [target]}
     return hookproto.parse_request(request).targets[0]
 
 
+def _claude_new_strings(tool: str, tool_input: dict) -> list[str]:
+    """Each replacement's new_string, once every field of the call is valid."""
+    if tool != "MultiEdit":
+        return [_claude_edit(tool_input, "Edit")]
+    edits = tool_input.get("edits")
+    if not isinstance(edits, list) or not edits:
+        raise hookproto.HookProtocolError("Claude Code MultiEdit edits must be a non-empty list")
+    result = []
+    for index, edit in enumerate(edits):
+        if not isinstance(edit, dict):
+            raise hookproto.HookProtocolError(
+                f"Claude Code MultiEdit edits[{index}] must be an object"
+            )
+        result.append(_claude_edit(edit, f"MultiEdit edits[{index}]"))
+    return result
+
+
+def _claude_edit(values: dict, label: str) -> str:
+    _claude_string(values, "old_string", label)
+    new = _claude_string(values, "new_string", label)
+    if type(values.get("replace_all", False)) is not bool:
+        raise hookproto.HookProtocolError(f"Claude Code {label}.replace_all must be a boolean")
+    return new
+
+
 def _claude_string(values: dict, key: str, label: str) -> str:
-    """Return an optional Claude string while rejecting a supplied non-string."""
     if key not in values:
-        return ""
+        raise hookproto.HookProtocolError(f"Claude Code {label}.{key} is missing")
     value = values[key]
     if not isinstance(value, str):
         raise hookproto.HookProtocolError(f"Claude Code {label}.{key} must be a string")
@@ -1321,49 +1330,61 @@ def _hook_pre_decision(
     root: Path, event: hookproto.Event
 ) -> hookproto.Outcome:
     """Classify a Pre mutation; typed policy failures reach the shared boundary."""
-    reasons = _pre_gate_reasons(root, event)
-    if event.targets and not all(_same_path(target.path, root / approvals.FILENAME)
-                                 for target in event.targets):
-        debt = _hook_session_report(root)
-        fix_files = {u.file for u in debt.uncovered} | set(debt.unresolvable)
-        fix_files.update(approvals.split_address(o.entry.address)[0] for o in debt.orphans)
-        fix_files.add(approvals.FILENAME)
-        if not debt.ok() and any(_hook_rel_strict(target.path, root) not in fix_files
-                                 for target in event.targets):
-            results, _warnings, _orphans = _hook_lint_results(
-                root, None, {u.file: None for u in debt.uncovered}, no_cache=True,
-            ) if debt.uncovered else ([], [], [])
-            return hookproto.Outcome(
-                hookproto.OutcomeKind.VIOLATION,
-                "\n".join([*approvals.render_blocks(debt, _located(results or [], root)), *reasons]),
-            )
-    if reasons:
-        return hookproto.Outcome(
-            hookproto.OutcomeKind.APPROVAL_REQUIRED,
-            "\n".join(reasons),
+    refusals, asks = _pre_gates(root, event)
+    debt, gaps = _pre_debt(root, event)
+    if debt or refusals:
+        return _with_gaps(
+            hookproto.Outcome(hookproto.OutcomeKind.VIOLATION, "\n".join([*debt, *refusals, *asks])),
+            gaps,
         )
+    if asks:
+        return hookproto.Outcome(hookproto.OutcomeKind.APPROVAL_REQUIRED, "\n".join(asks))
     return hookproto.Outcome(hookproto.OutcomeKind.ALLOW)
 
 
-def _pre_gate_reasons(root: Path, event: hookproto.Event) -> list[str]:
-    """Return every user-approvable gate in deterministic target order."""
-    reasons: list[str] = []
+def _pre_debt(root: Path, event: hookproto.Event) -> tuple[list[str], tuple[str, ...]]:
+    """Session debt lines that block this call, and any linter failure met naming their rules."""
+    if all(_same_path(target.path, root / approvals.FILENAME) for target in event.targets):
+        return [], ()
+    debt = _hook_session_report(root)
+    if debt.ok():
+        return [], ()
+    fix_files = {u.file for u in debt.uncovered} | set(debt.unresolvable)
+    fix_files.update(approvals.split_address(o.entry.address)[0] for o in debt.orphans)
+    fix_files.add(approvals.FILENAME)
+    if all(_hook_rel_strict(target.path, root) in fix_files for target in event.targets):
+        return [], ()
+    results: list[EngineResult] = []
+    if debt.uncovered:
+        results = _hook_lint_results(
+            root, None, {u.file: None for u in debt.uncovered}, no_cache=True,
+        )[0] or []
+    findings, _broken, gaps = _checked_findings(results, root)
+    return approvals.render_blocks(debt, findings), gaps
+
+
+def _pre_gates(root: Path, event: hookproto.Event) -> tuple[list[str], list[str]]:
+    """Gate refusals and user-approvable asks, each in deterministic target order."""
+    refusals: list[str] = []
+    asks: list[str] = []
     ordinary: list[str] = []
     for target in event.targets:
         if _target_removes_root_dev_py(root, target):
-            reasons.append(
-                "remove or move root dev.py (disables the tackbox hook): dev.py"
-            )
-        gate = _gated_file(root, target.path)
-        if gate is not None:
-            reason = _named_gate_ask(gate, root, target)
-            if reason is not None:
-                reasons.append(reason)
-            continue
+            asks.append("remove or move root dev.py (disables the tackbox hook): dev.py")
         rel = _hook_rel_strict(target.path, root)
-        ordinary.append(rel)
+        gate = _gated_file(rel)
+        if gate is None:
+            ordinary.append(rel)
+            continue
+        refusal = _gate_refusal(event.tool, rel, target)
+        if refusal is not None:
+            refusals.append(refusal)
+            continue
+        ask = _gate_ask(gate, rel, _gained_lines(target))
+        if ask is not None:
+            asks.append(ask)
     if not ordinary:
-        return reasons
+        return refusals, asks
     try:
         attrs = resolve_attributes(root, ordinary)
     except (
@@ -1376,10 +1397,10 @@ def _pre_gate_reasons(root: Path, event: hookproto.Event) -> list[str]:
     for rel in ordinary:
         excluded = attrs.get(rel)
         if excluded:
-            reasons.append(
+            asks.append(
                 f"edit attribute-excluded file ({', '.join(excluded)}): {rel}"
             )
-    return reasons
+    return refusals, asks
 
 
 def _removes_root_dev_py(root: Path, event: hookproto.Event) -> bool:
@@ -1396,13 +1417,12 @@ def _target_removes_root_dev_py(root: Path, target: hookproto.Target) -> bool:
     )
 
 
-def _gated_file(root: Path, path: Path) -> str | None:
-    """Which named gate owns `path` - the approval manifest, the reporters file, or
-    a `.gitattributes` - or None for an ordinary file. Attributes govern their
-    subtree, so a `.gitattributes` in any directory gates; root-only would be a
-    hole. The two `.tackbox/` files are root-only: a same-named file elsewhere
-    does not participate."""
-    rel = _hook_rel_strict(path, root)
+def _gated_file(rel: str) -> str | None:
+    """Which named gate owns repo-relative `rel` - the approval manifest, the
+    reporters file, or a `.gitattributes` - or None for an ordinary file.
+    Attributes govern their subtree, so a `.gitattributes` in any directory gates;
+    root-only would be a hole. The two `.tackbox/` files are root-only: a
+    same-named file elsewhere does not participate."""
     if rel == approvals.FILENAME:
         return approvals.FILENAME
     if rel == reporters.FILENAME:
@@ -1412,104 +1432,97 @@ def _gated_file(root: Path, path: Path) -> str | None:
     return None
 
 
-def _named_gate_ask(
-    gate: str, root: Path, target: hookproto.Target
-) -> str | None:
-    """The ask for one named gate, or None when the change is free - a removal, or
-    a line that sets no honored attribute."""
-    if target.ambiguous:
-        return _UNCLASSIFIED.format(rel=_hook_rel_strict(target.path, root))
-    added = _pre_added(target)
+def _gate_refusal(tool: str, rel: str, target: hookproto.Target) -> str | None:
+    """Why a gate-file mutation cannot run, or None for a full new text as written."""
+    if target.operation == hookproto.WRITE:
+        if not target.host_rewrites:
+            return None
+        return (
+            f"tackbox did not run this call: the text for {rel} carries line prefixes from a read"
+            " (`12:` or a `[path#TAG]` header), which the host strips before writing, so the owner"
+            f" would approve other lines than the written ones. Re-read {rel} raw and send its"
+            " clean text."
+        )
+    writer = _GATE_WRITERS[tool]
+    if not target.expected_present:
+        head = f"tackbox did not run this call: it deletes or moves away {rel}, which only the owner does."
+        if writer is None:
+            return f"{head} The owner edits it by hand."
+        return f"{head} To drop lines from it, replace it with {writer} and the lines you keep."
+    head = (
+        f"tackbox did not run this call: {rel} takes only a complete new text, so the owner can"
+        " approve the exact lines it adds."
+    )
+    if writer is None:
+        return f"{head} Codex cannot ask the owner; the owner edits it by hand."
+    return (
+        f"{head} Read the whole current file raw, without line prefixes, keep its unrelated lines,"
+        f" and replace it with {writer}; send the edits of other files as a separate call."
+    )
+
+
+def _gate_ask(gate: str, rel: str, gained: list[str]) -> str | None:
+    """The ask for the gated lines one gate file gains, or None when none is gated.
+
+    One call adding several lines draws ONE ask (approved or rejected
+    atomically); duplicates collapse to ` x<count>`, in lexicographic order."""
     if gate == approvals.FILENAME:
-        return _manifest_ask(added)
+        return _joint_ask(gained, f"approve suppression marker in {rel}", f"approve {{total}} suppression markers in {rel}")
     if gate == reporters.FILENAME:
-        line = _reporters_added_line(added)
-        return None if line is None else f".tackbox/reporters line added: {line} ({gate})"
-    return _gitattributes_exclusion_ask(added)
+        return _joint_ask(gained, f"{rel} line added", f"add {{total}} {rel} lines")
+    exclusions = [line for line in gained if _is_exclusion_line(line.strip())]
+    return _joint_ask(exclusions, f"{rel} exclusion line added", f"add {{total}} {rel} exclusion lines")
 
 
-def _pre_added(target: hookproto.Target) -> Counter[str]:
-    """Return trim-normalized additions, failing closed when a full read fails."""
-    if target.content is None:
-        old, new = "\n".join(target.removed), "\n".join(target.added)
-        return _line_counter(new) - _line_counter(old)
-    try:
-        old = target.path.read_text(encoding="utf-8") if target.path.is_file() else ""
-    except (OSError, UnicodeDecodeError) as e:
-        raise HookFileError(
-            f"cannot read {target.path} before full replacement: {e}"
-        ) from e
-    return _line_counter(target.content) - _line_counter(old)
-
-
-def _line_counter(text: str) -> Counter[str]:
-    return Counter(s.strip() for s in text.splitlines() if s.strip())
-
-
-def _manifest_ask(added: Counter[str]) -> str | None:
-    """The manifest approval ask for the added `.tackbox/approvals` lines, or None
-    when the change adds no entry line (removals are free).
-
-    One call adding several entries draws ONE ask (the permission is per-call and
-    indivisible - approved or rejected atomically). Duplicate entries collapse to
-    one line with ` x<count>`; the header counts total occurrences. Entries are
-    listed in deterministic lexicographic line order."""
-    if not added:
+def _joint_ask(lines: list[str], single: str, several: str) -> str | None:
+    if not lines:
         return None
+    added = Counter(lines)
     ordered = sorted(added)
-    total = sum(added.values())
-    if total == 1:
-        return f"approve suppression marker: {ordered[0]}"
-    header = (
-        f"approve {total} suppression markers (Allow = all, Deny = none;"
-        " re-add one by one to decide individually):"
+    if len(lines) == 1:
+        return f"{single}: {ordered[0]}"
+    header = several.replace("{total}", str(len(lines))) + (
+        " (Allow = all, Deny = none; re-add one by one to decide individually):"
     )
-    body = [
-        f"  {line}" + (f" x{added[line]}" if added[line] > 1 else "") for line in ordered
-    ]
+    body = [f"  {line}" + (f" x{added[line]}" if added[line] > 1 else "") for line in ordered]
     return "\n".join([header, *body])
 
 
-def _reporters_added_line(added: Counter[str]) -> str | None:
-    """The first added `.tackbox/reporters` line, or None when the change only
-    removes lines."""
-    return next(added.elements(), None)
+def _gained_lines(target: hookproto.Target) -> list[str]:
+    """The lines a full new text adds, as written. Lines compare trimmed, and the
+    file's current occurrences of a line consume its matches first."""
+    assert target.content is not None
+    existing = Counter(line.strip() for line in _current_text(target.path).splitlines())
+    gained: list[str] = []
+    for line in target.content.splitlines():
+        key = line.strip()
+        if not key:
+            continue
+        if existing[key] > 0:
+            existing[key] -= 1
+        else:
+            gained.append(line)
+    return gained
 
 
-def _gitattributes_exclusion_ask(added: Counter[str]) -> str | None:
-    """The ask for added `.gitattributes` line(s) positively setting one of the
-    three honored attributes (bare `<attr>` or `<attr>=true`), or None when the
-    change adds none. Removals, `=false`, `-attr`, `!attr`, and non-exclusion
-    lines are free - only the widening direction gates. One call adding several
-    such lines draws ONE joint ask (the permission is per-call and indivisible),
-    lines listed in deterministic lexicographic order. Prediction is textual over
-    the added lines, a superset, and recognizes literal attribute names only (a
-    macro-referencing line is R2's plane)."""
-    exclusions = Counter(
-        {line: n for line, n in added.items() if _is_exclusion_line(line)}
-    )
-    if not exclusions:
-        return None
-    ordered = sorted(exclusions)
-    total = sum(exclusions.values())
-    if total == 1:
-        return f".gitattributes exclusion line added: {ordered[0]}"
-    header = (
-        f"add {total} .gitattributes exclusion lines (Allow = all, Deny = none;"
-        " re-add one by one to decide individually):"
-    )
-    body = [
-        f"  {ln}" + (f" x{exclusions[ln]}" if exclusions[ln] > 1 else "")
-        for ln in ordered
-    ]
-    return "\n".join([header, *body])
+def _current_text(path: Path) -> str:
+    """The text a full replacement overwrites; empty when the file does not exist."""
+    try:
+        if not path.exists():
+            return ""
+        if not path.is_file():
+            raise HookFileError(f"cannot replace {path}: not a regular file")
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise HookFileError(f"cannot read {path} before full replacement: {e}") from e
 
 
 def _is_exclusion_line(line: str) -> bool:
     """True iff a `.gitattributes` line positively sets one of the three honored
     attributes for its pattern. The first whitespace token is the pattern; a later
-    token that is a bare honored name or `<name>=true` sets it. `-name`, `!name`,
-    `<name>=false`, a comment, and a non-honored attribute do not."""
+    token that is a bare honored name or `<name>=<value>` with an excluding value
+    sets it. `-name`, `!name`, `<name>=false`, a comment, and a non-honored
+    attribute do not."""
     if line.startswith("#"):
         return False
     tokens = line.split()
@@ -1517,7 +1530,7 @@ def _is_exclusion_line(line: str) -> bool:
         name, sep, value = tok.partition("=")
         if name not in EXCLUSION_ATTRIBUTES:
             continue
-        if sep == "" or value == "true":
+        if sep == "" or is_exclusion_value(value):
             return True
     return False
 
@@ -1539,38 +1552,30 @@ def _hook_post_decision(
         )
     scope = _post_scope(root, event)
     try:
-        results, _warnings, _orphans = _hook_lint_results(
-            root, None, scope.files, no_cache=bool(debt.uncovered),
-        ) if scope.files else ([], [], [])
+        results = (
+            _hook_lint_results(root, None, scope.files, no_cache=bool(debt.uncovered))[0] or []
+        ) if scope.files else []
+        findings, broken, engine_gaps = _checked_findings(results, root)
     except HookInfrastructureError as e:
         raise _scoped_hook_error(e, scope) from e
-    results = results or []
-    try:
-        break_lines = _hook_compile_break(results)
-        if break_lines:
-            return _with_scope_failures(
-                hookproto.Outcome(
-                    hookproto.OutcomeKind.VIOLATION,
-                    "\n".join([*approvals.render_blocks(debt), *break_lines]),
-                ), scope,
-            )
-        findings = _located(results, root)
-        blocks = approvals.render_blocks(debt, findings)
-    except ValueError as e:
-        raise _scoped_hook_error(
-            HookInfrastructureError(f"cannot parse linter output: {e}"), scope,
-        ) from e
+    gaps = (*scope.failures, *engine_gaps)
+    if broken:
+        return _with_gaps(
+            hookproto.Outcome(
+                hookproto.OutcomeKind.VIOLATION,
+                "\n".join([*approvals.render_blocks(debt), *broken]),
+            ), gaps,
+        )
+    blocks = approvals.render_blocks(debt, findings)
     visible = [finding for finding in findings if not finding.suppressed]
     lint = _hook_findings_outcome(visible, scope.files)
     if lint.kind is hookproto.OutcomeKind.VIOLATION:
         blocks.append(lint.reason)
     if blocks:
-        return _with_scope_failures(
-            hookproto.Outcome(hookproto.OutcomeKind.VIOLATION, "\n".join(blocks)), scope,
+        return _with_gaps(
+            hookproto.Outcome(hookproto.OutcomeKind.VIOLATION, "\n".join(blocks)), gaps,
         )
-    return _with_scope_failures(
-        lint if visible else _hook_infra_or_clean(results), scope,
-    )
+    return _with_gaps(hookproto.Outcome(hookproto.OutcomeKind.ALLOW), gaps)
 
 
 def _scoped_hook_error(
@@ -1663,19 +1668,19 @@ def _post_scope(root: Path, event: hookproto.Event) -> HookPostScope:
 def _affected_for(
     target: hookproto.Target, rel: str
 ) -> tuple[set[int] | None, str | None]:
-    """Return landed scope or raise a typed failure when it cannot be verified."""
+    """Return landed line scope (None: the whole file) and any widening failure;
+    raise a typed failure when the landed file cannot be checked."""
     if not target.path.is_file():
         raise HookFileError(f"expected post file is absent: {rel}")
+    if target.added_lines:
+        return set(target.added_lines), None
+    if not target.added:
+        return None, None
     try:
         text = target.path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
         raise HookFileError(f"cannot read expected post file {rel}: {e}") from e
-    if target.content is not None or target.ambiguous:
-        return None, None
-    fragments = [fragment for fragment in target.added if fragment]
-    if not fragments:
-        return None, None
-    lines, missing = _span_lines(text, fragments)
+    lines, missing = _span_lines(text, list(target.added))
     if missing:
         return (
             None,
@@ -1703,22 +1708,25 @@ def _span_lines(content: str, substrings: list[str]) -> tuple[set[int], bool]:
     return lines, missing
 
 
-def _with_scope_failures(
-    outcome: hookproto.Outcome, scope: HookPostScope
+def _with_gaps(
+    outcome: hookproto.Outcome, gaps: tuple[str, ...]
 ) -> hookproto.Outcome:
-    """Keep scope uncertainty visible without letting it hide a known violation."""
-    if not scope.failures:
+    """Keep every verification gap visible without letting it hide a known violation."""
+    if not gaps:
         return outcome
-    detail = "\n".join(scope.failures)
+    detail = "\n".join(gaps)
+    unverified = "\n".join(part for part in (outcome.unverified, detail) if part)
     if outcome.kind is hookproto.OutcomeKind.VIOLATION:
         return hookproto.Outcome(
             hookproto.OutcomeKind.VIOLATION,
             f"{outcome.reason}\nverification uncertainty: {detail}",
+            unverified,
         )
     if outcome.kind is hookproto.OutcomeKind.UNVERIFIED:
         return hookproto.Outcome(
             hookproto.OutcomeKind.UNVERIFIED,
             f"{outcome.reason}\n{detail}",
+            unverified,
         )
     return hookproto.Outcome(hookproto.OutcomeKind.UNVERIFIED, detail)
 
@@ -1778,20 +1786,25 @@ def _located(results: list, root: Path) -> list:
     ]
 
 
-def _hook_infra_or_clean(results: list) -> hookproto.Outcome:
-    """Treat a nonzero engine without findings as unverified, never as clean."""
-    if _aggregate_exit(results) == 0:
-        return hookproto.Outcome(hookproto.OutcomeKind.ALLOW)
-    parts = [
-        result.stderr.rstrip()
-        for result in results
-        if result.exit_code != 0 and result.stderr.strip()
-    ]
-    detail = "\n".join(parts) or "a linter exited nonzero without a diagnostic"
-    return hookproto.Outcome(
-        hookproto.OutcomeKind.UNVERIFIED,
-        f"tackbox hook: {detail}",
-    )
+def _checked_findings(
+    results: list[EngineResult], root: Path
+) -> tuple[list[Finding], list[str], tuple[str, ...]]:
+    """Located findings, Go compile-break lines, and the failure of each engine
+    that exited nonzero with neither to show for it."""
+    try:
+        broken = _hook_compile_break(results)
+        findings: list[Finding] = []
+        gaps: list[str] = []
+        for result in results:
+            located = located_findings(result.engine_id, result.stdout, root)
+            findings.extend(located)
+            explained = located or (result.engine_id == "erclint" and broken)
+            if result.exit_code != 0 and not explained:
+                detail = result.stderr.rstrip() or f"exit {result.exit_code} without a diagnostic"
+                gaps.append(f"{result.engine_id} did not finish: {detail}")
+    except ValueError as e:
+        raise HookInfrastructureError(f"cannot parse linter output: {e}") from e
+    return findings, broken, tuple(gaps)
 
 
 _GO_COMPILE_ERR = re.compile(r"^\S.*\.go:\d+:\d+: .")

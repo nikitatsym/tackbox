@@ -11,10 +11,11 @@ java/src/main/java/nl/tsym/tackbox/javalint/rules/Flow.java#Flow.DoubleScan.step
 java/src/main/java/nl/tsym/tackbox/javalint/rules/Flow.java#Flow.DoubleScan.step(Statement,St): dup-ok: parallel state walkers kept separate on purpose; generic merge couples them
 java/src/main/java/nl/tsym/tackbox/javalint/rules/Flow.java#Flow.SilentScan.step(Statement,St): dup-ok: parallel state walkers kept separate on purpose; generic merge couples them
 java/src/main/java/nl/tsym/tackbox/javalint/rules/Flow.java#Flow.SilentScan.step(Statement,St): dup-ok: parallel state walkers kept separate on purpose; generic merge couples them
-js/omp/hook.js#execute.<h5fabee14>: no-report: a synchronous stdin failure has the same unverified outcome as EPIPE.
-js/omp/hook.js#execute.<h5fabee14>: no-report: synchronous spawn failure resolves the protocol failure outcome.
+js/omp/hook.js#execute.<he88c425a>: no-report: a synchronous stdin failure has the same unverified outcome as EPIPE.
+js/omp/hook.js#execute.<he88c425a>: no-report: synchronous spawn failure resolves the protocol failure outcome.
 js/omp/hook.js#parseJson: no-report: malformed JSON becomes an explicit unverified outcome.
 js/omp/hook.js#parseJson: parse-skip: protocol JSON is intentionally parsed only at this boundary.
+js/omp/index.mjs#loadHost: no-report: a missing OMP helper becomes a failure that blocks every edit and write and notifies the user.
 py/tackbox/cache.py#_module_digests: no-report: dir outside repo boundary - not ours to digest, skip
 py/tackbox/cache.py#erclint_import_paths: no-report: dir outside repo boundary - not ours to digest, skip
 py/tackbox/cache.py#gc_soft_cap: no-report: best-effort GC unlink; a miss is never a run failure

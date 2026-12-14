@@ -1,10 +1,11 @@
 'use strict'
 
 const assert = require('node:assert/strict')
-const { existsSync } = require('node:fs')
-const { spawnSync } = require('node:child_process')
+const { existsSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs')
+const { execFileSync, spawnSync } = require('node:child_process')
+const { tmpdir } = require('node:os')
 const path = require('node:path')
-const { test } = require('node:test')
+const { after, test } = require('node:test')
 
 const protocol = require('../omp/hook')
 const manifest = require('../../package.json')
@@ -41,23 +42,19 @@ test('Codex apply_patch becomes a strict protocol request', () => {
   assert.equal(result.failure, undefined)
   assert.deepEqual(result.request, {
     phase: 'pre',
-    cwd: CWD,
     tool: 'apply_patch',
     targets: [{
       path: path.resolve(CWD, 'src/app.ts'),
       op: 'edit',
       expectedPresent: true,
-      added: ['updated()'],
-      removed: [],
     }],
-    unknown: null,
   })
 })
 
-test('Codex post request marks the mutation as landed', () => {
+test('Codex post request scopes lint to the patch\'s added rows', () => {
   const result = requestFromEvent(event('PostToolUse', PATCH))
   assert.equal(result.request.phase, 'post')
-  assert.equal(result.request.succeeded, true)
+  assert.deepEqual(result.request.targets[0].added, ['updated()'])
 })
 
 test('approval-required pre edit fails closed because Codex cannot ask', async () => {
@@ -103,12 +100,9 @@ test('unverified post edit warns against repeating a possibly landed mutation', 
   assert.match(output.hookSpecificOutput.additionalContext, /dev\.py check remains required/)
 })
 
-test('malformed apply_patch fails closed before execution', async () => {
+test('malformed apply_patch fails closed before execution without running the core', async () => {
   const result = await handle(event('PreToolUse', 'not a patch'), {
-    decide: async request => {
-      assert.match(request.unknown, /cannot classify/)
-      return { kind: protocol.BLOCK, reason: request.unknown }
-    },
+    decide: async () => assert.fail('the core must not run for an unclassifiable patch'),
   })
   const output = JSON.parse(result.stdout)
   assert.equal(output.decision, 'block')
@@ -202,4 +196,50 @@ test('the executable completes an allowed Codex hook', () => {
 test('the shipped manifest declares the Codex hook executable', () => {
   assert.equal(manifest.bin['tackbox-codex-hook'], './bin/tackbox-codex-hook.js')
   assert.equal(existsSync(path.join(process.cwd(), manifest.bin['tackbox-codex-hook'])), true)
+})
+
+const REPOS = mkdtempSync(path.join(tmpdir(), 'tackbox-codex-'))
+after(() => rmSync(REPOS, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+
+function gateRepository(name) {
+  const repo = path.join(REPOS, name)
+  execFileSync('git', ['init', '-q', repo])
+  writeFileSync(path.join(repo, 'dev.py'), '# hook fixture\n')
+  writeFileSync(path.join(repo, '.gitattributes'), '*.bin binary\n')
+  writeFileSync(path.join(repo, 'a.txt'), 'x\n')
+  return repo
+}
+
+async function preThroughCore(repo, body) {
+  const input = { ...event('PreToolUse', `*** Begin Patch\n${body}\n*** End Patch\n`), cwd: repo }
+  const env = {
+    ...process.env,
+    [protocol.COMMAND_ENV]: JSON.stringify(['uv', 'run', '--directory', path.join(process.cwd(), 'py'), 'python', '-m', 'tackbox.cli']),
+  }
+  const result = await handle(input, { env })
+  return result.stdout === '' ? null : JSON.parse(result.stdout)
+}
+
+test('a Codex gate file added whole is checked on its text: free passes, a gated line blocks', async () => {
+  const repo = gateRepository('add')
+  assert.equal(await preThroughCore(repo, '*** Delete File: a.txt\n*** Add File: sub/.gitattributes\n+*.bin binary'), null)
+  const blocked = await preThroughCore(repo, '*** Add File: sub/.gitattributes\n+*.go linguist-generated')
+  assert.equal(blocked.decision, 'block')
+  assert.match(blocked.reason, /^sub\/\.gitattributes exclusion line added: \*\.go linguist-generated/)
+  assert.ok(blocked.reason.includes(APPROVAL_UNAVAILABLE))
+})
+
+test('a Codex update, move, or delete of a gate file is refused with a remedy Codex has', async () => {
+  const repo = gateRepository('change')
+  for (const body of [
+    '*** Update File: .gitattributes\n@@\n-*.bin binary\n+*.bin binary\n+*.go linguist-generated',
+    '*** Update File: a.txt\n*** Move to: .gitattributes\n@@\n-x\n+*.go linguist-generated',
+    '*** Delete File: .gitattributes',
+    '*** Delete File: .gitattributes\n*** Add File: .gitattributes\n+*.bin binary',
+  ]) {
+    const refused = await preThroughCore(repo, body)
+    assert.equal(refused.decision, 'block', body)
+    assert.match(refused.reason, /\.gitattributes.*the owner edits it by hand/is, body)
+    assert.doesNotMatch(refused.reason, /`write`/, body)
+  }
 })

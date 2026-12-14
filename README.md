@@ -200,8 +200,8 @@ tools/gen.py: parse-skip: config validated upstream
 ```
 
 Approving is adding the line (`tackbox approvals --draft` prints it, see
-[Commands](#commands)); in an agent session the edit that adds it draws an
-approval ask. Address grammar and the check:
+[Commands](#commands)); in an agent session the full new text of the file
+that adds it draws an approval ask. Address grammar and the check:
 [docs/suppression.md](docs/suppression.md#approval-manifest).
 
 ### Generated and vendored code
@@ -238,12 +238,13 @@ specified in [docs/report-contracts.md](docs/report-contracts.md).
 
 ## Agent hook
 
-The same rules run in a coding agent's edit loop. Before an edit, gated
-changes (a new approval or reporter line, an exclusion in `.gitattributes`, an
-edit of an excluded file, removing the root `dev.py`) ask for approval; after
-it, findings on the added lines come back as a tool error. The hook never
-undoes a write, and shell commands run no approval checks. Contract:
-[docs/agent-hook.md](docs/agent-hook.md).
+The same rules run in a coding agent's edit loop. Gated changes (a new
+approval or reporter line, an exclusion in `.gitattributes`, an edit of an
+excluded file, removing the root `dev.py`) ask for approval before the edit.
+`.tackbox/approvals`, `.tackbox/reporters`, and `.gitattributes` change only
+by a full new text, so the ask shows the exact lines added. After an edit,
+findings on the added lines come back as a tool error. Shell commands run no
+approval checks. Contract: [docs/agent-hook.md](docs/agent-hook.md).
 
 Every host needs `uvx` on PATH: the hook runs tackbox through it. Codex and
 Oh My Pi also need npm and a Node.js matching
@@ -266,7 +267,7 @@ network access then.
        "hooks": [{"type": "command", "command": "uvx tackbox hook"}]}
     ],
     "PostToolUse": [
-      {"matcher": "Edit|Write|MultiEdit|Bash",
+      {"matcher": "Edit|Write|MultiEdit",
        "hooks": [{"type": "command", "command": "uvx tackbox hook", "timeout": 120}]}
     ]
   }
@@ -287,8 +288,7 @@ npm install --global tackbox@latest
 
 Then wire `tackbox-codex-hook` for `apply_patch` in `~/.codex/hooks.json`
 ([snippet](docs/agent-hook.md#codex)). Codex has no `ask` decision, so an
-approval-gated edit blocks with the reason; make that change in a host that
-supports the prompt.
+approval-gated edit blocks with the reason; the owner edits it by hand.
 
 ### Oh My Pi
 

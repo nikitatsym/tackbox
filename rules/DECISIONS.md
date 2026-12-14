@@ -308,7 +308,7 @@ therefore loosens from "top-level def" to "top-level def or a
 top-level import binding of the declared name". Plain assignments
 stay invalid.
 
-## D011 - suppression approval is a committed manifest (2026-07-19)
+## D011 - suppression approval is a committed manifest (2026-12-14)
 
 Rules affected: none. This is a `tackbox hook` / `tackbox lint`
 contract; rule behavior and marker semantics are unchanged.
@@ -330,10 +330,13 @@ scope - a scope-following CI check would be a bypass; the lint section
 is always headed `approvals (whole tree):`. Agent hooks consume the same
 predicate for session debt only, as specified in D020.
 
-The approval act rides on the manifest itself: an edit adding a
-manifest line draws the PreToolUse ask, quoting the entry; removals
-are free; a multi-entry addition draws one all-or-nothing ask (the
-permission decision is per-edit and indivisible). Markers in code
+The approval act rides on the manifest itself: a full new text of the
+manifest that adds a line draws the pre-edit ask, quoting the entry;
+removals are free; a multi-entry addition draws one all-or-nothing ask
+(the permission decision is per-edit and indivisible). A manifest edit
+that is not a full new text, and deleting or moving the manifest, are
+refused before they run: the ask must show exactly the lines that
+land. Markers in code
 are free text: planting one - Edit, sed, merge, anything - never
 asks; it makes the tree inconsistent. `dev.py check` and CI report
 that inconsistency statelessly, even after a commit made with
@@ -341,12 +344,10 @@ that inconsistency statelessly, even after a commit made with
 or merge of a branch whose markers are covered by its own manifest
 is silent - approvals travel with the tree.
 
-Marker inventory, one definition, two precisions: the tree inventory
-(the check) is AST-precise - comment nodes whose text matches the
-marker regex, so a lookalike inside a string literal does not
-participate; the Pre gate's added-line detection over edit fragments
-is textual (fragments do not parse), a strict superset - the gap
-costs an extra look at a lookalike, never a silent pass.
+The marker inventory (the check) is AST-precise - comment nodes whose
+text matches the marker regex, so a lookalike inside a string literal
+does not participate. The pre-edit gate parses no markers: it compares
+the manifest's full new text line by line with the current file.
 
 Rationale: approval inferred from events (HEAD position - committed
 means approved - or hook-event sequences) re-asks about
@@ -540,7 +541,7 @@ same two-phase work, no gain) and reintroduces per-platform grammar
 binaries via a runtime download - more dependency and less
 determinism.
 
-## D016 - generated/vendored exclusion rides .gitattributes (2026-07-21)
+## D016 - generated/vendored exclusion rides .gitattributes (2026-12-14)
 
 Rules affected: none. A source-set / `tackbox lint` / `tackbox hook`
 contract; rule behavior and marker semantics are unchanged.
@@ -605,14 +606,15 @@ clean-CI run in analyzable directions - local widening is local-green
 CI-red (the wall holds, CI resolves from a fresh sanitized clone),
 local narrowing is merely stricter than CI, a committed macro applies
 identically both places; the doctor section names the sources, nothing
-blocks. (R2) the Pre asks cover only the Edit/Write/MultiEdit channel
-with literal attribute names; Bash, eval, unenumerated MCP tools, checkout,
+blocks. (R2) the pre-edit asks cover only the agent's file-edit tools,
+with literal attribute names: a `.gitattributes` change must be a full new
+text, compared with the current file; Bash, eval, unenumerated MCP tools, checkout,
 and merge can write into excluded targets or add/widen exclusion rules, and an
 Edit referencing a pre-existing macro widens without the ask - by design (no
 second manifest, no opaque-channel parsing); the integrated change stays in the
 commit/PR diff, the summary line and escapes name the population, and
 review owns the rest (hosts collapse excluded diffs - reviewers must
-expand them). (R3) textual Pre prediction over-asks on lookalikes
+expand them). (R3) the textual pre-edit comparison over-asks on lookalikes
 inside `.gitattributes`; superset on literal names. (R4) host
 attribute spellings drift; the honored set is pinned here - extending
 it is a plan-level change, not an executor call.

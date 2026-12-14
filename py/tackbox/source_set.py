@@ -34,8 +34,6 @@ _PATHSPEC_MAGIC_PREFIXES = (":",)
 # deterministic (lexicographic) order used for every excluded-pair listing and
 # the check-attr query. Extending this set is a plan-level change (R4).
 EXCLUSION_ATTRIBUTES = ("gitlab-generated", "linguist-generated", "linguist-vendored")
-# `set` and an explicit `=true` exclude; `false`, `unset`, `unspecified` do not.
-_ATTR_SET_VALUES = frozenset({"set", "true"})
 
 
 class PathspecMagicError(ValueError):
@@ -78,6 +76,13 @@ def parse_ls_files_untracked(raw: bytes) -> list[str]:
     return [p.decode("utf-8") for p in raw.split(b"\0") if p]
 
 
+def is_exclusion_value(value: str) -> bool:
+    """Whether an exclusion attribute with this value, as `git check-attr` reports
+    it or a `.gitattributes` line spells it after `=`, excludes its file: `set`
+    and `true` do; `false`, `unset`, `unspecified` do not."""
+    return value in {"set", "true"}
+
+
 def parse_check_attr(
     raw: bytes, attributes: tuple[str, ...] = EXCLUSION_ATTRIBUTES
 ) -> dict[str, list[str]]:
@@ -105,7 +110,7 @@ def parse_check_attr(
         value = fields[i + 2].decode("utf-8")
         if attr not in order:
             raise ValueError(f"check-attr returned unqueried attribute {attr!r}")
-        if value in _ATTR_SET_VALUES:
+        if is_exclusion_value(value):
             result.setdefault(path, []).append(attr)
     for attrs in result.values():
         attrs.sort(key=lambda a: order[a])

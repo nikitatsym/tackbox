@@ -9,9 +9,7 @@ const payload = require('../omp/payload')
 const PRE = 'PreToolUse'
 const POST = 'PostToolUse'
 const APPLY_PATCH = 'apply_patch'
-const APPROVAL_UNAVAILABLE =
-  'Codex hooks cannot present a Tackbox approval prompt, so this edit is blocked. ' +
-  'Make the approval-gated change in an interactive host that supports the prompt.'
+const APPROVAL_UNAVAILABLE = 'Codex cannot ask the owner, so tackbox blocked this patch; the owner edits it by hand.'
 
 function requestFromEvent(event) {
   if (event === null || typeof event !== 'object' || Array.isArray(event)) {
@@ -38,18 +36,9 @@ function requestFromEvent(event) {
   if (event.tool_input.command.trim() === '') {
     return { phase, failure: 'Codex supplied an empty apply_patch command' }
   }
-  const normalized = payload.normalize(
-    APPLY_PATCH,
-    { input: event.tool_input.command },
-    event.cwd,
-  )
-  if (normalized === null) return { ignored: true }
+  const normalized = payload.normalizeApplyPatch(event.tool_input.command, event.cwd, phase)
   if (normalized.failure) return { phase, failure: normalized.failure }
-  if (phase === 'post') normalized.succeeded = true
-  return {
-    phase,
-    request: protocol.request(phase, event.cwd, normalized),
-  }
+  return { phase, request: protocol.request(phase, normalized) }
 }
 
 async function handle(event, options = {}) {

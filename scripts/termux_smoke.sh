@@ -23,11 +23,11 @@ materialize() {
 hook_protocol() {
   local response
   response=$(cd "$fixture" && printf '%s\n' \
-    "{\"phase\":\"post\",\"cwd\":\"$fixture\",\"tool\":\"bash\",\"targets\":[],\"unknown\":null,\"targetless\":\"opaque\",\"succeeded\":true}" \
+    "{\"phase\":\"pre\",\"tool\":\"edit\",\"targets\":[{\"path\":\"$work/tackbox-canary.txt\",\"op\":\"edit\",\"expectedPresent\":true}]}" \
     | "${tackbox[@]}" hook-protocol)
   printf '%s\n' "$response"
   printf '%s\n' "$response" | python3 -c 'import json,sys; e={"decision":"allow","reason":""}; r=json.load(sys.stdin); sys.exit(0 if r==e else f"unexpected hook-protocol response: {r!r}")'
-  response=$(cd "$fixture" && python3 -c 'import json,pathlib; p=pathlib.Path("pkga/violate.go").resolve(); print(json.dumps({"phase":"post","cwd":str(p.parent.parent),"tool":"write","targets":[{"path":str(p),"op":"write","expectedPresent":True,"content":p.read_text()}],"unknown":None,"targetless":None,"succeeded":True}))' \
+  response=$(cd "$fixture" && python3 -c 'import json,pathlib; p=pathlib.Path("pkga/violate.go").resolve(); print(json.dumps({"phase":"post","tool":"write","targets":[{"path":str(p),"op":"write","expectedPresent":True}]}))' \
     | "${tackbox[@]}" hook-protocol)
   printf '%s\n' "$response"
   printf '%s\n' "$response" | python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if r["decision"]=="block" and "ERC001" in r["reason"] else f"unexpected hook-protocol response: {r!r}")'

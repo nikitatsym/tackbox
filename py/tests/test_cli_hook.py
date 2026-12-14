@@ -16,6 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from conftest import commit_all, git, init_repo, tackbox_env
 from test_cli_fixture import REDUNDANT_DUP_MARKER, callable_header_pair
 
@@ -165,13 +166,13 @@ def test_post_go_erc001_exit2_stderr(tmp_path):
     r = _hook(
         {
             "hook_event_name": "PostToolUse",
-            "tool_name": "Edit",
+            "tool_name": "Write",
             "cwd": str(tmp_path),
             "tool_input": {"file_path": str(tmp_path / "pkg" / "bad.go")},
         }
     )
     assert r.returncode == 2, f"findings must block with exit 2:\n{r.stdout}\n{r.stderr}"
-    # No new_string in the event -> whole-file scope; the erclint finding blocks.
+    # A write lints the whole file; the erclint finding blocks.
     assert "pkg/bad.go:7" in r.stderr and "errcheck" in r.stderr, r.stderr
     # The one-line explanation rides along; the invariant, never a marker recipe.
     assert "ERC001" in r.stderr and "err-branch must propagate" in r.stderr, r.stderr
@@ -200,6 +201,7 @@ def test_post_go_compile_break_exit2(tmp_path):
             "cwd": str(tmp_path),
             "tool_input": {
                 "file_path": str(tmp_path / "pkg" / "bad.go"),
+                "old_string": "\treturn 1",
                 "new_string": "\treturn undefinedThing",
             },
         }
@@ -336,7 +338,7 @@ def test_post_file_outside_source_set_exit0(tmp_path):
     r = _hook(
         {
             "hook_event_name": "PostToolUse",
-            "tool_name": "Edit",
+            "tool_name": "Write",
             "cwd": str(tmp_path),
             "tool_input": {"file_path": str(tmp_path / "ignored" / "bad.go")},
         }
@@ -349,7 +351,7 @@ def test_post_cwd_outside_git_exit0(tmp_path):
     r = _hook(
         {
             "hook_event_name": "PostToolUse",
-            "tool_name": "Edit",
+            "tool_name": "Write",
             "cwd": str(tmp_path),  # tmp_path is not a git repo
             "tool_input": {"file_path": str(tmp_path / "x.go")},
         }
@@ -368,7 +370,7 @@ def test_post_git_without_devpy_exit0(tmp_path):
     r = _hook(
         {
             "hook_event_name": "PostToolUse",
-            "tool_name": "Edit",
+            "tool_name": "Write",
             "cwd": str(tmp_path),
             "tool_input": {"file_path": str(tmp_path / "pkg" / "bad.go")},
         }
@@ -493,6 +495,13 @@ def _ask(r: subprocess.CompletedProcess) -> dict:
     return out
 
 
+def _deny(r: subprocess.CompletedProcess) -> str:
+    assert r.returncode == 0, f"a deny decision still exits 0:\n{r.stdout}\n{r.stderr}"
+    out = json.loads(r.stdout)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny", out
+    return out["permissionDecisionReason"]
+
+
 def _pre_write(tmp_path: Path, rel: str, content: str) -> subprocess.CompletedProcess:
     return _hook(
         {
@@ -521,11 +530,11 @@ def _pre_edit(tmp_path: Path, rel: str, old: str, new: str) -> subprocess.Comple
 
 # The two canonical ask texts (plan, user-approved) - fixed verbatim.
 CANON_SINGLE = (
-    "approve suppression marker: "
+    "approve suppression marker in .tackbox/approvals: "
     "app/svc.py#Handler.process: no-report: legacy path, covered upstream"
 )
 CANON_MULTI = (
-    "approve 4 suppression markers (Allow = all, Deny = none;"
+    "approve 4 suppression markers in .tackbox/approvals (Allow = all, Deny = none;"
     " re-add one by one to decide individually):\n"
     "  app/svc.py#Handler.process: no-report: legacy path, covered upstream\n"
     "  app/svc.py#Handler.retry: no-report: transient, retried x2\n"
@@ -568,8 +577,7 @@ def test_pre_manifest_multi_entry_one_ask(tmp_path):
     assert r.stdout.strip().count("\n") == 0, f"expected one ask object:\n{r.stdout}"
 
 
-def test_pre_manifest_edit_adds_line_ask(tmp_path):
-    # The arm covers Edit as well as Write: an Edit that appends one entry asks.
+def test_pre_manifest_edit_is_refused_toward_write(tmp_path):
     _dev_py(tmp_path)
     (tmp_path / ".tackbox").mkdir()
     (tmp_path / ".tackbox" / "approvals").write_text("a.py: no-report: one\n")
@@ -580,10 +588,21 @@ def test_pre_manifest_edit_adds_line_ask(tmp_path):
         "a.py: no-report: one",
         "a.py: no-report: one\nc.py: no-report: three",
     )
-    assert (
-        _ask(r)["permissionDecisionReason"]
-        == "approve suppression marker: c.py: no-report: three"
-    )
+    reason = _deny(r)
+    assert ".tackbox/approvals takes only a complete new text" in reason
+    assert "replace it with Write" in reason
+
+
+def test_pre_write_without_content_is_refused_not_an_empty_file(tmp_path):
+    _dev_py(tmp_path)
+    _init(tmp_path)
+    r = _hook({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "cwd": str(tmp_path),
+        "tool_input": {"file_path": str(tmp_path / ".gitattributes")},
+    })
+    assert "Write.content is missing" in _deny(r)
 
 
 def test_pre_manifest_removal_free(tmp_path):
@@ -802,9 +821,7 @@ def test_bash_clean_tree_silent(tmp_path):
     assert r.returncode == 0 and r.stdout == "", f"a clean tree is silent:\n{r.stdout}"
 
 
-def test_pre_manifest_multiedit_one_ask(tmp_path):
-    # The manifest arm covers MultiEdit: several edits adding entry lines still
-    # draw ONE atomic ask listing every added entry.
+def test_pre_manifest_multiedit_is_refused_toward_write(tmp_path):
     _dev_py(tmp_path)
     (tmp_path / ".tackbox").mkdir()
     _init(tmp_path)
@@ -817,17 +834,16 @@ def test_pre_manifest_multiedit_one_ask(tmp_path):
                 "file_path": str(tmp_path / ".tackbox" / "approvals"),
                 "edits": [
                     {"old_string": "", "new_string": "a.py: no-report: first entry line"},
-                    {"old_string": "", "new_string": "b.py: no-report: second entry line"},
+                    {
+                        "old_string": "a.py: no-report: first entry line",
+                        "new_string": "a.py: no-report: first entry line\n"
+                        "b.py: no-report: second entry line",
+                    },
                 ],
             },
         }
     )
-    assert _ask(r)["permissionDecisionReason"] == (
-        "approve 2 suppression markers (Allow = all, Deny = none;"
-        " re-add one by one to decide individually):\n"
-        "  a.py: no-report: first entry line\n"
-        "  b.py: no-report: second entry line"
-    )
+    assert "replace it with Write" in _deny(r)
 
 
 def test_bash_does_not_parse_marker_files(tmp_path):
@@ -910,7 +926,7 @@ def test_pre_gitattributes_subdir_ask(tmp_path):
     r = _pre_write(tmp_path, "vendor/.gitattributes", "** linguist-vendored\n")
     assert (
         _ask(r)["permissionDecisionReason"]
-        == ".gitattributes exclusion line added: ** linguist-vendored"
+        == "vendor/.gitattributes exclusion line added: ** linguist-vendored"
     )
 
 
@@ -958,15 +974,21 @@ def test_pre_gitattributes_removal_free(tmp_path):
     assert r.returncode == 0 and r.stdout == "", f"removing a line is free:\n{r.stdout}"
 
 
-def test_pre_gitattributes_true_form_ask(tmp_path):
-    # The explicit `=true` form is a positive set and asks.
+@pytest.mark.parametrize("line", ["x.go gitlab-generated=true", "*.py linguist-generated=set"])
+def test_pre_gitattributes_valued_set_form_ask(tmp_path, line):
+    # Git resolves `=true` and `=set` as set, so both exclude and ask.
     _dev_py(tmp_path)
     _init(tmp_path)
-    r = _pre_write(tmp_path, ".gitattributes", "x.go gitlab-generated=true\n")
-    assert (
-        _ask(r)["permissionDecisionReason"]
-        == ".gitattributes exclusion line added: x.go gitlab-generated=true"
-    )
+    r = _pre_write(tmp_path, ".gitattributes", line + "\n")
+    assert _ask(r)["permissionDecisionReason"] == f".gitattributes exclusion line added: {line}"
+
+
+def test_pre_gitattributes_edit_is_refused_toward_write(tmp_path):
+    _dev_py(tmp_path)
+    (tmp_path / ".gitattributes").write_text("x.go linguist-generated=false\n")
+    _init(tmp_path)
+    r = _pre_edit(tmp_path, ".gitattributes", "false", "true")
+    assert ".gitattributes takes only a complete new text" in _deny(r)
 
 
 # -- PreToolUse: excluded-target arm

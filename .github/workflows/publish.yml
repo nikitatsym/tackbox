@@ -194,14 +194,15 @@ jobs:
           python -c '
           import json
           import os
+          import tempfile
           print(json.dumps({
-              "phase": "post",
-              "cwd": os.getcwd(),
-              "tool": "bash",
-              "targets": [],
-              "unknown": None,
-              "targetless": "opaque",
-              "succeeded": True,
+              "phase": "pre",
+              "tool": "edit",
+              "targets": [{
+                  "path": os.path.join(tempfile.gettempdir(), "tackbox-canary.txt"),
+                  "op": "edit",
+                  "expectedPresent": True,
+              }],
           }))
           ' | "$tackbox" hook-protocol | python -c '
           import json
@@ -441,7 +442,7 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          payload='{"phase":"post","cwd":"/tmp","tool":"bash","targets":[],"unknown":null,"targetless":"opaque","succeeded":true}'
+          payload='{"phase":"pre","tool":"edit","targets":[{"path":"/tmp/tackbox-canary.txt","op":"edit","expectedPresent":true}]}'
           for i in $(seq 1 360); do
             err_file=$(mktemp)
             rc=0

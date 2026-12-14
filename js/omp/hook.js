@@ -1,5 +1,3 @@
-// Spawn the pinned tackbox wheel and translate its protocol response.
-
 const { spawn } = require('node:child_process')
 
 const SUBCOMMAND = 'hook-protocol'
@@ -11,20 +9,12 @@ const ASK = 'ask'
 const BLOCK = 'block'
 const UNVERIFIED = 'unverified'
 const WIRE_WARN = 'warn'
-const WIRE_KINDS = new Set([ALLOW, ASK, BLOCK, WIRE_WARN])
+const PHASE_KINDS = { pre: new Set([ALLOW, ASK, BLOCK]), post: new Set([ALLOW, BLOCK, WIRE_WARN]) }
+const WIRE_FIELDS = new Set(['decision', 'reason', 'unverified'])
 const DEFAULT_TIMERS = { set: setTimeout, clear: clearTimeout }
 
-function request(phase, cwd, normalized) {
-  const event = {
-    phase,
-    cwd,
-    tool: normalized.tool,
-    targets: normalized.targets,
-    unknown: normalized.unknown,
-  }
-  if (normalized.targetless !== undefined) event.targetless = normalized.targetless
-  if (phase === 'post') event.succeeded = normalized.succeeded
-  return event
+function request(phase, normalized) {
+  return { phase, tool: normalized.tool, targets: normalized.targets }
 }
 
 async function decide(event, options) {
@@ -33,12 +23,12 @@ async function decide(event, options) {
   const run = await execute(argv.value, event, options.timers || DEFAULT_TIMERS)
   if (run.failure !== null) return unverified(run.failure)
   if (run.code !== 0) {
-    const detail = firstLine(run.stderr) || `${argv.value[0]} exited with ${run.code}`
+    const detail = stderrSummary(run.stderr) || `${argv.value[0]} exited with ${run.code}`
     return unverified(detail)
   }
   const decoded = parseJson(run.stdout.trim())
   if (decoded.error !== null) return unverified(`unreadable hook decision (${decoded.error})`)
-  return asDecision(decoded.value)
+  return asDecision(decoded.value, event.phase)
 }
 
 function resolveArgv(env, version) {
@@ -67,7 +57,6 @@ function execute(argv, event, timers, spawnChild = spawn) {
     // no-report: synchronous spawn failure resolves the protocol failure outcome.
     try {
       child = spawnChild(argv[0], argv.slice(1), {
-        cwd: event.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       })
@@ -139,10 +128,12 @@ function execute(argv, event, timers, spawnChild = spawn) {
   })
 }
 
-function asDecision(payload) {
+function asDecision(payload, phase) {
   if (!isObject(payload)) return unverified('the hook decision was not a JSON object')
-  if (!WIRE_KINDS.has(payload.decision)) {
-    return unverified(`unknown hook decision ${JSON.stringify(payload.decision)}`)
+  const extra = Object.keys(payload).find(key => !WIRE_FIELDS.has(key))
+  if (extra !== undefined) return unverified(`the hook decision carried an unexpected field ${JSON.stringify(extra)}`)
+  if (!PHASE_KINDS[phase].has(payload.decision)) {
+    return unverified(`unknown ${phase} hook decision ${JSON.stringify(payload.decision)}`)
   }
   if (typeof payload.reason !== 'string') {
     return unverified('the hook decision carried a non-string reason')
@@ -153,8 +144,18 @@ function asDecision(payload) {
   if (payload.decision !== ALLOW && payload.reason.trim() === '') {
     return unverified('the hook decision omitted its required reason')
   }
-  if (payload.decision === WIRE_WARN) return unverified(payload.reason)
-  return { kind: payload.decision, reason: payload.reason }
+  const detail = payload.unverified
+  if (detail !== undefined && (typeof detail !== 'string' || detail.trim() === '')) {
+    return unverified('the hook decision carried a malformed unverified detail')
+  }
+  if (detail !== undefined && (payload.decision === ALLOW || payload.decision === ASK)) {
+    return unverified(`the hook ${payload.decision} decision unexpectedly carried an unverified detail`)
+  }
+  if (payload.decision === WIRE_WARN) {
+    if (detail === undefined) return unverified('the hook warn decision omitted its unverified detail')
+    return { ...unverified(payload.reason), unverified: detail }
+  }
+  return { kind: payload.decision, reason: payload.reason, unverified: detail || '' }
 }
 
 function parseJson(text) {
@@ -169,10 +170,8 @@ function parseJson(text) {
 
 function unverified(reason) {
   const text = String(reason)
-  return {
-    kind: UNVERIFIED,
-    reason: text.startsWith('tackbox') ? text : `tackbox: ${text}`,
-  }
+  const prefixed = text.startsWith('tackbox') ? text : `tackbox: ${text}`
+  return { kind: UNVERIFIED, reason: prefixed, unverified: prefixed }
 }
 
 function unverifiedPostMessage(reason) {
@@ -190,11 +189,11 @@ function unverifiedPostMessage(reason) {
   ].join('\n')
 }
 
-function firstLine(text) {
-  for (const line of String(text || '').split('\n')) {
-    if (line.trim() !== '') return line.trim()
-  }
-  return ''
+// The first line names the failure, the last ends a traceback.
+function stderrSummary(text) {
+  const lines = String(text || '').split('\n').map(line => line.trim()).filter(line => line !== '')
+  if (lines.length <= 1) return lines.join('')
+  return `${lines[0]} ... ${lines[lines.length - 1]}`
 }
 
 function isObject(value) {

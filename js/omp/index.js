@@ -1,86 +1,103 @@
-// Tackbox as an OMP extension over the strict shared hook protocol.
-
 const payload = require('./payload')
 const hook = require('./hook')
 const manifest = require('../../package.json')
 
 const CONFIRM_TITLE = 'tackbox approval'
-const HEADLESS_NOTE =
-  'tackbox cannot ask here (no interactive session), so the call is blocked' +
-  ' instead of approved. Re-issue it interactively, or drop the gated line.'
-const DENIED = 'tackbox: approval denied.'
+const NO_UI_NOTE =
+  'This needs the owner\'s approval, and nobody can approve from this session (it has no UI, as in a subagent),' +
+  ' so tackbox blocked the call. The main agent or the owner must make this change.'
+const NO_DIALOG_NOTE = 'This OMP session has no confirmation dialog, so tackbox blocked the call unapproved.'
+const NOT_APPROVED = 'tackbox: not approved (the dialog was declined or dismissed), so the call did not run.'
 const FINDINGS = 'tackbox found issues after this change:'
+const FILE_TOOLS = new Set(['edit', 'write'])
 
-module.exports = function tackbox(pi) {
+// Module state is shared with subagents' UI-less bindings, which notify through the last session with a UI.
+let ownerUi = null
+
+module.exports = function tackbox(pi, host) {
   pi.setLabel('tackbox')
+  pi.on('session_start', (_event, ctx) => rememberOwner(ctx))
+  pi.on('tool_call', (event, ctx) => onToolCall(event, ctx, host))
+  pi.on('tool_result', (event, ctx) => onToolResult(event, ctx, host))
+}
 
-  pi.on('tool_call', async (event, ctx) => {
-    const normalized = payload.normalize(event && event.toolName, event && event.input, ctx && ctx.cwd)
-    if (normalized === null) return undefined
-    if (normalized.failure) return applyPre(hook.unverified(normalized.failure), ctx)
-    if (normalized.unknown === null && normalized.targets.length === 0 && normalized.targetless === 'opaque') {
-      return undefined
-    }
-    const decision = await hook.decide(hook.request('pre', ctx.cwd, normalized), options(ctx))
-    return applyPre(decision, ctx)
-  })
+async function onToolCall(event, ctx, hostSource) {
+  rememberOwner(ctx)
+  if (!FILE_TOOLS.has(event.toolName)) return undefined
+  const host = await hostSource
+  if (host.failure) return applyPre(hook.unverified(host.failure), ctx)
+  const mode = event.toolName === 'edit' ? host.editMode(ctx) : null
+  const normalized = payload.normalize(event.toolName, event.input, ctx.cwd, host, mode)
+  if (normalized.failure) return applyPre(hook.unverified(normalized.failure), ctx)
+  if (normalized.refusal) return { block: true, reason: normalized.refusal }
+  if (normalized.targets.length === 0) return undefined
+  const decision = await hook.decide(hook.request('pre', normalized), options(ctx))
+  return applyPre(decision, ctx)
+}
 
-  pi.on('tool_result', async (event, ctx) => {
-    const normalized = payload.normalizeResult(
-      event && event.toolName,
-      event && event.details,
-      event && event.input,
-      ctx && ctx.cwd,
-      event && event.isError,
-    )
-    if (normalized === null) return undefined
-    const decision = normalized.failure
-      ? hook.unverified(normalized.failure)
-      : await hook.decide(hook.request('post', ctx.cwd, normalized), options(ctx))
-    return applyPost(decision, event)
-  })
+async function onToolResult(event, ctx, hostSource) {
+  rememberOwner(ctx)
+  if (!FILE_TOOLS.has(event.toolName)) return undefined
+  const host = await hostSource
+  if (host.failure) return applyPost(hook.unverified(host.failure), event, ctx)
+  const normalized = payload.normalizeResult(
+    event.toolName,
+    event.details,
+    event.input,
+    ctx.cwd,
+    event.isError,
+    host,
+  )
+  if (normalized.failure) return applyPost(hook.unverified(normalized.failure), event, ctx)
+  if (normalized.targets.length === 0) return undefined
+  const decision = await hook.decide(hook.request('post', normalized), options(ctx))
+  return applyPost(decision, event, ctx)
 }
 
 async function applyPre(decision, ctx) {
-  if (decision.kind === hook.BLOCK || decision.kind === hook.UNVERIFIED) {
+  if (decision.unverified) {
+    notify(ctx, `tackbox blocked a change it could not check:\n${decision.unverified}`, 'error')
     return { block: true, reason: decision.reason }
   }
+  if (decision.kind === hook.BLOCK) return { block: true, reason: decision.reason }
   if (decision.kind === hook.ALLOW) return undefined
-  if (decision.kind !== hook.ASK) {
-    return { block: true, reason: `tackbox: unrecognized pre decision ${String(decision.kind)}` }
+  if (!ctx.hasUI) {
+    notify(ctx, `tackbox blocked a change that needs your approval:\n${decision.reason}`, 'warning')
+    return { block: true, reason: `${decision.reason}\n\n${NO_UI_NOTE}` }
   }
-  if (!ctx || !ctx.hasUI || !ctx.ui || typeof ctx.ui.confirm !== 'function') {
-    return { block: true, reason: `${decision.reason}\n\n${HEADLESS_NOTE}` }
-  }
-  const approved = await ctx.ui.confirm(CONFIRM_TITLE, decision.reason)
-  if (approved === true) return undefined
-  return { block: true, reason: `${DENIED}\n${decision.reason}` }
+  if (typeof ctx.ui.confirm !== 'function') return { block: true, reason: `${decision.reason}\n\n${NO_DIALOG_NOTE}` }
+  // No timeout: OMP pauses the tool_call budget for the dialog, and a dialog timeout submits its highlighted Yes.
+  if ((await ctx.ui.confirm(CONFIRM_TITLE, decision.reason)) === true) return undefined
+  return { block: true, reason: `${NOT_APPROVED}\n${decision.reason}` }
 }
 
-function applyPost(decision, event) {
-  const kind = decision && decision.kind
-  if (kind === hook.BLOCK) {
-    return {
-      content: appended(event, `${FINDINGS}\n${decision.reason}`),
-      isError: true,
-    }
+function applyPost(decision, event, ctx) {
+  if (decision.kind === hook.BLOCK) {
+    notify(ctx, `tackbox: ${decision.reason}`, 'warning')
+    return { content: appended(event, `${FINDINGS}\n${decision.reason}`), isError: true }
   }
-  if (kind === hook.UNVERIFIED) {
-    return {
-      content: appended(event, hook.unverifiedPostMessage(decision.reason)),
-    }
+  if (decision.kind === hook.UNVERIFIED) {
+    notify(ctx, gapNotice(decision.unverified), 'warning')
+    return { content: appended(event, hook.unverifiedPostMessage(decision.reason)) }
   }
-  if (kind === hook.ALLOW) return undefined
-  return {
-    content: appended(
-      event,
-      hook.unverifiedPostMessage(`tackbox returned an unrecognized post decision ${String(kind)}`),
-    ),
-  }
+  return undefined
+}
+
+function gapNotice(gap) {
+  return `tackbox could not fully check a change that already landed:\n${gap}\nRun dev.py check.`
+}
+
+function rememberOwner(ctx) {
+  if (ctx.hasUI) ownerUi = ctx.ui
+}
+
+function notify(ctx, text, level) {
+  if (ctx.hasUI) ctx.ui.notify(text, level)
+  else if (ownerUi !== null) ownerUi.notify(`${ctx.agent.name}: ${text}`, level)
 }
 
 function appended(event, text) {
-  const content = Array.isArray(event && event.content) ? event.content : []
+  const content = Array.isArray(event.content) ? event.content : []
   return [...content, { type: 'text', text }]
 }
 
@@ -93,7 +110,7 @@ function options(ctx) {
 }
 
 function managedTimers(ctx) {
-  if (!ctx || typeof ctx.setTimeout !== 'function' || typeof ctx.clearTimer !== 'function') {
+  if (typeof ctx.setTimeout !== 'function' || typeof ctx.clearTimer !== 'function') {
     return null
   }
   return {

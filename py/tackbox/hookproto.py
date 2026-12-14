@@ -2,7 +2,7 @@
 
 Hosts describe mutations as absolute event paths and precise target operations. The
 policy core returns a closed semantic outcome; only this module maps it to the
-legacy host wire decisions.
+host wire decisions.
 """
 
 from __future__ import annotations
@@ -20,12 +20,11 @@ WRITE = "write"
 DELETE = "delete"
 MOVE = "move"
 _OPERATIONS = frozenset({EDIT, WRITE, DELETE, MOVE})
-_PROTOCOL_TOOLS = frozenset({"edit", "apply_patch", "write", "bash", "eval"})
-_OPAQUE = "opaque"
-_NO_OP = "no-op"
-_FAILED = "failed"
-_TARGETLESS = frozenset({_OPAQUE, _NO_OP, _FAILED})
-_OPAQUE_TOOLS = frozenset({"bash", "eval"})
+_PROTOCOL_TOOLS = frozenset({"edit", "apply_patch", "write"})
+_REQUEST_FIELDS = frozenset({"phase", "tool", "targets"})
+_TARGET_FIELDS = frozenset(
+    {"path", "op", "expectedPresent", "moveId", "content", "hostRewrites", "added", "addedLines"}
+)
 
 
 class OutcomeKind(str, Enum):
@@ -40,21 +39,30 @@ class OutcomeKind(str, Enum):
 
 @dataclass(frozen=True)
 class Outcome:
-    """A semantic outcome with host-facing text where an action is needed."""
+    """A semantic outcome with host-facing text where an action is needed.
+
+    ``unverified`` is the verification gap hosts show the user: an unverified
+    outcome's reason by default, and possible next to a policy result.
+    """
 
     kind: OutcomeKind
     reason: str = ""
+    unverified: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, OutcomeKind):
             raise TypeError("outcome.kind must be an OutcomeKind")
         if not isinstance(self.reason, str):
             raise TypeError("outcome.reason must be a string")
+        if not isinstance(self.unverified, str):
+            raise TypeError("outcome.unverified must be a string")
         clean = self.kind in {OutcomeKind.INACTIVE, OutcomeKind.ALLOW}
-        if clean and self.reason:
+        if clean and (self.reason or self.unverified):
             raise ValueError(f"{self.kind.value} outcome cannot carry a reason")
         if not clean and not self.reason:
             raise ValueError(f"{self.kind.value} outcome requires a reason")
+        if self.kind is OutcomeKind.UNVERIFIED and not self.unverified:
+            object.__setattr__(self, "unverified", self.reason)
 
 
 @dataclass(frozen=True)
@@ -63,42 +71,37 @@ class Target:
 
     A move is represented twice when policy needs both paths: its source has
     ``expected_present=False`` and its destination has ``expected_present=True``.
+    ``content`` is a pre write's full new text; ``host_rewrites`` says the host
+    would change it before writing. ``added`` (text) or ``added_lines`` (landed
+    1-based lines) narrow post lint; a landed target with neither is linted whole.
     """
 
     path: Path
     operation: str = EDIT
     expected_present: bool = True
     content: str | None = None
+    host_rewrites: bool = False
     added: tuple[str, ...] = ()
-    removed: tuple[str, ...] = ()
-    ambiguous: bool = False
+    added_lines: tuple[int, ...] = ()
     move_id: str | None = None
 
 
 @dataclass(frozen=True)
 class Event:
-    """One tool call in one phase.
-
-    ``succeeded`` is meaningful only after the tool result: an expected-present
-    target may be absent after a failed operation without becoming unverified.
-    ``targetless`` distinguishes an opaque channel, a verified no-op, and an
-    aggregate failure with no record-level landed target.
-    """
+    """One tool call in one phase. ``unknown`` is why the Claude adapter cannot
+    name the call's files; it never comes over the wire."""
 
     phase: str
-    cwd: str
     tool: str
     targets: tuple[Target, ...] = ()
     unknown: str | None = None
-    succeeded: bool = True
-    targetless: str | None = None
+
 
 @dataclass(frozen=True)
 class WireDecision:
-    """The small compatibility vocabulary rendered for protocol hosts."""
-
     decision: str
     reason: str = ""
+    unverified: str = ""
 
 
 class HookProtocolError(ValueError):
@@ -109,73 +112,33 @@ def parse_request(payload: object) -> Event:
     """Validate one strict protocol request and build its event.
 
     A malformed host request is not weakened into a guessed mutation. Hosts that
-    cannot produce this shape must surface an unverified result themselves.
+    cannot name a call's files block or warn themselves; they send no request.
     """
     if not isinstance(payload, dict):
         raise HookProtocolError("hook request must be a JSON object")
+    _no_extra_fields(payload, _REQUEST_FIELDS, "hook request")
     phase = payload.get("phase")
     if phase not in (PRE, POST):
         raise HookProtocolError(f"phase must be {PRE!r} or {POST!r}, got {phase!r}")
-    cwd = payload.get("cwd")
-    if not isinstance(cwd, str) or not cwd:
-        raise HookProtocolError("cwd must be a non-empty string")
-    if not Path(cwd).is_absolute():
-        raise HookProtocolError(f"cwd must be absolute, got {cwd!r}")
     tool = payload.get("tool")
     if not isinstance(tool, str) or tool not in _PROTOCOL_TOOLS:
         raise HookProtocolError(
             f"tool must be one of {sorted(_PROTOCOL_TOOLS)!r}, got {tool!r}"
         )
-    if "targets" not in payload:
-        raise HookProtocolError("targets must be a list")
-    raw_targets = payload["targets"]
-    if not isinstance(raw_targets, list):
-        raise HookProtocolError("targets must be a list")
-    unknown = payload.get("unknown")
-    if unknown is not None and (not isinstance(unknown, str) or not unknown):
-        raise HookProtocolError("unknown must be a non-empty string or absent")
-    if unknown is not None and raw_targets:
-        raise HookProtocolError("unknown cannot accompany concrete targets")
-    targetless = payload.get("targetless")
-    if targetless is not None and targetless not in _TARGETLESS:
-        raise HookProtocolError(
-            f"targetless must be one of {sorted(_TARGETLESS)!r} or absent"
-        )
-    if unknown is not None and targetless is not None:
-        raise HookProtocolError("unknown cannot accompany targetless")
-    if phase == PRE:
-        if "succeeded" in payload:
-            raise HookProtocolError("pre requests cannot carry succeeded")
-        succeeded = True
-    else:
-        succeeded = payload.get("succeeded")
-        if type(succeeded) is not bool:
-            raise HookProtocolError("post.succeeded must be a boolean")
-    targets = tuple(_target(raw) for raw in raw_targets)
-    _validate_event(tool, targets, targetless)
-    return Event(
-        phase=phase,
-        cwd=cwd,
-        tool=tool,
-        targets=targets,
-        unknown=unknown,
-        succeeded=succeeded,
-        targetless=targetless,
-    )
-
-
-def _validate_event(
-    tool: str,
-    targets: tuple[Target, ...],
-    targetless: str | None,
-) -> None:
-    if tool in _OPAQUE_TOOLS:
-        if targets or targetless != _OPAQUE:
-            raise HookProtocolError("bash and eval requests must be targetless opaque")
-        return
+    raw_targets = payload.get("targets")
+    if not isinstance(raw_targets, list) or not raw_targets:
+        raise HookProtocolError("targets must be a non-empty list")
+    targets = tuple(_target(raw, index, phase) for index, raw in enumerate(raw_targets))
     if tool == WRITE and any(target.operation != WRITE for target in targets):
         raise HookProtocolError("write requests can carry only write targets")
     _validate_move_pairs(targets)
+    return Event(phase=phase, tool=tool, targets=targets)
+
+
+def _no_extra_fields(raw: dict[str, object], allowed: frozenset[str], label: str) -> None:
+    extra = sorted(key for key in raw if key not in allowed)
+    if extra:
+        raise HookProtocolError(f"{label} carries unknown fields {extra!r}")
 
 
 def _validate_move_pairs(targets: tuple[Target, ...]) -> None:
@@ -196,98 +159,108 @@ def _validate_move_pairs(targets: tuple[Target, ...]) -> None:
 
 
 def wire_decision(outcome: Outcome, phase: str) -> WireDecision:
-    """Map a semantic outcome to the established protocol decision wire."""
+    """Map a semantic outcome to the protocol decision wire."""
     if phase not in (PRE, POST):
         raise ValueError(f"unsupported hook phase {phase!r}")
     if outcome.kind in {OutcomeKind.INACTIVE, OutcomeKind.ALLOW}:
         return WireDecision("allow")
     if outcome.kind is OutcomeKind.APPROVAL_REQUIRED:
-        if phase == PRE:
-            return WireDecision("ask", outcome.reason)
-        return WireDecision("block", outcome.reason)
-    if outcome.kind is OutcomeKind.VIOLATION:
-        return WireDecision("block", outcome.reason)
-    if outcome.kind is OutcomeKind.UNVERIFIED:
-        return WireDecision("block" if phase == PRE else "warn", outcome.reason)
-    raise AssertionError(f"unhandled outcome kind {outcome.kind!r}")
+        decision = "ask"
+    elif outcome.kind is OutcomeKind.VIOLATION:
+        decision = "block"
+    elif outcome.kind is OutcomeKind.UNVERIFIED:
+        decision = "block" if phase == PRE else "warn"
+    else:
+        raise AssertionError(f"unhandled outcome kind {outcome.kind!r}")
+    return WireDecision(decision, outcome.reason, outcome.unverified)
 
 
 def render_decision(outcome: Outcome, phase: str) -> str:
     """Render the one-line JSON response for a semantic outcome."""
     decision = wire_decision(outcome, phase)
-    return json.dumps({"decision": decision.decision, "reason": decision.reason})
+    body = {"decision": decision.decision, "reason": decision.reason}
+    if decision.unverified:
+        body["unverified"] = decision.unverified
+    return json.dumps(body)
 
 
-def _target(raw: object) -> Target:
+def _target(raw: object, index: int, phase: str) -> Target:
+    label = f"targets[{index}]"
     if not isinstance(raw, dict):
-        raise HookProtocolError("every target must be an object")
+        raise HookProtocolError(f"{label} must be an object")
+    _no_extra_fields(raw, _TARGET_FIELDS, label)
     path = raw.get("path")
     if not isinstance(path, str) or not path:
-        raise HookProtocolError("target.path must be a non-empty string")
+        raise HookProtocolError(f"{label}.path must be a non-empty string")
     target_path = Path(path)
     if not target_path.is_absolute():
-        raise HookProtocolError(f"target.path must be absolute, got {path!r}")
+        raise HookProtocolError(f"{label}.path must be absolute, got {path!r}")
+    label = f"{label} {path}"
     operation = raw.get("op")
     if not isinstance(operation, str) or operation not in _OPERATIONS:
         raise HookProtocolError(
-            f"target.op must be one of {sorted(_OPERATIONS)!r}, got {operation!r}"
+            f"{label}: op must be one of {sorted(_OPERATIONS)!r}, got {operation!r}"
         )
     expected_present = raw.get("expectedPresent")
     if type(expected_present) is not bool:
-        raise HookProtocolError("target.expectedPresent must be a boolean")
-    ambiguous = raw.get("ambiguous", False)
-    if type(ambiguous) is not bool:
-        raise HookProtocolError("target.ambiguous must be a boolean")
+        raise HookProtocolError(f"{label}: expectedPresent must be a boolean")
+    if operation in {EDIT, WRITE} and not expected_present:
+        raise HookProtocolError(f"{label}: op {operation!r} requires expectedPresent=true")
+    if operation == DELETE and expected_present:
+        raise HookProtocolError(f"{label}: op 'delete' requires expectedPresent=false")
     move_id = raw.get("moveId")
     if operation == MOVE:
         if not isinstance(move_id, str) or not move_id:
-            raise HookProtocolError("a move target requires a non-empty moveId")
-    elif move_id is not None:
-        raise HookProtocolError("only move targets can carry moveId")
-    has_content = "content" in raw
-    has_fragments = "added" in raw or "removed" in raw
-    if has_content and has_fragments:
-        raise HookProtocolError("target.content is mutually exclusive with added or removed")
-    if has_content:
+            raise HookProtocolError(f"{label}: a move target requires a non-empty moveId")
+    elif "moveId" in raw:
+        raise HookProtocolError(f"{label}: only move targets can carry moveId")
+    content = None
+    if "content" in raw:
         content = raw["content"]
         if not isinstance(content, str):
-            raise HookProtocolError(f"target.content of {path} must be a string")
-        added: tuple[str, ...] = ()
-        removed: tuple[str, ...] = ()
-    else:
-        content = None
-        added = _fragments(raw.get("added"), path, "added")
-        removed = _fragments(raw.get("removed"), path, "removed")
-    if operation in {EDIT, WRITE} and not expected_present:
-        raise HookProtocolError(f"target.op {operation!r} requires expectedPresent=true")
-    if operation == DELETE and expected_present:
-        raise HookProtocolError("target.op 'delete' requires expectedPresent=false")
-    if operation == DELETE and (has_content or "added" in raw):
-        raise HookProtocolError("a delete target cannot carry landed content")
-    if (
-        operation not in {DELETE, MOVE}
-        and not has_content
-        and not has_fragments
-        and not ambiguous
-    ):
-        raise HookProtocolError("target must carry content, fragments, or ambiguous=true")
-    if has_content and ambiguous:
-        raise HookProtocolError("target.content cannot accompany ambiguous=true")
+            raise HookProtocolError(f"{label}: content must be a string")
+        if phase != PRE or operation != WRITE:
+            raise HookProtocolError(f"{label}: only a pre write target carries content")
+    elif phase == PRE and operation == WRITE:
+        raise HookProtocolError(f"{label}: a pre write target requires its content")
+    host_rewrites = raw.get("hostRewrites", False)
+    if type(host_rewrites) is not bool:
+        raise HookProtocolError(f"{label}: hostRewrites must be a boolean")
+    if "hostRewrites" in raw and content is None:
+        raise HookProtocolError(f"{label}: hostRewrites requires content")
+    added = _added(raw, label)
+    added_lines = _added_lines(raw, label)
+    if added and added_lines:
+        raise HookProtocolError(f"{label}: added and addedLines are mutually exclusive")
+    if (added or added_lines) and (phase != POST or operation == WRITE or not expected_present):
+        raise HookProtocolError(
+            f"{label}: only a landed post edit or move destination carries added or addedLines"
+        )
     return Target(
         path=target_path,
         operation=operation,
         expected_present=expected_present,
         content=content,
+        host_rewrites=host_rewrites,
         added=added,
-        removed=removed,
-        ambiguous=ambiguous,
+        added_lines=added_lines,
         move_id=move_id,
     )
 
 
-def _fragments(raw: object, path: str, key: str) -> tuple[str, ...]:
-    if raw is None:
+def _added(raw: dict[str, object], label: str) -> tuple[str, ...]:
+    if "added" not in raw:
         return ()
-    if not isinstance(raw, list) or any(not isinstance(s, str) for s in raw):
-        raise HookProtocolError(f"target.{key} of {path} must be a list of strings")
-    return tuple(raw)
+    value = raw["added"]
+    if not isinstance(value, list) or not value or any(not isinstance(s, str) or not s for s in value):
+        raise HookProtocolError(f"{label}: added must be a non-empty list of non-empty strings")
+    return tuple(value)
+
+
+def _added_lines(raw: dict[str, object], label: str) -> tuple[int, ...]:
+    if "addedLines" not in raw:
+        return ()
+    value = raw["addedLines"]
+    if not isinstance(value, list) or not value or any(type(n) is not int or n < 1 for n in value):
+        raise HookProtocolError(f"{label}: addedLines must be a non-empty list of positive integers")
+    return tuple(value)

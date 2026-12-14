@@ -36,29 +36,14 @@ def _run(payload: str) -> subprocess.CompletedProcess:
     )
 
 
-def _event(
-    phase: str,
-    root: Path,
-    tool: str,
-    targets: list[dict],
-    unknown=None,
-    targetless=None,
-    succeeded: bool = True,
-) -> dict:
-    if not targets and unknown is None and targetless is None and tool in {"bash", "eval"}:
-        targetless = "opaque"
-    event = {
+def _event(phase: str, tool: str, targets: list[dict]) -> dict:
+    # One target dict serves both phases: a write's new text is a pre field, landed-line scope a post one.
+    phase_only = "content" if phase == "post" else "added"
+    return {
         "phase": phase,
-        "cwd": str(root),
         "tool": tool,
-        "targets": targets,
-        "unknown": unknown,
+        "targets": [{key: value for key, value in target.items() if key != phase_only} for target in targets],
     }
-    if targetless is not None:
-        event["targetless"] = targetless
-    if phase == "post":
-        event["succeeded"] = succeeded
-    return event
 
 
 def _write_target(root: Path, rel: str, content: str) -> dict:
@@ -70,36 +55,17 @@ def _write_target(root: Path, rel: str, content: str) -> dict:
     }
 
 
-def _edit_target(
-    root: Path,
-    rel: str,
-    added: list[str],
-    removed: list[str] | None = None,
-    ambiguous: bool = False,
-) -> dict:
-    return {
-        "path": str(root / rel),
-        "op": "edit",
-        "expectedPresent": True,
-        "added": added,
-        "removed": removed or [],
-        "ambiguous": ambiguous,
-    }
-
-def _strict_edit_request(ambiguous: object = True) -> dict:
-    target = _edit_target(Path.cwd(), "a.py", ["x"])
-    target["ambiguous"] = ambiguous
-    return _event("pre", Path.cwd(), "edit", [target])
+def _edit_target(root: Path, rel: str, added: list[str] | None = None, **fields) -> dict:
+    target = {"path": str(root / rel), "op": "edit", "expectedPresent": True, **fields}
+    if added:
+        target["added"] = added
+    return target
 
 
-# The two shapes the manifest gate sees: a full-content write, and an edit that
-# reports only the fragments it inserts.
 def _manifest_write(root: Path, content: str) -> dict:
-    return _event("pre", root, "write", [_write_target(root, ".tackbox/approvals", content)])
+    return _event("pre", "write", [_write_target(root, ".tackbox/approvals", content)])
 
 
-def _manifest_edit(root: Path, added: list[str], **kw) -> dict:
-    return _event("pre", root, "edit", [_edit_target(root, ".tackbox/approvals", added, **kw)])
 
 
 def _decision(r: subprocess.CompletedProcess) -> dict:
@@ -127,38 +93,30 @@ def _no_decision(payload: str) -> subprocess.CompletedProcess:
 
 def test_unknown_phase_is_no_decision(tmp_path):
     _repo(tmp_path)
-    event = _event("during", tmp_path, "edit", [])
+    event = _event("during", "edit", [])
     r = _no_decision(json.dumps(event))
     assert "phase must be" in r.stderr, r.stderr
 
 
 def test_malformed_target_is_no_decision(tmp_path):
     _repo(tmp_path)
-    event = _event("pre", tmp_path, "edit", [_edit_target(tmp_path, "a.py", [7])])
+    event = _event("post", "edit", [_edit_target(tmp_path, "a.py", [7])])
     r = _no_decision(json.dumps(event))
-    assert "must be a list of strings" in r.stderr, r.stderr
-
-def test_relative_cwd_is_no_decision(tmp_path):
-    _repo(tmp_path)
-    event = _event("pre", tmp_path, "edit", [])
-    event["cwd"] = "relative"
-    r = _no_decision(json.dumps(event))
-    assert "cwd must be absolute" in r.stderr, r.stderr
-
+    assert "added must be a non-empty list of non-empty strings" in r.stderr, r.stderr
 
 def test_relative_target_is_no_decision(tmp_path):
     _repo(tmp_path)
-    event = _event("pre", tmp_path, "edit", [{"path": "relative.py"}])
+    event = _event("pre", "edit", [{"path": "relative.py"}])
     r = _no_decision(json.dumps(event))
-    assert "target.path must be absolute" in r.stderr, r.stderr
+    assert "targets[0].path must be absolute" in r.stderr, r.stderr
 
 
-def test_empty_unknown_reason_is_no_decision(tmp_path):
-    _repo(tmp_path)
-    event = _event("pre", tmp_path, "edit", [])
-    event["unknown"] = ""
+@pytest.mark.parametrize("field", ["cwd", "succeeded", "targetless", "unknown"])
+def test_a_field_outside_the_wire_is_no_decision(tmp_path, field):
+    event = _event("post", "edit", [_edit_target(tmp_path, "a.py")])
+    event[field] = None
     r = _no_decision(json.dumps(event))
-    assert "unknown must be a non-empty string" in r.stderr, r.stderr
+    assert f"hook request carries unknown fields ['{field}']" in r.stderr, r.stderr
 
 
 def test_broken_stdin_is_no_decision():
@@ -169,10 +127,10 @@ def test_broken_stdin_is_no_decision():
 # -- the guard
 
 
-def test_cwd_outside_git_allows_silently(tmp_path):
+def test_target_outside_git_allows_silently(tmp_path):
     # tmp_path is not a git repo: the hook is a deliberate no-op everywhere it
     # is not wired in, and a no-op is still a decision.
-    payload = _decide(_event("pre", tmp_path, "edit", [_edit_target(tmp_path, "a.py", ["x = 1"])]))
+    payload = _decide(_event("pre", "edit", [_edit_target(tmp_path, "a.py", ["x = 1"])]))
     assert payload == {"decision": "allow", "reason": ""}
 
 
@@ -206,43 +164,61 @@ def test_pre_write_manifest_removal_is_free(tmp_path):
     assert payload["decision"] == "allow", payload
 
 
-def test_pre_edit_added_fragment_asks(tmp_path):
-    # An edit reports the text it inserts, not a whole file: one added manifest
-    # line still draws the canonical ask.
+@pytest.mark.parametrize(("tool", "remedy"), [("edit", "replace it with `write`"), ("apply_patch", "by hand")])
+def test_pre_gate_edit_is_refused_with_the_host_remedy(tmp_path, tool, remedy):
+    _repo(tmp_path)
+    payload = _decide(_event("pre", tool, [
+        _edit_target(tmp_path, "sub/.gitattributes"),
+        _edit_target(tmp_path, "plain.py"),
+    ]))
+    assert payload["decision"] == "block", payload
+    assert "sub/.gitattributes takes only a complete new text" in payload["reason"]
+    assert remedy in payload["reason"]
+
+
+@pytest.mark.parametrize("operation", ["delete", "move"])
+def test_pre_gate_deletion_or_move_away_is_refused(tmp_path, operation):
     _repo(tmp_path)
     (tmp_path / ".tackbox").mkdir()
-    (tmp_path / ".tackbox" / "approvals").write_text("b.py: no-report: already approved\n")
-    payload = _decide(_manifest_edit(tmp_path, [MANIFEST_ENTRY]))
-    assert payload["decision"] == "ask"
-    assert MANIFEST_ENTRY in payload["reason"]
+    (tmp_path / ".tackbox" / "approvals").write_text(MANIFEST_ENTRY + "\n")
+    source = {"path": str(tmp_path / ".tackbox" / "approvals"), "op": operation, "expectedPresent": False}
+    targets = [source]
+    if operation == "move":
+        source["moveId"] = "away"
+        targets.append({"path": str(tmp_path / "kept"), "op": "move", "expectedPresent": True, "moveId": "away"})
+    payload = _decide(_event("pre", "edit", targets))
+    assert payload["decision"] == "block", payload
+    assert "deletes or moves away .tackbox/approvals" in payload["reason"]
 
 
-def test_pre_edit_removal_only_is_free(tmp_path):
-    # A removal-only edit (a cut, a delete) adds nothing, so it needs no approval.
+def test_pre_gate_write_the_host_would_rewrite_is_refused(tmp_path):
     _repo(tmp_path)
-    (tmp_path / ".tackbox").mkdir()
-    (tmp_path / ".tackbox" / "approvals").write_text(f"{MANIFEST_ENTRY}\n")
-    payload = _decide(_manifest_edit(tmp_path, [], removed=[MANIFEST_ENTRY]))
-    assert payload["decision"] == "allow", payload
+    target = _write_target(tmp_path, ".gitattributes", "1:*.go linguist-generated\n")
+    target["hostRewrites"] = True
+    payload = _decide(_event("pre", "write", [target]))
+    assert payload["decision"] == "block", payload
+    assert "Re-read .gitattributes raw" in payload["reason"]
 
 
-def test_pre_unclassifiable_gated_edit_asks(tmp_path):
-    # ADVERSARIAL: a register paste or a move into the manifest enumerates no
-    # added line at all. The gate must ask rather than read that as "adds
-    # nothing" - the one direction that would silently widen the bypass surface.
+def test_pre_gate_write_asks_with_the_raw_lines_beyond_existing_occurrences(tmp_path):
     _repo(tmp_path)
-    (tmp_path / ".tackbox").mkdir()
-    payload = _decide(_manifest_edit(tmp_path, [], ambiguous=True))
-    assert payload["decision"] == "ask", payload
-    assert "cannot classify what this edit adds" in payload["reason"], payload
-    assert ".tackbox/approvals" in payload["reason"], payload
+    (tmp_path / "gen").mkdir()
+    (tmp_path / "gen" / ".gitattributes").write_text("*.go linguist-generated\n")
+    content = "*.go linguist-generated\n  *.go linguist-generated\t\n*.pb linguist-generated\n"
+    payload = _decide(_event("pre", "write", [_write_target(tmp_path, "gen/.gitattributes", content)]))
+    assert payload == {
+        "decision": "ask",
+        "reason": "add 2 gen/.gitattributes exclusion lines (Allow = all, Deny = none;"
+        " re-add one by one to decide individually):\n"
+        "    *.go linguist-generated\t\n  *.pb linguist-generated",
+    }
 
 
-def test_pre_unknown_payload_blocks_with_its_reason(tmp_path):
+def test_pre_empty_gate_write_removes_every_line_freely(tmp_path):
     _repo(tmp_path)
-    reason = "tackbox cannot classify this edit call (no known field)"
-    payload = _decide(_event("pre", tmp_path, "edit", [], unknown=reason))
-    assert payload == {"decision": "block", "reason": reason}
+    (tmp_path / ".gitattributes").write_text("*.go linguist-generated\n")
+    payload = _decide(_event("pre", "write", [_write_target(tmp_path, ".gitattributes", "")]))
+    assert payload == {"decision": "allow", "reason": ""}
 
 
 def test_pre_excluded_target_asks(tmp_path):
@@ -251,27 +227,17 @@ def test_pre_excluded_target_asks(tmp_path):
     (tmp_path / "gen").mkdir()
     (tmp_path / "gen" / "api.pb.go").write_text("package gen\n")
     payload = _decide(
-        _event("pre", tmp_path, "edit",
+        _event("pre", "edit",
                [_edit_target(tmp_path, "gen/api.pb.go", ["// touched"])])
     )
     assert payload["decision"] == "ask"
     assert "linguist-generated" in payload["reason"] and "gen/api.pb.go" in payload["reason"]
 
 
-def test_pre_gitattributes_exclusion_line_asks(tmp_path):
-    _repo(tmp_path)
-    payload = _decide(
-        _event("pre", tmp_path, "edit",
-               [_edit_target(tmp_path, ".gitattributes", ["gen/*.pb.go linguist-generated"])])
-    )
-    assert payload["decision"] == "ask"
-    assert "gen/*.pb.go linguist-generated" in payload["reason"]
-
-
 def test_pre_plain_edit_is_free(tmp_path):
     _repo(tmp_path)
     payload = _decide(
-        _event("pre", tmp_path, "edit", [_edit_target(tmp_path, "svc.py", ["x = 2"])])
+        _event("pre", "edit", [_edit_target(tmp_path, "svc.py", ["x = 2"])])
     )
     assert payload == {"decision": "allow", "reason": ""}
 
@@ -285,8 +251,8 @@ def test_pre_multi_file_call_asks_once_for_every_reason(tmp_path):
     (tmp_path / "gen").mkdir()
     (tmp_path / "gen" / "api.py").write_text("x = 1\n")
     payload = _decide(
-        _event("pre", tmp_path, "edit", [
-            _edit_target(tmp_path, ".tackbox/approvals", [MANIFEST_ENTRY]),
+        _event("pre", "edit", [
+            _write_target(tmp_path, ".tackbox/approvals", MANIFEST_ENTRY + "\n"),
             _edit_target(tmp_path, "gen/api.py", ["x = 2"]),
             _edit_target(tmp_path, "plain.py", ["y = 2"]),
         ])
@@ -299,29 +265,13 @@ def test_pre_multi_file_call_asks_once_for_every_reason(tmp_path):
 # -- Post: session debt and diff-scoped lint
 
 
-@pytest.mark.parametrize("phase", ["pre", "post"])
-@pytest.mark.parametrize("tool", ["bash", "eval"])
-def test_target_free_channel_ignores_approvals(tmp_path, phase, tool):
-    _repo(tmp_path)
-    (tmp_path / "svc.py").write_text("# no-report: shelled in at module scope\nx = 1\n")
-    payload = _decide(_event(phase, tmp_path, tool, []))
-    assert payload == {"decision": "allow", "reason": ""}
-
-
-def test_post_clean_tree_allows(tmp_path):
-    _repo(tmp_path)
-    (tmp_path / "svc.py").write_text("x = 1\n")
-    payload = _decide(_event("post", tmp_path, "bash", []))
-    assert payload == {"decision": "allow", "reason": ""}
-
-
 def test_post_finding_on_touched_lines_blocks(tmp_path):
     target = tmp_path / "src" / "app.svelte"
     target.parent.mkdir()
     target.write_text(SVELTE_SWALLOW)
     _repo(tmp_path)
     payload = _decide(
-        _event("post", tmp_path, "write",
+        _event("post", "write",
                [_write_target(tmp_path, "src/app.svelte", SVELTE_SWALLOW)])
     )
     assert payload["decision"] == "block", payload
@@ -337,7 +287,7 @@ def test_post_finding_off_the_touched_lines_allows(tmp_path):
     target.write_text("<script>\ntry { f() } catch (e) {}\nconst kept = 1\n</script>\n<p>{kept}</p>\n")
     _repo(tmp_path)
     payload = _decide(
-        _event("post", tmp_path, "edit",
+        _event("post", "edit",
                [_edit_target(tmp_path, "src/app.svelte", ["const kept = 1"])])
     )
     assert payload["decision"] == "allow", payload
@@ -349,7 +299,7 @@ def test_post_multi_file_edit_reports_every_file(tmp_path):
     (tmp_path / "src" / "two.svelte").write_text(SVELTE_SWALLOW)
     _repo(tmp_path)
     payload = _decide(
-        _event("post", tmp_path, "edit", [
+        _event("post", "edit", [
             _edit_target(tmp_path, "src/one.svelte", ["try { f() } catch (e) {}"]),
             _edit_target(tmp_path, "src/two.svelte", ["try { f() } catch (e) {}"]),
         ])
@@ -366,9 +316,8 @@ def test_post_declared_delete_is_not_an_error(tmp_path):
         "path": str(tmp_path / "gone.py"),
         "op": "delete",
         "expectedPresent": False,
-        "removed": ["x = 1"],
     }
-    payload = _decide(_event("post", tmp_path, "edit", [target]))
+    payload = _decide(_event("post", "edit", [target]))
     assert payload["decision"] == "allow", payload
 
 
@@ -379,7 +328,7 @@ def test_post_declared_move_skips_absent_source_and_lints_destination(tmp_path):
     _repo(tmp_path)
     pair = "old-to-moved"
     payload = _decide(
-        _event("post", tmp_path, "edit", [
+        _event("post", "edit", [
             {
                 "path": str(tmp_path / "src" / "old.svelte"),
                 "op": "move",
@@ -397,56 +346,33 @@ def test_post_declared_move_skips_absent_source_and_lints_destination(tmp_path):
     )
     assert payload["decision"] == "block", payload
     assert "src/moved.svelte:2" in payload["reason"], payload
-def test_post_unknown_payload_warns_without_blocking(tmp_path):
-    # The mutation already landed and the tree is consistent; what could not be
-    # checked is said out loud, and the turn keeps running.
-    _repo(tmp_path)
-    (tmp_path / "svc.py").write_text("x = 1\n")
-    reason = "tackbox cannot classify this edit call (no known field)"
-    payload = _decide(_event("post", tmp_path, "edit", [], unknown=reason))
-    assert payload["decision"] == "warn", payload
-    assert reason in payload["reason"]
-    assert "mutation may already have landed" in payload["reason"]
-    assert "Do not repeat" in payload["reason"] and "dev.py check" in payload["reason"]
-
-
-def test_post_unknown_mutation_does_not_attribute_unrelated_debt(tmp_path):
-    _repo(tmp_path)
-    (tmp_path / "svc.py").write_text("# no-report: unapproved marker\nx = 1\n")
-    reason = "tackbox cannot classify this edit call"
-    payload = _decide(_event("post", tmp_path, "edit", [], unknown=reason))
-    assert payload["decision"] == "warn", payload
-    assert reason in payload["reason"]
-    assert "svc.py" not in payload["reason"]
-
-
 # -- unit: the event model and path handling
 
 
-def test_parse_request_requires_post_success_flag():
-    with pytest.raises(hookproto.HookProtocolError, match="post.succeeded"):
-        hookproto.parse_request({
-            "phase": "post",
-            "cwd": str(Path.cwd()),
-            "tool": "bash",
-            "targets": [],
-            "unknown": None,
-            "targetless": "opaque",
-        })
+@pytest.mark.parametrize(("phase", "target", "message"), [
+    ("pre", {"op": "write"}, "a pre write target requires its content"),
+    ("pre", {"op": "write", "content": None}, "content must be a string"),
+    ("post", {"op": "write", "content": "x"}, "only a pre write target carries content"),
+    ("pre", {"op": "edit", "added": ["x"]}, "carries added or addedLines"),
+    ("post", {"op": "edit", "added": ["x"], "addedLines": [1]}, "mutually exclusive"),
+    ("post", {"op": "edit", "addedLines": [0]}, "positive integers"),
+    ("pre", {"op": "edit", "hostRewrites": True}, "hostRewrites requires content"),
+])
+def test_parse_request_rejects_contradictory_targets(phase, target, message):
+    payload = {"phase": phase, "tool": "edit",
+               "targets": [{"path": str(Path.cwd() / "a.py"), "expectedPresent": True, **target}]}
+    with pytest.raises(hookproto.HookProtocolError, match=message):
+        hookproto.parse_request(payload)
 
 
-def test_parse_request_reads_a_target():
-    absolute = Path.cwd() / "a.py"
-    event = hookproto.parse_request(_strict_edit_request())
-    target = event.targets[0]
-    assert target.path == absolute
-    assert target.added == ("x",) and target.removed == ()
-    assert target.ambiguous is True and target.content is None
-
-
-def test_parse_request_rejects_malformed_ambiguous_flag():
-    with pytest.raises(hookproto.HookProtocolError, match="ambiguous"):
-        hookproto.parse_request(_strict_edit_request(0))
+@pytest.mark.parametrize(("targets", "message"), [
+    ([], "targets must be a non-empty list"),
+    ([{"path": str(Path.cwd() / "a.py"), "op": "edit", "expectedPresent": True, "display": "x"}],
+     r"targets\[0\] carries unknown fields \['display'\]"),
+])
+def test_parse_request_rejects_empty_or_unknown_target_shapes(targets, message):
+    with pytest.raises(hookproto.HookProtocolError, match=message):
+        hookproto.parse_request({"phase": "pre", "tool": "edit", "targets": targets})
 
 
 def test_render_decision_is_one_json_line():
@@ -466,7 +392,6 @@ def test_post_scope_maps_native_paths_to_posix_rels(tmp_path):
     target.write_text("const a = 1\nconst b = 2\n")
     event = hookproto.Event(
         phase="post",
-        cwd=str(tmp_path),
         tool="edit",
         targets=(hookproto.Target(Path(str(target)), added=("const b = 2",)),),
     )
@@ -478,7 +403,6 @@ def test_post_scope_refuses_targets_outside_its_repository(tmp_path):
     outside = tmp_path.parent / "not-in-repo.py"
     event = hookproto.Event(
         phase="post",
-        cwd=str(tmp_path),
         tool="edit",
         targets=(hookproto.Target(outside, added=("x = 1",)),),
     )
@@ -493,11 +417,10 @@ def test_post_scope_widens_a_repeated_path_to_the_whole_file(tmp_path):
     target.write_text("const a = 1\n")
     event = hookproto.Event(
         phase="post",
-        cwd=str(tmp_path),
         tool="edit",
         targets=(
             hookproto.Target(target, added=("const a = 1",)),
-            hookproto.Target(target, ambiguous=True),
+            hookproto.Target(target),
         ),
     )
     scope = cli._post_scope(tmp_path, event)
@@ -507,7 +430,7 @@ def test_post_scope_widens_a_repeated_path_to_the_whole_file(tmp_path):
 def test_affected_lines_are_whole_file_for_a_full_write(tmp_path):
     target = tmp_path / "app.js"
     target.write_text("const a = 1\n")
-    assert cli._affected_for(hookproto.Target(target, content="const a = 1\n"), "app.js") == (
+    assert cli._affected_for(hookproto.Target(target, operation=hookproto.WRITE), "app.js") == (
         None,
         None,
     )
@@ -516,7 +439,6 @@ def test_affected_lines_are_whole_file_for_a_full_write(tmp_path):
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
-        (lambda event: event.update(cwd=None), "cwd must be"),
         (lambda event: event.update(tool="Edit"), "tool must be"),
         (
             lambda event: event["targets"][0].update(expectedPresent=1),
@@ -524,37 +446,19 @@ def test_affected_lines_are_whole_file_for_a_full_write(tmp_path):
         ),
         (
             lambda event: event["targets"][0].update(added=["x"]),
-            "mutually exclusive",
-        ),
-        (
-            lambda event: event.update(
-                unknown="cannot classify", targets=[
-                    _edit_target(Path(event["cwd"]), "a.py", ["x"])
-                ],
-            ),
-            "cannot accompany",
+            "carries added",
         ),
     ],
 )
 def test_protocol_rejects_contradictory_host_fields(tmp_path, mutate, message):
     event = _event(
         "pre",
-        tmp_path,
         "write",
         [_write_target(tmp_path, "a.py", "x = 1\n")],
     )
     mutate(event)
     result = _no_decision(json.dumps(event))
     assert message in result.stderr
-@pytest.mark.parametrize("tool", ["bash", "eval"])
-def test_protocol_rejects_opaque_tool_with_concrete_targets(tool):
-    root = Path.cwd()
-    with pytest.raises(hookproto.HookProtocolError, match="bash and eval"):
-        hookproto.parse_request(
-            _event("pre", root, tool, [_edit_target(root, "a.py", ["x"])])
-        )
-
-
 def test_protocol_rejects_write_delete_target():
     root = Path.cwd()
     delete = {
@@ -563,7 +467,7 @@ def test_protocol_rejects_write_delete_target():
         "expectedPresent": False,
     }
     with pytest.raises(hookproto.HookProtocolError, match="write requests"):
-        hookproto.parse_request(_event("pre", root, "write", [delete]))
+        hookproto.parse_request(_event("pre", "write", [delete]))
 
 
 def test_protocol_requires_a_paired_move_destination():
@@ -575,7 +479,7 @@ def test_protocol_requires_a_paired_move_destination():
         "moveId": "pair",
     }
     with pytest.raises(hookproto.HookProtocolError, match="move pair"):
-        hookproto.parse_request(_event("pre", root, "edit", [source]))
+        hookproto.parse_request(_event("pre", "edit", [source]))
 
 
 def test_protocol_accepts_a_pruned_delete_wire_target():
@@ -585,7 +489,7 @@ def test_protocol_accepts_a_pruned_delete_wire_target():
         "op": "delete",
         "expectedPresent": False,
     }
-    event = hookproto.parse_request(_event("post", root, "edit", [delete]))
+    event = hookproto.parse_request(_event("post", "edit", [delete]))
     assert event.targets[0].operation == hookproto.DELETE
     assert event.targets[0].expected_present is False
 
@@ -654,12 +558,9 @@ def test_pre_root_devpy_removal_and_move_ask(tmp_path, operation):
             "path": str(tmp_path / "tools" / "dev.py"),
             "op": "move",
             "expectedPresent": True,
-            "ambiguous": True,
             "moveId": pair,
         })
-    else:
-        source["removed"] = []
-    payload = _decide(_event("pre", tmp_path, "edit", targets))
+    payload = _decide(_event("pre", "edit", targets))
     assert payload["decision"] == "ask"
     assert "root dev.py" in payload["reason"]
 
@@ -671,9 +572,8 @@ def test_post_root_devpy_removal_stays_unverified_after_guard_disables(tmp_path)
         "path": str(tmp_path / "dev.py"),
         "op": "delete",
         "expectedPresent": False,
-        "removed": [],
     }
-    payload = _decide(_event("post", tmp_path, "edit", [target]))
+    payload = _decide(_event("post", "edit", [target]))
     assert payload["decision"] == "warn"
     assert "root dev.py was removed or moved" in payload["reason"]
 
@@ -699,7 +599,6 @@ def test_pre_unreadable_gated_full_replacement_is_unverified(tmp_path, monkeypat
     )
     event = hookproto.Event(
         phase=hookproto.PRE,
-        cwd=str(tmp_path),
         tool="write",
         targets=(target,),
     )
@@ -718,7 +617,6 @@ def test_missing_added_fragment_widens_to_whole_file_with_explicit_failure(tmp_p
     target.write_text("const actual = true\n")
     event = hookproto.Event(
         phase=hookproto.POST,
-        cwd=str(tmp_path),
         tool="edit",
         targets=(hookproto.Target(target, added=("const missing = true",)),),
     )
@@ -729,47 +627,28 @@ def test_missing_added_fragment_widens_to_whole_file_with_explicit_failure(tmp_p
     )
 
 
-def test_missing_expected_post_file_is_unverified_but_failed_edit_is_not(tmp_path):
+def test_post_finding_keeps_a_scope_gap_visible_to_the_host(tmp_path):
     _repo(tmp_path)
-    missing = _write_target(tmp_path, "missing.py", "x = 1\n")
-    landed = _decide(_event("post", tmp_path, "write", [missing]))
-    assert landed["decision"] == "warn"
-    assert "expected post file is absent" in landed["reason"]
-    failed = _event(
-        "post",
-        tmp_path,
-        "write",
-        [],
-        targetless="failed",
-        succeeded=False,
-    )
-    assert _decide(failed) == {"decision": "allow", "reason": ""}
-def test_unsuccessful_post_scopes_explicitly_landed_targets(tmp_path):
-    target = tmp_path / "src" / "app.svelte"
-    target.parent.mkdir()
-    target.write_text(SVELTE_SWALLOW)
-    _repo(tmp_path)
-    payload = _decide(
-        _event(
-            "post",
-            tmp_path,
-            "apply_patch",
-            [_edit_target(tmp_path, "src/app.svelte", ["try { f() } catch (e) {}"])],
-            succeeded=False,
-        )
-    )
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.svelte").write_text(SVELTE_SWALLOW)
+    payload = _decide(_event("post", "edit", [
+        _edit_target(tmp_path, "src/app.svelte", ["not in the landed file"]),
+    ]))
     assert payload["decision"] == "block", payload
     assert "src/app.svelte:2" in payload["reason"], payload
+    assert "added fragment was not found" in payload["unverified"], payload
 
 
-def test_ambiguous_known_included_target_allows_while_unknown_target_blocks(tmp_path):
+def test_missing_expected_post_file_is_unverified(tmp_path):
     _repo(tmp_path)
-    known = _decide(
-        _event("pre", tmp_path, "edit", [_edit_target(tmp_path, "a.py", [], ambiguous=True)])
-    )
+    missing = _write_target(tmp_path, "missing.py", "x = 1\n")
+    landed = _decide(_event("post", "write", [missing]))
+    assert landed["decision"] == "warn"
+    assert "expected post file is absent" in landed["reason"]
+def test_path_only_known_target_allows(tmp_path):
+    _repo(tmp_path)
+    known = _decide(_event("pre", "edit", [_edit_target(tmp_path, "a.py")]))
     assert known == {"decision": "allow", "reason": ""}
-    unknown = _decide(_event("pre", tmp_path, "edit", [], unknown="unknown target"))
-    assert unknown == {"decision": "block", "reason": "unknown target"}
 
 
 def test_excluded_target_with_unavailable_attribute_child_is_unverified(tmp_path, monkeypatch):
@@ -779,7 +658,6 @@ def test_excluded_target_with_unavailable_attribute_child_is_unverified(tmp_path
     target = hookproto.Target(tmp_path / "gen" / "api.py", added=("x = 1",))
     event = hookproto.Event(
         phase=hookproto.PRE,
-        cwd=str(tmp_path),
         tool="edit",
         targets=(target,),
     )
@@ -798,29 +676,29 @@ def test_session_debt_blocks_only_outside_the_fix_set(tmp_path):
     (tmp_path / "other.js").write_text("export const value = 1\n")
     commit_all(tmp_path)
     other = _edit_target(tmp_path, "other.js", ["export const value = 2"])
-    assert _decide(_event("pre", tmp_path, "edit", [other]))["decision"] == "allow"
+    assert _decide(_event("pre", "edit", [other]))["decision"] == "allow"
     (tmp_path / "other.js").write_text("export const value = 2\n")
-    assert _decide(_event("post", tmp_path, "edit", [other]))["decision"] == "allow"
+    assert _decide(_event("post", "edit", [other]))["decision"] == "allow"
     (tmp_path / "new.js").write_text("// no-report: caller tolerates this failure\ntry { f() } catch (e) {}\n")
     git(tmp_path, "add", "new.js")
-    blocked = _decide(_event("pre", tmp_path, "edit", [other]))
+    blocked = _decide(_event("pre", "edit", [other]))
     assert blocked["decision"] == "block"
     assert len(blocked["reason"].splitlines()) == 1
     assert "new.js:1:" in blocked["reason"] and "every catch path must throw" in blocked["reason"]
     assert "#<h" not in blocked["reason"] and "old debt" not in blocked["reason"]
     marker = _edit_target(tmp_path, "new.js", ["throw e"])
-    assert _decide(_event("pre", tmp_path, "edit", [marker]))["decision"] == "allow"
-    repair = _edit_target(tmp_path, ".tackbox/approvals", [], removed=["obsolete"])
-    assert _decide(_event("pre", tmp_path, "edit", [repair]))["decision"] == "allow"
-    assert _decide(_event("pre", tmp_path, "edit", [marker, other]))["decision"] == "block"
-    assert _decide(_event("post", tmp_path, "edit", [other]))["decision"] == "allow"
-    posted = _decide(_event("post", tmp_path, "write", [
+    assert _decide(_event("pre", "edit", [marker]))["decision"] == "allow"
+    repair = _write_target(tmp_path, ".tackbox/approvals", "")
+    assert _decide(_event("pre", "edit", [repair]))["decision"] == "allow"
+    assert _decide(_event("pre", "edit", [marker, other]))["decision"] == "block"
+    assert _decide(_event("post", "edit", [other]))["decision"] == "allow"
+    posted = _decide(_event("post", "write", [
         _write_target(tmp_path, "new.js", (tmp_path / "new.js").read_text())
     ]))
     assert posted["decision"] == "block" and "every catch path must throw" in posted["reason"]
     (tmp_path / ".tackbox").mkdir()
     (tmp_path / ".tackbox/approvals").write_text("new.js: no-report: caller tolerates this failure\n")
-    assert _decide(_event("pre", tmp_path, "edit", [other]))["decision"] == "allow"
+    assert _decide(_event("pre", "edit", [other]))["decision"] == "allow"
 
 
 @pytest.mark.parametrize("delete_file", [False, True])
@@ -836,11 +714,11 @@ def test_deleted_marker_with_retained_approval_creates_session_debt(tmp_path, de
     else:
         (tmp_path / "marker.py").write_text("x = 1\n")
     target = _edit_target(tmp_path, "other.py", ["x = 1"])
-    blocked = _decide(_event("pre", tmp_path, "edit", [target]))
+    blocked = _decide(_event("pre", "edit", [target]))
     assert blocked["decision"] == "block"
     assert blocked["reason"] == ".tackbox/approvals:1: approval has no matching marker: remove the line"
     (tmp_path / ".tackbox/approvals").write_text("")
-    assert _decide(_event("pre", tmp_path, "edit", [target]))["decision"] == "allow"
+    assert _decide(_event("pre", "edit", [target]))["decision"] == "allow"
 
 
 def test_added_orphan_and_unborn_tree_are_session_debt(tmp_path):
@@ -848,13 +726,13 @@ def test_added_orphan_and_unborn_tree_are_session_debt(tmp_path):
     init_repo(tmp_path)
     (tmp_path / "new.py").write_text("try:\n    work()\nexcept ValueError:\n    # no-report: caller tolerates this failure\n    pass\n")
     other = _edit_target(tmp_path, "other.py", ["x = 1"])
-    blocked = _decide(_event("pre", tmp_path, "edit", [other]))
+    blocked = _decide(_event("pre", "edit", [other]))
     assert blocked["decision"] == "block" and "let the exception propagate" in blocked["reason"]
     (tmp_path / "new.py").write_text("x = 1\n")
     commit_all(tmp_path)
     (tmp_path / ".tackbox").mkdir()
     (tmp_path / ".tackbox/approvals").write_text("missing.py: no-report: nonexistent occurrence\n")
-    blocked = _decide(_event("pre", tmp_path, "edit", [other]))
+    blocked = _decide(_event("pre", "edit", [other]))
     assert blocked["decision"] == "block" and ".tackbox/approvals:1:" in blocked["reason"]
 
 
@@ -876,7 +754,7 @@ def test_session_debt_assigns_duplicate_capacity_to_unchanged_lines_first(tmp_pa
         manifest.write_text(entry + "\n" + entry)
         expected = ".tackbox/approvals:1: approval has no matching marker"
     other = _edit_target(tmp_path, "other.py", ["x = 1"])
-    blocked = _decide(_event("pre", tmp_path, "edit", [other]))
+    blocked = _decide(_event("pre", "edit", [other]))
     assert blocked["decision"] == "block"
     assert blocked["reason"].startswith(expected)
     assert len(blocked["reason"].splitlines()) == 1
@@ -889,31 +767,13 @@ def _child_repo(parent: Path, name: str) -> Path:
     return root
 
 
-@pytest.mark.parametrize("cwd_kind", ["outside", "inactive", "active", "broken"])
-def test_manifest_policy_follows_target_not_launch_repository(tmp_path, cwd_kind):
-    target_root = _child_repo(tmp_path, "target")
-    cwd = tmp_path
-    if cwd_kind != "outside":
-        cwd = _child_repo(tmp_path, "launch")
-        if cwd_kind == "inactive":
-            (cwd / "dev.py").unlink()
-        elif cwd_kind == "broken":
-            (cwd / ".git/config").write_text("[invalid\n")
-    event = _event("pre", cwd, "write", [
-        _write_target(target_root, ".tackbox/approvals", MANIFEST_ENTRY + "\n"),
-    ])
-    decision = _decide(event)
-    assert decision["decision"] == "ask"
-    assert MANIFEST_ENTRY in decision["reason"]
-
-
 def test_multi_repository_asks_preserve_each_repository_and_entry(tmp_path):
     first = _child_repo(tmp_path, "first")
     second = _child_repo(tmp_path, "second")
     second_entry = "other.py: no-report: second repository exception"
-    event = _event("pre", tmp_path, "edit", [
-        _edit_target(first, ".tackbox/approvals", [MANIFEST_ENTRY]),
-        _edit_target(second, ".tackbox/approvals", [second_entry]),
+    event = _event("pre", "edit", [
+        _write_target(first, ".tackbox/approvals", MANIFEST_ENTRY + "\n"),
+        _write_target(second, ".tackbox/approvals", second_entry + "\n"),
     ])
     decision = _decide(event)
     assert decision["decision"] == "ask"
@@ -928,8 +788,8 @@ def test_broken_target_repository_cannot_hide_other_repository_approval(tmp_path
     (broken / ".git/config").write_text("[invalid\n")
     if phase == "post":
         (gated / "plain.py").write_text("x = 1\n")
-    gated_target = _edit_target(gated, ".tackbox/approvals", [MANIFEST_ENTRY]) if phase == "pre" else _edit_target(gated, "plain.py", ["x = 1"])
-    decision = _decide(_event(phase, tmp_path, "edit", [
+    gated_target = _write_target(gated, ".tackbox/approvals", MANIFEST_ENTRY + "\n") if phase == "pre" else _edit_target(gated, "plain.py", ["x = 1"])
+    decision = _decide(_event(phase, "edit", [
         gated_target, _edit_target(broken, "plain.py", ["x = 1"]),
     ]))
     assert decision["decision"] == ("block" if phase == "pre" else "warn")
@@ -946,7 +806,7 @@ def test_multi_repository_post_preserves_findings_and_discovery_failure(tmp_path
     broken = _child_repo(tmp_path, "broken")
     (landed / "bad.svelte").write_text(SVELTE_SWALLOW)
     (broken / ".git/config").write_text("[invalid\n")
-    decision = _decide(_event("post", tmp_path, "edit", [
+    decision = _decide(_event("post", "edit", [
         _write_target(landed, "bad.svelte", SVELTE_SWALLOW),
         _edit_target(broken, "plain.py", ["x = 1"]),
     ]))
@@ -962,14 +822,14 @@ def test_worktree_policy_uses_worktree_tree_not_main_checkout(tmp_path):
     worktree = tmp_path / "worktree"
     git(main, "worktree", "add", "-q", "-b", "linked", str(worktree))
     (main / "dev.py").unlink()
-    decision = _decide(_event("pre", main, "edit", [
-        _edit_target(worktree, ".tackbox/approvals", [MANIFEST_ENTRY]),
+    decision = _decide(_event("pre", "edit", [
+        _write_target(worktree, ".tackbox/approvals", MANIFEST_ENTRY + "\n"),
     ]))
     assert decision["decision"] == "ask"
     (worktree / "dev.py").unlink()
     (main / "dev.py").write_text("# active main\n")
-    assert _decide(_event("pre", main, "edit", [
-        _edit_target(worktree, ".tackbox/approvals", [MANIFEST_ENTRY]),
+    assert _decide(_event("pre", "edit", [
+        _write_target(worktree, ".tackbox/approvals", MANIFEST_ENTRY + "\n"),
     ]))["decision"] == "allow"
 
 
@@ -978,7 +838,7 @@ def test_nested_worktree_targets_do_not_inherit_parent_policy(tmp_path):
     worktree = main / ".worktrees" / "linked"
     git(main, "worktree", "add", "-q", "-b", "linked", str(worktree))
     (main / ".gitattributes").write_text(".worktrees/** linguist-generated\n")
-    decision = _decide(_event("pre", main, "edit", [
+    decision = _decide(_event("pre", "edit", [
         _edit_target(worktree, "plain.py", ["x = 1"]),
     ]))
     assert decision["decision"] == "allow"
@@ -988,8 +848,8 @@ def test_symlinked_repository_path_enforces_resolved_target_policy(tmp_path):
     target_root = _child_repo(tmp_path, "target")
     alias = tmp_path / "alias"
     alias.symlink_to(target_root, target_is_directory=True)
-    decision = _decide(_event("pre", tmp_path, "edit", [
-        _edit_target(alias, ".tackbox/approvals", [MANIFEST_ENTRY]),
+    decision = _decide(_event("pre", "edit", [
+        _write_target(alias, ".tackbox/approvals", MANIFEST_ENTRY + "\n"),
     ]))
     assert decision["decision"] == "ask"
     assert MANIFEST_ENTRY in decision["reason"]
@@ -998,7 +858,7 @@ def test_symlinked_repository_path_enforces_resolved_target_policy(tmp_path):
 def test_new_nested_attribute_carrier_is_gated_without_existing_parents(tmp_path):
     root = _child_repo(tmp_path, "target")
     line = "*.py linguist-generated"
-    decision = _decide(_event("pre", tmp_path, "write", [
+    decision = _decide(_event("pre", "write", [
         _write_target(root, "new/deep/.gitattributes", line + "\n"),
     ]))
     assert decision["decision"] == "ask"
@@ -1008,18 +868,11 @@ def test_new_nested_attribute_carrier_is_gated_without_existing_parents(tmp_path
 def test_non_directory_target_parent_blocks_instead_of_becoming_inactive(tmp_path):
     root = _child_repo(tmp_path, "target")
     (root / "file").write_text("not a directory\n")
-    decision = _decide(_event("pre", tmp_path, "write", [
+    decision = _decide(_event("pre", "write", [
         _write_target(root, "file/.tackbox/approvals", MANIFEST_ENTRY + "\n"),
     ]))
     assert decision["decision"] == "block"
     assert str(root / "file") in decision["reason"]
-
-
-@pytest.mark.parametrize("phase", ["pre", "post"])
-def test_unclassifiable_explicit_mutation_fails_closed_outside_git(tmp_path, phase):
-    decision = _decide(_event(phase, tmp_path, "edit", [], unknown="no target path"))
-    assert decision["decision"] == ("block" if phase == "pre" else "warn")
-    assert "no target path" in decision["reason"]
 
 
 def test_cross_repository_move_gates_source_and_destination_and_reports_landed_debt(tmp_path):
@@ -1028,16 +881,16 @@ def test_cross_repository_move_gates_source_and_destination_and_reports_landed_d
     targets = [
         {"path": str(source / "dev.py"), "op": "move", "expectedPresent": False, "moveId": "cross"},
         {"path": str(destination / ".tackbox/approvals"), "op": "move", "expectedPresent": True,
-         "moveId": "cross", "ambiguous": True},
+         "moveId": "cross"},
     ]
-    pre = _decide(_event("pre", tmp_path, "edit", targets))
-    assert pre["decision"] == "ask"
-    for value in (str(source), str(destination), "root dev.py", ".tackbox/approvals"):
+    pre = _decide(_event("pre", "edit", targets))
+    assert pre["decision"] == "block"
+    for value in (str(source), "root dev.py", ".tackbox/approvals takes only a complete new text"):
         assert value in pre["reason"]
     (source / "dev.py").unlink()
     (destination / ".tackbox").mkdir()
     (destination / ".tackbox/approvals").write_text(MANIFEST_ENTRY + "\n")
-    post = _decide(_event("post", tmp_path, "edit", targets))
+    post = _decide(_event("post", "edit", targets))
     assert post["decision"] == "block"
     assert "root dev.py was removed or moved" in post["reason"]
     assert "approval has no matching marker" in post["reason"]
@@ -1053,7 +906,7 @@ def test_cross_repository_post_checks_both_sides_of_marker_move(tmp_path):
     commit_all(source)
     (source / "marker.py").unlink()
     (destination / "marker.py").write_text(marker)
-    decision = _decide(_event("post", tmp_path, "edit", [
+    decision = _decide(_event("post", "edit", [
         {"path": str(source / "marker.py"), "op": "move", "expectedPresent": False, "moveId": "marker"},
         {"path": str(destination / "marker.py"), "op": "move", "expectedPresent": True,
          "moveId": "marker", "content": marker},
@@ -1064,14 +917,14 @@ def test_cross_repository_post_checks_both_sides_of_marker_move(tmp_path):
     assert "unapproved no-report marker" in decision["reason"]
 
 
-def test_post_uses_only_actual_target_repository_despite_launch_debt(tmp_path):
-    launch = _child_repo(tmp_path, "launch")
+def test_post_uses_only_actual_target_repository_despite_other_repository_debt(tmp_path):
+    other = _child_repo(tmp_path, "other")
     target_root = _child_repo(tmp_path, "target")
-    (launch / "debt.py").write_text("# no-report: unrelated launch debt\nx = 1\n")
+    (other / "debt.py").write_text("# no-report: unrelated launch debt\nx = 1\n")
     (target_root / "clean.py").write_text("x = 1\n")
-    decision = _decide(_event("post", launch, "edit", [
+    decision = _decide(_event("post", "edit", [
         _edit_target(target_root, "clean.py", ["x = 1"]),
-    ], succeeded=False))
+    ]))
     assert decision == {"decision": "allow", "reason": ""}
 
 
@@ -1105,7 +958,7 @@ def test_target_parent_permission_failure_is_unverified(tmp_path, monkeypatch, p
         return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", inaccessible)
-    event = hookproto.parse_request(_event(phase, tmp_path, "write", [
+    event = hookproto.parse_request(_event(phase, "write", [
         _write_target(root, "private/.gitattributes", "*.py linguist-generated\n"),
     ]))
     outcome = cli._hook_outcome(event)
@@ -1122,28 +975,28 @@ def test_explicit_target_with_missing_git_is_unverified_outside_repository(tmp_p
         raise FileNotFoundError(2, "executable unavailable", "git")
 
     monkeypatch.setattr(cli.proc, "run", unavailable)
-    event = hookproto.parse_request(_event(phase, tmp_path, "edit", [
-        _edit_target(root, ".tackbox/approvals", [MANIFEST_ENTRY]),
+    event = hookproto.parse_request(_event(phase, "edit", [
+        _write_target(root, ".tackbox/approvals", MANIFEST_ENTRY + "\n"),
     ]))
     decision = hookproto.wire_decision(cli._hook_outcome(event), phase)
     assert decision.decision == ("block" if phase == "pre" else "warn")
     assert "executable unavailable" in decision.reason
 
 
-def test_pre_plain_delete_outside_launch_repository_preserves_free_removal(tmp_path):
+def test_pre_plain_delete_in_a_nested_missing_directory_preserves_free_removal(tmp_path):
     root = _child_repo(tmp_path, "target")
-    decision = _decide(_event("pre", tmp_path, "edit", [{
+    decision = _decide(_event("pre", "edit", [{
         "path": str(root / "nested/gone.py"), "op": "delete", "expectedPresent": False,
     }]))
     assert decision == {"decision": "allow", "reason": ""}
 
 
-def test_target_in_inactive_repository_does_not_inherit_launch_gate(tmp_path):
-    launch = _child_repo(tmp_path, "launch")
+def test_target_in_inactive_repository_does_not_inherit_another_repository_gate(tmp_path):
+    _child_repo(tmp_path, "active")
     inactive = tmp_path / "inactive"
     inactive.mkdir()
     init_repo(inactive)
-    decision = _decide(_event("pre", launch, "write", [
+    decision = _decide(_event("pre", "write", [
         _write_target(inactive, ".tackbox/approvals", MANIFEST_ENTRY + "\n"),
     ]))
     assert decision == {"decision": "allow", "reason": ""}
@@ -1151,27 +1004,16 @@ def test_target_in_inactive_repository_does_not_inherit_launch_gate(tmp_path):
 
 
 def test_cross_repository_attribute_policies_are_not_shared(tmp_path):
-    launch = _child_repo(tmp_path, "launch")
+    other = _child_repo(tmp_path, "other")
     target_root = _child_repo(tmp_path, "target")
-    (launch / ".gitattributes").write_text("plain.py linguist-generated\n")
+    (other / ".gitattributes").write_text("plain.py linguist-generated\n")
     plain = _edit_target(target_root, "plain.py", ["x = 1"])
-    assert _decide(_event("pre", launch, "edit", [plain]))["decision"] == "allow"
+    assert _decide(_event("pre", "edit", [plain]))["decision"] == "allow"
     (target_root / ".gitattributes").write_text("plain.py linguist-vendored\n")
-    decision = _decide(_event("pre", launch, "edit", [plain]))
+    decision = _decide(_event("pre", "edit", [plain]))
     assert decision["decision"] == "ask"
     assert "linguist-vendored" in decision["reason"]
     assert "linguist-generated" not in decision["reason"]
-
-
-def test_wrong_launch_repository_does_not_hide_target_session_debt(tmp_path):
-    launch = _child_repo(tmp_path, "launch")
-    target_root = _child_repo(tmp_path, "target")
-    (target_root / "debt.py").write_text("# no-report: caller tolerates this failure\nx = 1\n")
-    decision = _decide(_event("pre", launch, "edit", [
-        _edit_target(target_root, "other.py", ["x = 1"]),
-    ]))
-    assert decision["decision"] == "block"
-    assert "debt.py:1:" in decision["reason"]
 
 
 def test_deleted_target_with_absent_parent_directory_still_reports_approval_debt(tmp_path):
@@ -1184,7 +1026,7 @@ def test_deleted_target_with_absent_parent_directory_still_reports_approval_debt
     commit_all(root)
     (nested / "marker.py").unlink()
     nested.rmdir()
-    decision = _decide(_event("post", tmp_path, "edit", [{
+    decision = _decide(_event("post", "edit", [{
         "path": str(nested / "marker.py"), "op": "delete", "expectedPresent": False,
     }]))
     assert decision["decision"] == "block"
@@ -1196,9 +1038,9 @@ def test_multi_repository_debt_refusal_preserves_other_repository_approval_reaso
     indebted = _child_repo(tmp_path, "indebted")
     gated = _child_repo(tmp_path, "gated")
     (indebted / "debt.py").write_text("# no-report: caller tolerates this failure\nx = 1\n")
-    decision = _decide(_event("pre", tmp_path, "edit", [
+    decision = _decide(_event("pre", "edit", [
         _edit_target(indebted, "unrelated.py", ["x = 1"]),
-        _edit_target(gated, ".tackbox/approvals", [MANIFEST_ENTRY]),
+        _write_target(gated, ".tackbox/approvals", MANIFEST_ENTRY + "\n"),
     ]))
     assert decision["decision"] == "block"
     for value in (str(indebted), str(gated), "debt.py:1:", MANIFEST_ENTRY):
@@ -1210,7 +1052,7 @@ def test_multi_repository_debt_refusal_reports_every_blocked_worktree(tmp_path):
     second = _child_repo(tmp_path, "second")
     for root in (first, second):
         (root / "debt.py").write_text("# no-report: caller tolerates this failure\nx = 1\n")
-    decision = _decide(_event("pre", tmp_path, "edit", [
+    decision = _decide(_event("pre", "edit", [
         _edit_target(first, "unrelated.py", ["x = 1"]),
         _edit_target(second, "unrelated.py", ["x = 1"]),
     ]))
@@ -1229,8 +1071,8 @@ def test_file_symlink_alias_uses_target_gate_name(tmp_path, gate):
     alias = tmp_path / "alias.txt"
     alias.symlink_to(path)
     text = MANIFEST_ENTRY if gate == ".tackbox/approvals" else "*.py linguist-generated"
-    decision = _decide(_event("pre", tmp_path, "edit", [
-        _edit_target(tmp_path, "alias.txt", [text]),
+    decision = _decide(_event("pre", "edit", [
+        _write_target(tmp_path, "alias.txt", text + "\n"),
     ]))
     assert decision["decision"] == "ask"
     assert text in decision["reason"]
@@ -1245,18 +1087,18 @@ def test_indebted_repository_repair_and_clean_repository_edit_remain_independent
     (indebted / "marker.py").write_text(marker)
     clean_target = _edit_target(clean, "plain.py", ["x = 2"])
     repair_target = (
-        _edit_target(indebted, "marker.py", ["x = 2"], removed=["x = 1"])
+        _edit_target(indebted, "marker.py", ["x = 2"])
         if repair == "marker-file" else
-        _edit_target(indebted, ".tackbox/approvals", ["marker.py: no-report: caller tolerates this failure"])
+        _write_target(indebted, ".tackbox/approvals", "marker.py: no-report: caller tolerates this failure" + "\n")
     )
-    mixed = _decide(_event("pre", tmp_path, "edit", [repair_target, clean_target]))
+    mixed = _decide(_event("pre", "edit", [repair_target, clean_target]))
     assert mixed["decision"] == ("allow" if repair == "marker-file" else "ask")
     if repair == "manifest":
         assert "marker.py: no-report: caller tolerates this failure" in mixed["reason"]
-    independent = _decide(_event("pre", indebted, "edit", [clean_target]))
+    independent = _decide(_event("pre", "edit", [clean_target]))
     assert independent["decision"] == "allow"
     unrelated = _edit_target(indebted, "unrelated.py", ["x = 1"])
-    blocked = _decide(_event("pre", tmp_path, "edit", [repair_target, clean_target, unrelated]))
+    blocked = _decide(_event("pre", "edit", [repair_target, clean_target, unrelated]))
     assert blocked["decision"] == "block"
     assert "marker.py:1:" in blocked["reason"]
 
@@ -1270,19 +1112,50 @@ def test_committed_marker_and_orphan_debt_does_not_block_general_hook_work(tmp_p
     manifest.write_text("approved.py: no-report: caller tolerates this failure\nmissing.py: no-report: committed orphan belongs to CI\n")
     commit_all(root)
     general = _edit_target(root, "plain.py", ["x = 1"])
-    assert _decide(_event("pre", tmp_path, "edit", [general]))["decision"] == "allow"
+    assert _decide(_event("pre", "edit", [general]))["decision"] == "allow"
     (root / "unapproved.py").write_text("# no-report: caller tolerates this failure\nx = 2\n")
-    assert _decide(_event("pre", tmp_path, "edit", [general]))["decision"] == "allow"
+    assert _decide(_event("pre", "edit", [general]))["decision"] == "allow"
     manifest.write_text(manifest.read_text() + "new-missing.py: no-report: added orphan blocks general work\n")
-    assert _decide(_event("pre", tmp_path, "edit", [general]))["decision"] == "block"
+    assert _decide(_event("pre", "edit", [general]))["decision"] == "block"
 
 
 def test_dirty_debt_before_first_event_blocks_until_marker_and_entry_are_consistent(tmp_path):
     root = _child_repo(tmp_path, "target")
     (root / "marker.py").write_text("# no-report: caller tolerates this failure\nx = 1\n")
     general = _edit_target(root, "plain.py", ["x = 1"])
-    assert _decide(_event("pre", tmp_path, "edit", [general]))["decision"] == "block"
+    assert _decide(_event("pre", "edit", [general]))["decision"] == "block"
     (root / ".tackbox").mkdir()
     (root / ".tackbox/approvals").write_text("marker.py: no-report: caller tolerates this failure\n")
-    assert _decide(_event("pre", tmp_path, "edit", [general]))["decision"] == "allow"
+    assert _decide(_event("pre", "edit", [general]))["decision"] == "allow"
 
+
+
+def test_post_added_lines_scope_lint_to_the_landed_lines(tmp_path):
+    target = tmp_path / "src" / "app.svelte"
+    target.parent.mkdir()
+    target.write_text("<script>\ntry { f() } catch (e) {}\nconst kept = 1\n</script>\n<p>{kept}</p>\n")
+    _repo(tmp_path)
+    scoped = _decide(_event("post", "edit", [_edit_target(tmp_path, "src/app.svelte", addedLines=[3])]))
+    assert scoped == {"decision": "allow", "reason": ""}
+    whole = _decide(_event("post", "edit", [_edit_target(tmp_path, "src/app.svelte")]))
+    assert whole["decision"] == "block" and "src/app.svelte:2" in whole["reason"], whole
+
+
+@pytest.mark.parametrize("phase", ["pre", "post"])
+def test_linter_failure_stays_visible_next_to_session_debt(tmp_path, phase):
+    _repo(tmp_path)
+    (tmp_path / "README.md").write_text("<!-- no-report: ignored error -->\n# Title\n")
+    target = _edit_target(tmp_path, "README.md" if phase == "post" else "other.md")
+    r = subprocess.run(
+        [sys.executable, "-m", "tackbox.cli", "hook-protocol"],
+        input=json.dumps(_event(phase, "edit", [target])),
+        cwd=TACKBOX_ROOT,
+        env={**tackbox_env(), "NODE_OPTIONS": "--not-a-real-node-option"},
+        capture_output=True,
+        text=True,
+    )
+    payload = _decision(r)
+    assert payload["decision"] == "block", payload
+    assert "README.md:1: unapproved no-report marker" in payload["reason"]
+    assert "tackbox-mdlint did not finish" in payload["unverified"], payload
+    assert "not-a-real-node-option" in payload["unverified"], payload

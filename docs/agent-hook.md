@@ -1,8 +1,8 @@
 # Agent hook
 
 The contract of `tackbox hook` (Claude Code) and `tackbox hook-protocol`
-(every other host). Wiring per host is in the
-[README](../README.md#agent-hook).
+(every other host; its wire is in [hook-protocol.md](hook-protocol.md)).
+Wiring per host is in the [README](../README.md#agent-hook).
 
 ## Session and gates
 
@@ -23,20 +23,28 @@ import to silence the finding.
   error carrying the findings. The mutation has already landed; this is
   not a block or rollback. Debt includes a new uncovered marker, a new
   orphaned approval, and an approval whose marker was deleted.
+  Writes and pure deletions lint the whole file. A linter that fails is
+  reported next to any finding or debt, never hidden by it.
   A post event that cannot be verified reports three facts: the mutation may
   already have landed, why verification did not complete, and that the
   mutation must not be repeated before `dev.py check`. OMP appends that
   warning to the model-facing tool result without changing a successful tool
   state. Claude Code writes it to user-visible PostToolUse stderr with exit 1,
   so it is not model-visible.
-- **Pre-edit** asks for approval before a new `.tackbox/approvals` line or a
-  new `.tackbox/reporters` line lands, before a positive exclusion line is
-  added to any `.gitattributes`, before editing an attribute-excluded file, and
-  before deleting or moving the root `dev.py`. Removing a gate line is free, as
-  are `=false`, `-attr`, and other non-exclusion `.gitattributes` lines; one
-  edit that adds several gated lines draws one all-or-nothing ask.
-  A known target whose content is ambiguous asks when it reaches a bypass
-  surface. An unclassifiable file mutation or a failed policy dependency blocks
+- **Approvals** are asked for a new `.tackbox/approvals` or
+  `.tackbox/reporters` line, a positive exclusion line in any `.gitattributes`,
+  an edit of an attribute-excluded file, and deleting or moving the root
+  `dev.py`. Removing a gate line is free, as are `=false`, `-attr`, and other
+  non-exclusion `.gitattributes` lines; one call that adds several gated lines
+  draws one all-or-nothing ask.
+- **Gate files** (`.tackbox/approvals`, `.tackbox/reporters`, any
+  `.gitattributes`, also through a symlink) change only by a full new text (a
+  write, an added file), compared with the current file before it lands:
+  trimmed lines beyond the file's own occurrences are added. The ask shows
+  them as written, with the file's repository path. Any other edit of a gate
+  file, and deleting or moving one, is refused before it runs, with the rest
+  of its call; the reason names the host's remedy.
+- An unclassifiable file mutation or a failed policy dependency blocks
   before it can run; it is never weakened into an approval prompt.
   Session approvals debt also blocks an edit if any target in that repository
   is outside its repair set: whole files of the debt's markers or unresolvable
@@ -70,7 +78,8 @@ the session starts outside Git.
   session approvals debt in a touched file.
 - **hook-protocol** - `0` whenever a decision was written, whatever the
   decision says (it rides the JSON on stdout, never the exit code); `1` and
-  no decision for unreadable stdin or a request the wire below rejects.
+  no decision for unreadable stdin or a request the
+  [wire](hook-protocol.md) rejects.
 
 ## Codex
 
@@ -97,81 +106,61 @@ adapter once, globally, in `~/.codex/hooks.json`:
 
 The adapter converts Codex's patch payload to `tackbox hook-protocol`, run
 through the pinned wheel ([README](../README.md#agent-hook)).
-Before a patch, any non-allow decision blocks. After a patch, verified findings
-replace the tool result; an unverified decision adds model-visible context that
-the mutation may already have landed and must not be repeated.
+Before a patch, any non-allow decision blocks. A gate file added whole is
+checked on its exact text: blocked with the reason when a line needs approval.
+An update, move, or delete of a gate file is refused; the owner edits it by
+hand. After a patch, the patch's added rows narrow lint, verified
+findings replace the tool result, and an unverified decision adds
+model-visible context that the mutation may already have landed and must not
+be repeated.
 
 ## Oh My Pi
 
 The extension runs `tackbox hook-protocol` for each edit, through the pinned
-wheel ([README](../README.md#agent-hook)).
+wheel ([README](../README.md#agent-hook)). It names an edit's files, move
+destinations included, with the running OMP's own inspector for the edit mode
+OMP resolves for that call from its settings and the current model. If those
+helpers cannot load, every `edit` and `write` is blocked until tackbox
+supports that OMP.
 
-- A pre-edit ask becomes a confirmation dialog. In a headless or subagent
-  session, where nobody can answer, it blocks with the reason instead of
-  approving itself; a denied ask blocks before the tool runs.
+- An `edit` that names a gate file is blocked before it runs, the whole call:
+  read the file raw, keep its unrelated lines, and replace it with `write`.
+  An edit in which OMP's parser finds no file is blocked with that reason, to
+  fix the edit input.
+- A `write` of a gate file that adds gated lines, an edit of an excluded file,
+  and a root `dev.py` removal ask once before the call runs. The dialog has no
+  tackbox timeout; only Yes runs the call. A host without a dialog, and a
+  declined or dismissed dialog, block with a reason saying which. A session
+  without a UI (headless, subagent) blocks too: the main agent or the owner
+  must make that change. A gate-file `write` whose text OMP would strip of line
+  prefixes (`12:`, a `[path#TAG]` header) is refused instead: re-read the file
+  raw and send its clean text; a header with a malformed tag (`[f#XY]`) is not
+  recognized, though OMP's hashline mode strips it too. Format-on-write and
+  ACP client rewrites happen after the ask and are not simulated.
+- Post-edit lint covers the lines the edit added, from the before and after
+  text OMP reports. Where OMP keeps no such text (files over 32,768
+  characters, some multi-file results), the whole file is linted.
 - A verified post violation becomes a tool error carrying the findings, which
-  keeps the agent in-loop on them.
+  keeps the agent in-loop on them. The user sees each one as an OMP
+  notification.
 - An unverified pre event blocks, including a check that does not answer
   within 20 seconds. An unverified post event keeps the tool's own result and
   adds the warning described under Post-edit.
-- An opaque write channel (`xd://` tool devices, archive members, SQLite rows),
-  every `bash` call, and every `eval` call name no file, so they run
-  neither approvals checks nor targeted lint.
-- MCP tool names are not enumerated by this extension. Their file mutations are
-  an explicit residual outside its pre gate and targeted post checks;
-  review their diff and run `dev.py check`.
+- Every unverified event, and every verification gap that accompanies a
+  finding, is shown to the user as an OMP notification at once.
+- A session without a UI, such as a subagent, notifies through the last
+  session in the same OMP process that had one, prefixed with the agent's
+  name. Without such a session it shows nothing; the text still reaches the
+  model.
+- `bash` and `eval` name no file, so they run neither approvals checks nor
+  targeted lint.
+- Internal URLs (`local://`, `xd://` and other tool devices) and paths into
+  common archive and database files (`app.zip:member`, `data.sqlite:table`)
+  are opaque: they run neither approvals checks nor targeted lint. A path into
+  another archive type is checked as a file and may ask needlessly.
+- Other tools that write files, MCP tools included, are not enumerated by this
+  extension; review their diff and run `dev.py check`.
 - When OMP cannot say which files a failed edit landed, the hook keeps the
-  host's error and skips targeted lint; run `dev.py check`.
-
-## Other hosts
-
-`tackbox hook-protocol` reads one JSON request on stdin and writes one JSON
-decision on stdout. A pre request for an edit that adds an approval line, and
-its response:
-
-```json
-{"phase": "pre", "cwd": "/repo", "tool": "edit",
- "targets": [{"path": "/repo/.tackbox/approvals", "op": "edit",
-              "expectedPresent": true,
-              "added": ["app/svc.py#run: no-report: the caller retries the whole batch"]}]}
-```
-
-```json
-{"decision": "ask", "reason": "approve suppression marker: app/svc.py#run: no-report: the caller retries the whole batch"}
-```
-
-Request fields; a request that breaks any of these rules gets exit `1` and no
-decision:
-
-- `phase` is `pre` (before the tool runs, still refusable) or `post` (after it
-  ran). A post request requires the boolean `succeeded`, so a failed tool is
-  not misreported as a missing landed file; a pre request must not carry it.
-- `cwd` is the host session's absolute working directory, used only to
-  resolve relative host paths. Each target selects its own repository.
-- `tool` is one of `edit`, `apply_patch`, `write`, `bash`, or `eval`.
-- `targets` is a required list; each target is one file mutation:
-  - an absolute `path`, an `op` (`edit`, `write`, `delete`, or `move`), and a
-    boolean `expectedPresent`: `true` for `edit` and `write`, `false` for
-    `delete`;
-  - a move is two targets with the same non-empty `moveId`, the source with
-    `expectedPresent: false` and the destination with `true`; only move
-    targets carry `moveId`;
-  - `content` (the full new text) or `added` / `removed` (lists of text
-    fragments), never both. `ambiguous: true` marks a known target that needs
-    whole-file treatment; it may come with fragments, never with `content`.
-    Every target except a delete or a move carries `content`, fragments, or
-    `ambiguous: true`, and a delete carries no `content` or `added`;
-  - a `write` request carries only `write` targets.
-- A request with no targets and no `unknown` runs no checks and is allowed.
-  `targetless` says why: `opaque` (a channel that names no file; required
-  for `bash` and `eval`, which never carry targets), `no-op` (the tool changed
-  nothing), or `failed` (a failed tool with no landed target).
-- `unknown` is a non-empty reason for a mutation whose files the host cannot
-  name. It excludes targets and `targetless`, and it blocks pre and warns post.
-
-The response is `{"decision": ..., "reason": ...}`, with an
-empty reason for `allow`. The decisions map the semantic outcomes: inactive and
-allow give `allow`; approval-required gives `ask` pre and `block` post; a
-violation gives `block`; unverified gives `block` pre and `warn` post. Hosts
-must make a post warning visible without turning a successful mutation into a
-repeatable tool error.
+  host's error and skips targeted lint; run `dev.py check`. A write that
+  failed midway, where some files may have landed, is an unverified post
+  event.

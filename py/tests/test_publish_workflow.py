@@ -181,7 +181,7 @@ def test_smoke_runs_hook_protocol_against_the_built_artifact(workflow):
     ]
     assert len(steps) == 1, "the built wheel must exercise hook-protocol"
     text = _steps_text(steps)
-    assert "succeeded" in text and "hook-protocol" in text
+    assert '"expectedPresent"' in text and "hook-protocol" in text
 
 
 @pytest.mark.parametrize("which", ["smoke", "canary"])

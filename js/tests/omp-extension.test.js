@@ -3,15 +3,18 @@ const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const { PassThrough } = require('node:stream')
 const { execFileSync } = require('node:child_process')
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs')
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
 
 const hook = require('../omp/hook')
 const extension = require('../omp/index')
 const manifest = require('../../package.json')
+const { fakeHost } = require('./omp-fake-host')
 
 const DIR = mkdtempSync(path.join(tmpdir(), 'tackbox-omp-'))
+const NEVER = JSON.stringify(['definitely-not-a-tackbox-executable'])
+const MARKER = '# no-report: caller tolerates this failure\nx = 1\n'
 let stubs = 0
 
 after(() => rmSync(DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
@@ -22,16 +25,17 @@ function stub(body) {
   return JSON.stringify([process.execPath, file])
 }
 
-function answering(kind, reason = '') {
-  return stub(`process.stdin.resume(); process.stdout.write(${JSON.stringify(JSON.stringify({ decision: kind, reason }))})`)
+function answering(kind, reason = '', unverified = kind === 'warn' ? reason : undefined) {
+  const decision = unverified === undefined ? { decision: kind, reason } : { decision: kind, reason, unverified }
+  return stub(`process.stdin.resume(); process.stdout.write(${JSON.stringify(JSON.stringify(decision))})`)
 }
 
-function commandFor(body) {
-  return stub(body)
+function recording(record) {
+  return stub(`let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => { input += chunk }); process.stdin.on('end', () => { require('node:fs').writeFileSync(${JSON.stringify(record)}, input); process.stdout.write(${JSON.stringify(JSON.stringify({ decision: 'allow', reason: '' }))}) })`)
 }
 
 function localRepository(name) {
-  const repo = path.join(DIR, `${name}-${stubs}`)
+  const repo = path.join(DIR, `${name}-${stubs++}`)
   mkdirSync(repo)
   writeFileSync(path.join(repo, 'dev.py'), '# hook fixture\n')
   execFileSync('git', ['init', '-q'], { cwd: repo })
@@ -43,6 +47,7 @@ function localCliCommand() {
     'uv', 'run', '--directory', path.join(process.cwd(), 'py'), 'python', '-m', 'tackbox.cli',
   ])
 }
+
 function childWithProtocolStreams() {
   const child = new EventEmitter()
   child.stdin = new EventEmitter()
@@ -53,19 +58,22 @@ function childWithProtocolStreams() {
   return child
 }
 
-
-function withCommand(command, callback) {
-  const prior = process.env.TACKBOX_OMP_COMMAND
-  process.env.TACKBOX_OMP_COMMAND = command
+function withEnv(name, value, callback) {
+  const prior = process.env[name]
+  process.env[name] = value
   return Promise.resolve()
     .then(callback)
     .finally(() => {
-      if (prior === undefined) delete process.env.TACKBOX_OMP_COMMAND
-      else process.env.TACKBOX_OMP_COMMAND = prior
+      if (prior === undefined) delete process.env[name]
+      else process.env[name] = prior
     })
 }
 
-function load() {
+function withCommand(command, callback) {
+  return withEnv('TACKBOX_OMP_COMMAND', command, callback)
+}
+
+function load(host = fakeHost()) {
   const handlers = new Map()
   const pi = {
     setLabel(label) {
@@ -75,22 +83,30 @@ function load() {
       handlers.set(name, handler)
     },
   }
-  extension(pi)
+  extension(pi, Promise.resolve(host))
   return handlers
 }
 
 function context(options = {}) {
   const confirmations = []
+  const notifications = []
+  const ui = {
+    async confirm(title, reason, opts) {
+      confirmations.push({ title, reason, opts })
+      return options.confirm === undefined ? true : options.confirm
+    },
+    notify(text, level) {
+      notifications.push({ text, level })
+    },
+  }
+  if (options.noConfirm) delete ui.confirm
   return {
     cwd: options.cwd || DIR,
+    agent: { name: options.agent || 'main' },
     hasUI: options.hasUI !== false,
-    ui: options.hasUI === false ? undefined : {
-      async confirm(title, reason) {
-        confirmations.push({ title, reason })
-        return options.confirm === undefined ? true : options.confirm
-      },
-    },
+    ui: options.hasUI === false ? undefined : ui,
     confirmations,
+    notifications,
     setTimeout,
     clearTimer: clearTimeout,
   }
@@ -101,25 +117,16 @@ function preInput() {
 }
 
 function detail(pathname = 'a.js') {
-  return {
-    path: pathname,
-    sourcePath: pathname,
-    op: 'update',
-    move: false,
-    diff: '@@\n-old\n+new\n',
-    oldText: 'old',
-    newText: 'new\n',
-    snapshotsPruned: false,
-  }
+  return { path: pathname, sourcePath: pathname, op: 'update', diff: '@@\n-old\n+new\n' }
 }
 
-async function toolCall(command, input = preInput(), ctx = context(), toolName = 'edit') {
-  const handlers = load()
-  return withCommand(command, () => handlers.get('tool_call')({ toolName, input }, ctx))
+async function toolCall(command, input = preInput(), ctx = context(), toolName = 'edit', host = fakeHost()) {
+  const handlers = load(host)
+  return withCommand(command, () => handlers.get('tool_call')({ toolName, toolCallId: 'call', input }, ctx))
 }
 
-async function toolResult(command, event = {}, ctx = context()) {
-  const handlers = load()
+async function toolResult(command, event = {}, ctx = context(), host = fakeHost()) {
+  const handlers = load(host)
   const full = {
     toolName: 'edit',
     input: preInput(),
@@ -132,13 +139,7 @@ async function toolResult(command, event = {}, ctx = context()) {
 }
 
 function protocolEvent(phase = 'pre') {
-  const normalized = {
-    tool: 'edit',
-    targets: [{ path: path.join(DIR, 'a.js'), op: 'edit', expectedPresent: true, added: ['new'], removed: ['old'] }],
-    unknown: null,
-    succeeded: true,
-  }
-  return hook.request(phase, DIR, normalized)
+  return hook.request(phase, { tool: 'edit', targets: [{ path: path.join(DIR, 'a.js'), op: 'edit', expectedPresent: true }] })
 }
 
 test('the default command pins the wheel to the npm package version', () => {
@@ -155,36 +156,33 @@ test('a development override is argv-only and malformed JSON is unverified', () 
   assert.match(hook.resolveArgv({ TACKBOX_OMP_COMMAND: '{bad' }, manifest.version).error, /JSON array/)
 })
 
-test('response validation rejects bad kinds and reasons', () => {
-  assert.equal(hook.asDecision({ decision: 'block', reason: 'no' }).kind, hook.BLOCK)
-  for (const response of [
-    { decision: 'maybe', reason: 'x' },
-    { decision: 'block', reason: 7 },
-    { decision: 'allow', reason: 'unexpected' },
+test('response validation rejects bad kinds, reasons, phase-foreign decisions, and stray fields', () => {
+  assert.deepEqual(hook.asDecision({ decision: 'block', reason: 'finding', unverified: 'gap' }, 'post'), {
+    kind: hook.BLOCK, reason: 'finding', unverified: 'gap',
+  })
+  assert.equal(hook.asDecision({ decision: 'ask', reason: 'approve' }, 'pre').kind, hook.ASK)
+  for (const [response, phase] of [
+    [{ decision: 'allow', reason: '', approval: 'line' }, 'pre'],
+    [{ decision: 'ask', reason: 'approve' }, 'post'],
+    [{ decision: 'warn', reason: 'gap', unverified: 'gap' }, 'pre'],
+    [{ decision: 'maybe', reason: 'x' }, 'pre'],
+    [{ decision: 'block', reason: 7 }, 'pre'],
+    [{ decision: 'allow', reason: 'unexpected' }, 'pre'],
+    [{ decision: 'allow', reason: '', unverified: 'gap' }, 'post'],
+    [{ decision: 'warn', reason: 'gap' }, 'post'],
+    [{ decision: 'block', reason: 'x', unverified: '' }, 'post'],
   ]) {
-    assert.equal(hook.asDecision(response).kind, hook.UNVERIFIED)
+    assert.equal(hook.asDecision(response, phase).kind, hook.UNVERIFIED, JSON.stringify(response))
   }
-})
-
-test('the spawned client sends strict post protocol fields', async () => {
-  const record = path.join(DIR, `request-${stubs}.json`)
-  const command = commandFor(`let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => { input += chunk }); process.stdin.on('end', () => { require('node:fs').writeFileSync(${JSON.stringify(record)}, input); process.stdout.write(${JSON.stringify(JSON.stringify({ decision: 'allow', reason: '' }))}) })`)
-  const decision = await withCommand(command, () => hook.decide(protocolEvent('post'), {
-    env: process.env, version: manifest.version, timers: null,
-  }))
-  assert.equal(decision.kind, hook.ALLOW)
-  const sent = JSON.parse(readFileSync(record, 'utf8'))
-  assert.equal(sent.phase, 'post')
-  assert.equal(sent.succeeded, true)
-  assert.equal(sent.targets[0].expectedPresent, true)
 })
 
 test('spawn failure, nonzero child, and malformed child JSON are unverified', async () => {
   const failures = [
-    JSON.stringify(['definitely-not-a-tackbox-executable']),
-    commandFor("process.stderr.write('child failed\\n'); process.exit(4)"),
-    commandFor("process.stdout.write('not json')"),
+    NEVER,
+    stub("process.stderr.write('Traceback (most recent call last):\\n  File x\\nValueError: broke\\n'); process.exit(4)"),
+    stub("process.stdout.write('not json')"),
   ]
+  const reasons = []
   for (const command of failures) {
     const decision = await hook.decide(protocolEvent(), {
       env: { ...process.env, TACKBOX_OMP_COMMAND: command },
@@ -192,27 +190,21 @@ test('spawn failure, nonzero child, and malformed child JSON are unverified', as
       timers: null,
     })
     assert.equal(decision.kind, hook.UNVERIFIED)
-    assert.match(decision.reason, /tackbox/)
+    reasons.push(decision.reason)
   }
+  assert.match(reasons[1], /ValueError: broke/)
 })
 
 test('a child timeout is unverified without waiting for the production deadline', async () => {
-  const command = commandFor('setInterval(() => {}, 1000)')
   const decision = await hook.decide(protocolEvent(), {
-    env: { ...process.env, TACKBOX_OMP_COMMAND: command },
+    env: { ...process.env, TACKBOX_OMP_COMMAND: stub('setInterval(() => {}, 1000)') },
     version: manifest.version,
-    timers: {
-      set(fn) {
-        return setTimeout(fn, 5)
-      },
-      clear(handle) {
-        clearTimeout(handle)
-      },
-    },
+    timers: { set: fn => setTimeout(fn, 5), clear: handle => clearTimeout(handle) },
   })
   assert.equal(decision.kind, hook.UNVERIFIED)
   assert.match(decision.reason, /timed out/)
 })
+
 test('protocol stream failures are unverified and EPIPE outranks a readable response', async () => {
   for (const stream of ['stdout', 'stderr']) {
     const child = childWithProtocolStreams()
@@ -234,258 +226,164 @@ test('protocol stream failures are unverified and EPIPE outranks a readable resp
   assert.match(result.failure, /stdin stream failed.*EPIPE/)
 })
 
-test('the 20-second child deadline resolves before a shortened outer deadline', async () => {
-  let childDeadline = null
-  const command = commandFor('setInterval(() => {}, 1000)')
-  const decision = hook.decide(protocolEvent(), {
-    env: { ...process.env, TACKBOX_OMP_COMMAND: command },
-    version: manifest.version,
-    timers: {
-      set(fn, ms) {
-        childDeadline = ms
-        return setTimeout(fn, 5)
-      },
-      clear(handle) {
-        clearTimeout(handle)
-      },
-    },
-  })
-  const outer = new Promise(resolve => setTimeout(() => resolve('outer deadline'), 100))
-  const outcome = await Promise.race([decision, outer])
-  assert.notEqual(outcome, 'outer deadline')
-  assert.equal(outcome.kind, hook.UNVERIFIED)
-  assert.equal(childDeadline, hook.TIMEOUT_MS)
-  assert.equal(hook.TIMEOUT_MS, 20000)
-  assert.ok(hook.TIMEOUT_MS < 30000)
-})
-
-
-test('allow, block, confirmation, denial, and headless approval map through PRE', async () => {
+test('an ask waits on one untimed dialog; only yes runs the call, and a refusal says why', async () => {
   assert.equal(await toolCall(answering('allow')), undefined)
-  const blocked = await toolCall(answering('block', 'policy violation'))
-  assert.deepEqual(blocked, { block: true, reason: 'policy violation' })
-  const approvedContext = context({ confirm: true })
-  assert.equal(await toolCall(answering('ask', 'approve this'), preInput(), approvedContext), undefined)
-  assert.equal(approvedContext.confirmations.length, 1)
-  const denied = await toolCall(answering('ask', 'approve this'), preInput(), context({ confirm: false }))
-  assert.match(denied.reason, /approval denied/)
+  assert.deepEqual(await toolCall(answering('block', 'policy violation')), { block: true, reason: 'policy violation' })
+  const approved = context({ confirm: true })
+  assert.equal(await toolCall(answering('ask', 'approve this'), preInput(), approved), undefined)
+  assert.deepEqual(approved.confirmations, [{ title: 'tackbox approval', reason: 'approve this', opts: undefined }])
+  for (const answer of [false, undefined]) {
+    const declined = context({ confirm: answer === undefined ? 'later' : answer })
+    const result = await toolCall(answering('ask', 'approve this'), preInput(), declined)
+    assert.equal(result.block, true)
+    assert.match(result.reason, /not approved \(the dialog was declined or dismissed\)/)
+  }
   const headless = await toolCall(answering('ask', 'approve this'), preInput(), context({ hasUI: false }))
-  assert.equal(headless.block, true)
-  assert.match(headless.reason, /no interactive session/)
+  assert.match(headless.reason, /^approve this\n\nThis needs the owner's approval, .*The main agent or the owner must make this change\.$/s)
+  const dialogless = await toolCall(answering('ask', 'approve this'), preInput(), context({ noConfirm: true }))
+  assert.match(dialogless.reason, /no confirmation dialog/)
 })
 
-test('every PRE infrastructure and malformed-host path blocks instead of warning', async () => {
-  const paths = [
-    () => toolCall(answering('warn', 'wheel unavailable')),
-    () => toolCall(JSON.stringify(['definitely-not-a-tackbox-executable'])),
-    () => toolCall(commandFor("process.stdout.write('bad json')")),
-    () => toolCall('{not argv'),
-    () => toolCall(answering('allow'), preInput(), { cwd: '' }),
-  ]
-  for (const run of paths) {
-    const result = await run()
+test('every PRE infrastructure and malformed-host path blocks and notifies the user', async () => {
+  for (const command of [
+    answering('block', 'tackbox: discovery failed', 'tackbox: discovery failed'),
+    NEVER,
+    stub("process.stdout.write('bad json')"),
+    '{not argv',
+  ]) {
+    const ctx = context()
+    const result = await toolCall(command, preInput(), ctx)
     assert.equal(result.block, true)
     assert.match(result.reason, /tackbox/)
+    assert.equal(ctx.notifications.length, 1)
+    assert.equal(ctx.notifications[0].level, 'error')
+    assert.match(ctx.notifications[0].text, /could not check/)
   }
 })
 
-test('opaque write, bash, and eval keep the accepted target-free PRE residual', async () => {
-  const never = JSON.stringify(['definitely-not-a-tackbox-executable'])
-  assert.equal(await toolCall(never, { path: 'xd://lsp', content: '{}' }, context(), 'write'), undefined)
-  assert.equal(await toolCall(never, { command: 'true' }, context(), 'bash'), undefined)
-  assert.equal(await toolCall(never, { code: 'x = 1' }, context(), 'eval'), undefined)
+test('an OMP whose helpers did not load blocks every edit and write and says why', async () => {
+  for (const [toolName, input] of [['edit', preInput()], ['write', { path: 'a.js', content: 'x' }]]) {
+    const ctx = context()
+    const result = await toolCall(NEVER, input, ctx, toolName, { failure: 'tackbox cannot load the OMP helpers' })
+    assert.equal(result.block, true)
+    assert.match(result.reason, /cannot load the OMP helpers/)
+    assert.equal(ctx.notifications.length, 1)
+  }
 })
 
-test('a known tool with unknown payload reaches the core and blocks on its refusal', async () => {
-  const result = await toolCall(answering('block', 're-issue documented form'), {})
-  assert.deepEqual(result, { block: true, reason: 're-issue documented form' })
+test('opaque write, bash, and eval run no file check', async () => {
+  assert.equal(await toolCall(NEVER, { path: 'local://notes.md', content: '{}' }, context(), 'write'), undefined)
+  assert.equal(await toolCall(NEVER, { command: 'true' }, context(), 'bash'), undefined)
+  assert.equal(await toolCall(NEVER, { code: 'x = 1' }, context(), 'eval'), undefined)
 })
 
-test('a post violation appends findings and makes the tool result an error', async () => {
-  const result = await toolResult(answering('block', 'a.js:1: TBX001: fix it'), {
+test('a post violation appends findings, makes the result an error, and is shown to the user once', async () => {
+  const ctx = context()
+  const reason = 'a.js:1: TBX001: fix it\nverification uncertainty: eslint did not finish'
+  const result = await toolResult(answering('block', reason, 'eslint did not finish'), {
     content: [{ type: 'text', text: 'original result' }],
-  })
+  }, ctx)
   assert.equal(result.isError, true)
   assert.deepEqual(result.content[0], { type: 'text', text: 'original result' })
   assert.match(result.content[1].text, /a.js:1: TBX001: fix it/)
-  assert.doesNotMatch(result.content[1].text, /blocked/i)
+  assert.deepEqual(ctx.notifications, [{ text: `tackbox: ${reason}`, level: 'warning' }])
 })
 
-test('a post infrastructure failure preserves successful result state and forbids repetition', async () => {
-  const result = await toolResult(answering('warn', 'engine store missing'))
-  assert.equal(result.isError, undefined)
+test('a session without a UI reports to the owner through the last session that had one', async () => {
+  const owner = context()
+  const parent = load()
+  const child = load()
+  await parent.get('tool_call')({ toolName: 'bash', toolCallId: 'parent', input: {} }, owner)
+  const sub = context({ hasUI: false, agent: 'Reviewer' })
+  const ask = 'approve suppression marker in .tackbox/approvals: a.py: no-report: retried by the caller'
+  const asked = await withCommand(answering('ask', ask), () => child.get('tool_call')({ toolName: 'edit', toolCallId: 'sub', input: preInput() }, sub))
+  assert.equal(asked.block, true)
+  assert.match(asked.reason, /The main agent or the owner must make this change/)
+  await withCommand(answering('block', 'a.js:1: TBX001: fix it'), () => child.get('tool_result')({
+    toolName: 'edit', toolCallId: 'sub', input: preInput(), details: detail(), isError: false, content: [],
+  }, sub))
+  assert.deepEqual(owner.notifications, [
+    { text: `Reviewer: tackbox blocked a change that needs your approval:\n${ask}`, level: 'warning' },
+    { text: 'Reviewer: tackbox: a.js:1: TBX001: fix it', level: 'warning' },
+  ])
+})
+
+test('a post infrastructure failure preserves the result state, forbids repetition, and notifies', async () => {
+  const ctx = context()
+  const result = await toolResult(answering('warn', 'engine store missing'), {}, ctx)
+  assert.equal(Object.hasOwn(result, 'isError'), false)
+  assert.equal(ctx.notifications.length, 1)
+  assert.match(ctx.notifications[0].text, /engine store missing/)
   const text = result.content.at(-1).text
   assert.match(text, /mutation may already have landed/)
   assert.match(text, /verification did not complete.*engine store missing/s)
   assert.match(text, /Do not repeat the mutation; dev.py check remains required/)
-})
-
-test('a post local infrastructure failure omits an override so the wrapper keeps its error', async () => {
-  const result = await toolResult(JSON.stringify(['definitely-not-a-tackbox-executable']), {
+  const failed = await toolResult(NEVER, {
     isError: true,
-    details: undefined,
+    details: { perFileResults: [{ path: 'landed.js', op: 'update' }, { path: 'b.js', isError: true, errorText: 'no match' }] },
     content: [{ type: 'text', text: 'tool failed first' }],
   })
+  assert.equal(Object.hasOwn(failed, 'isError'), false)
+  assert.equal(failed.content[0].text, 'tool failed first')
+  assert.match(failed.content[1].text, /Do not repeat/)
+})
+
+test('a post decision foreign to the phase becomes an unverified warning', async () => {
+  const result = await toolResult(answering('ask', 'unexpected post approval'))
   assert.equal(Object.hasOwn(result, 'isError'), false)
-  assert.equal(result.isError ?? true, true)
-  assert.equal(result.content[0].text, 'tool failed first')
-  assert.match(result.content[1].text, /must not repeat|Do not repeat/)
+  assert.match(result.content.at(-1).text, /unknown post hook decision "ask"/)
 })
 
-test('an unrecognized post decision becomes an unverified warning', async () => {
-  const result = await toolResult(answering('ask', 'unexpected post approval'), {
-    content: [{ type: 'text', text: 'original result' }],
-  })
-  assert.equal(result.isError, undefined)
-  const text = result.content.at(-1).text
-  assert.match(text, /unrecognized post decision ask/)
-  assert.match(text, /mutation may already have landed/)
-  assert.match(text, /Do not repeat the mutation; dev.py check remains required/)
+test('a result that landed nothing runs no check', async () => {
+  assert.equal(await toolResult(NEVER, { isError: true, details: undefined }), undefined)
+  assert.equal(await toolResult(NEVER, { details: { op: 'update', diff: '' } }), undefined)
 })
 
-
-test('a failed edit result does not become a missing-target verification error', async () => {
-  const result = await toolResult(answering('allow'), {
-    isError: true,
-    details: undefined,
-    content: [{ type: 'text', text: 'original failure' }],
-  })
-  assert.equal(result, undefined)
-})
-
-test('the post adapter uses authoritative OMP 18.0.11 details before input', async () => {
+test('the post adapter scopes OMP result details, not input', async () => {
   const record = path.join(DIR, `details-${stubs}.json`)
-  const command = commandFor(`let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => { input += chunk }); process.stdin.on('end', () => { require('node:fs').writeFileSync(${JSON.stringify(record)}, input); process.stdout.write(${JSON.stringify(JSON.stringify({ decision: 'allow', reason: '' }))}) })`)
-  const result = await toolResult(command, {
+  const host = fakeHost(undefined, { lineRuns: () => [{ count: 1, added: true, removed: false }] })
+  const result = await toolResult(recording(record), {
     input: { path: 'input.js', old_string: 'old', new_string: 'wrong' },
-    details: detail('actual.js'),
-  })
+    details: { path: 'actual.js', op: 'update', diff: 'd', oldText: 'old\n', newText: 'new\n' },
+  }, context(), host)
   assert.equal(result, undefined)
-  const request = JSON.parse(readFileSync(record, 'utf8'))
-  assert.equal(request.succeeded, true)
-  assert.equal(request.targets[0].path, path.resolve(DIR, 'actual.js'))
-  assert.equal(request.targets[0].content, 'new\n')
-})
-
-test('a thrown aggregate result still scopes successful per-file details', async () => {
-  const record = path.join(DIR, `partial-${stubs}.json`)
-  const command = commandFor(`let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => { input += chunk }); process.stdin.on('end', () => { require('node:fs').writeFileSync(${JSON.stringify(record)}, input); process.stdout.write(${JSON.stringify(JSON.stringify({ decision: 'allow', reason: '' }))}) })`)
-  const result = await toolResult(command, {
-    isError: true,
-    details: {
-      perFileResults: [
-        { path: 'landed.js', op: 'update', newText: 'const landed = true\n', snapshotsPruned: false },
-        { path: 'failed.js', isError: true, errorText: 'hashline mismatch' },
-      ],
-    },
+  assert.deepEqual(JSON.parse(readFileSync(record, 'utf8')), {
+    phase: 'post',
+    tool: 'edit',
+    targets: [{ path: path.resolve(DIR, 'actual.js'), op: 'edit', expectedPresent: true, addedLines: [1] }],
   })
-  assert.equal(result, undefined)
-  const request = JSON.parse(readFileSync(record, 'utf8'))
-  assert.equal(request.succeeded, false)
-  assert.deepEqual(request.targets, [{
-    path: path.resolve(DIR, 'landed.js'),
-    op: 'edit',
-    expectedPresent: true,
-    content: 'const landed = true\n',
-  }])
 })
-test('pathless noop details reach the target-free post channel', async () => {
-  const record = path.join(DIR, `noop-${stubs}.json`)
-  const command = commandFor(`let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', chunk => { input += chunk }); process.stdin.on('end', () => { require('node:fs').writeFileSync(${JSON.stringify(record)}, input); process.stdout.write(${JSON.stringify(JSON.stringify({ decision: 'allow', reason: '' }))}) })`)
-  const result = await toolResult(command, {
-    input: { input: '[input.js#ABCD]\nPUT 1.=1:\n+new\n' },
-    details: { op: 'update', diff: '', snapshotsPruned: false },
-  })
-  assert.equal(result, undefined)
-  const request = JSON.parse(readFileSync(record, 'utf8'))
-  assert.equal(request.phase, 'post')
-  assert.deepEqual(request.targets, [])
-  assert.equal(request.targetless, 'no-op')
-})
-
 
 test('the real JavaScript adapter round trips through the local Python CLI', async () => {
   const repo = localRepository('roundtrip')
-  const command = localCliCommand()
-  const result = await toolCall(command, { path: 'a.py', content: 'x = 1\n' }, context({ cwd: repo }), 'write')
-  assert.equal(result, undefined)
-})
-test('post write and pruned move details round trip through the local Python CLI', async () => {
-  const repo = localRepository('post-roundtrip')
+  assert.equal(await toolCall(localCliCommand(), { path: 'a.py', content: 'x = 1\n' }, context({ cwd: repo }), 'write'), undefined)
   writeFileSync(path.join(repo, 'written.js'), 'export const written = true\n')
   writeFileSync(path.join(repo, 'moved.js'), 'export const moved = true\n')
-  const command = localCliCommand()
-  const writeResult = await toolResult(command, {
+  const ctx = context({ cwd: repo })
+  assert.equal(await toolResult(localCliCommand(), {
     toolName: 'write',
     input: { path: 'input.js', content: 'wrong\n' },
-    details: {
-      resolvedPath: path.join(repo, 'written.js'),
-      madeExecutable: false,
-      diagnostics: { messages: [] },
-      meta: {},
-    },
-  }, context({ cwd: repo }))
-  assert.equal(writeResult, undefined)
-  const moveResult = await toolResult(command, {
-    input: {
-      input: '*** Begin Patch\n*** Delete File: gone.js\n*** Update File: old.js\n*** Move to: moved.js\n@@\n-export const old = true\n+export const moved = true\n*** End Patch\n',
-    },
+    details: { resolvedPath: path.join(repo, 'written.js') },
+  }, ctx), undefined)
+  assert.equal(await toolResult(localCliCommand(), {
     details: {
       snapshotsPruned: true,
       perFileResults: [
         { path: 'gone.js', sourcePath: 'gone.js', op: 'delete' },
-        { path: 'moved.js', sourcePath: 'old.js', op: 'update', move: true },
+        { path: 'moved.js', sourcePath: 'old.js', op: 'update', move: 'moved.js' },
       ],
     },
-  }, context({ cwd: repo }))
-  assert.equal(moveResult, undefined)
+  }, ctx), undefined)
 })
 
-test('cross-project approval uses the real core for headless, denial, and confirmation', async () => {
-  const repo = localRepository('cross-project-approval')
-  const entry = 'app.py: no-report: owner must approve this exception'
-  const input = { input: `[${path.join(repo, '.tackbox', 'approvals')}#ABCD]\nPUT >2:\n+${entry}\n` }
-  const command = localCliCommand()
-  const headlessContext = context({ hasUI: false })
-  const headless = await toolCall(command, input, headlessContext)
-  assert.equal(headless.block, true)
-  assert.match(headless.reason, /no interactive session/)
-  assert.ok(headless.reason.includes(entry))
-  assert.deepEqual(headlessContext.confirmations, [])
-  const deniedContext = context({ confirm: false })
-  const denied = await toolCall(command, input, deniedContext)
-  assert.equal(denied.block, true)
-  assert.match(denied.reason, /approval denied/)
-  assert.ok(deniedContext.confirmations[0].reason.includes(entry))
-  const approvedContext = context({ confirm: true })
-  assert.equal(await toolCall(command, input, approvedContext), undefined)
-  assert.equal(approvedContext.confirmations.length, 1)
-  assert.ok(approvedContext.confirmations[0].reason.includes(entry))
-  assert.equal(existsSync(path.join(repo, '.tackbox', 'approvals')), false)
-})
-
-test('multi-project preflight presents all repositories in one indivisible confirmation', async () => {
-  const first = localRepository('multi-project-first')
-  const second = localRepository('multi-project-second')
-  const entries = ['first.py: no-report: first exception requires consent', 'second.py: no-report: second exception requires consent']
-  const input = { input: [first, second].map((repo, index) => `[${path.join(repo, '.tackbox', 'approvals')}#ABCD]\nPUT >2:\n+${entries[index]}\n`).join('') }
-  const ctx = context({ cwd: first, confirm: false })
-  const result = await toolCall(localCliCommand(), input, ctx)
-  assert.equal(result.block, true)
-  assert.equal(ctx.confirmations.length, 1)
-  for (const entry of entries) assert.ok(ctx.confirmations[0].reason.includes(entry))
-})
-
-test('multi-project blocked preflight never offers approval for the gated subset', async () => {
+test('a preflight with a broken repository blocks without asking', async () => {
   const gated = localRepository('multi-project-gated')
   const broken = localRepository('multi-project-broken')
   writeFileSync(path.join(broken, '.git', 'config'), '[invalid\n')
-  const entry = 'app.py: no-report: exception requires consent'
-  const input = { input: `[${path.join(gated, '.tackbox', 'approvals')}#ABCD]\nPUT >2:\n+${entry}\n[${path.join(broken, 'app.py')}#ABCD]\nPUT >2:\n+x = 1\n` }
+  const host = fakeHost(() => ({ paths: [path.join(gated, 'gen.py'), path.join(broken, 'app.py')], fileOps: [] }))
   const ctx = context()
-  const result = await toolCall(localCliCommand(), input, ctx)
+  const result = await toolCall(localCliCommand(), { input: 'x' }, ctx, 'edit', host)
   assert.equal(result.block, true)
-  assert.ok(result.reason.includes(entry))
   assert.match(result.reason, /bad config/)
   assert.deepEqual(ctx.confirmations, [])
 })
@@ -494,16 +392,14 @@ test('cross-project post checks landed records rather than failed input targets'
   const first = localRepository('landed-first')
   const second = localRepository('landed-second')
   const failed = localRepository('failed-third')
-  const marker = '# no-report: caller tolerates this failure\nx = 1\n'
   const landed = [path.join(first, 'first.py'), path.join(second, 'second.py')]
-  for (const file of landed) writeFileSync(file, marker)
+  for (const file of landed) writeFileSync(file, MARKER)
   writeFileSync(path.join(failed, '.git', 'config'), '[invalid\n')
   const result = await toolResult(localCliCommand(), {
     isError: true,
-    input: { input: `[${path.join(failed, 'app.py')}#ABCD]\nPUT >2:\n+x = 1\n` },
     details: { perFileResults: [
-      { path: landed[0], op: 'update', newText: marker, snapshotsPruned: false },
-      { path: landed[1], op: 'update', newText: marker, snapshotsPruned: false },
+      { path: landed[0], op: 'update' },
+      { path: landed[1], op: 'update' },
       { path: path.join(failed, 'app.py'), isError: true, errorText: 'mutation failed' },
     ] },
   })
@@ -511,30 +407,126 @@ test('cross-project post checks landed records rather than failed input targets'
   const text = result.content.at(-1).text
   for (const file of landed) assert.ok(text.includes(`${path.basename(file)}:1:`))
   assert.match(text, /unapproved no-report marker/)
-  assert.doesNotMatch(text, /bad config|mutation blocked/)
+  assert.doesNotMatch(text, /bad config/)
 })
 
 test('debt repair and clean-project edit share a call without sharing debt', async () => {
   const indebted = localRepository('independent-debt')
   const clean = localRepository('independent-clean')
-  const marker = '# no-report: caller tolerates this failure\nx = 1\n'
-  writeFileSync(path.join(indebted, 'marker.py'), marker)
-  const repairInput = `[${path.join(indebted, 'marker.py')}#ABCD]\nPUT 2.=2:\n+x = 2\n`
-  const cleanInput = `[${path.join(clean, 'plain.py')}#ABCD]\nPUT 1.=1:\n+x = 2\n`
-  const command = localCliCommand()
+  writeFileSync(path.join(indebted, 'marker.py'), MARKER)
+  const named = files => fakeHost(() => ({ paths: files, fileOps: [] }))
+  const repair = path.join(indebted, 'marker.py')
+  const plain = path.join(clean, 'plain.py')
   const ctx = context({ cwd: indebted, hasUI: false })
-  assert.equal(await toolCall(command, { input: repairInput + cleanInput }, ctx), undefined)
-  assert.equal(await toolCall(command, { input: cleanInput }, ctx), undefined)
-  const unrelated = `[${path.join(indebted, 'unrelated.py')}#ABCD]\nPUT 1.=1:\n+x = 2\n`
-  const blocked = await toolCall(command, { input: repairInput + cleanInput + unrelated }, ctx)
+  assert.equal(await toolCall(localCliCommand(), { input: 'x' }, ctx, 'edit', named([repair, plain])), undefined)
+  assert.equal(await toolCall(localCliCommand(), { input: 'x' }, ctx, 'edit', named([plain])), undefined)
+  const blocked = await toolCall(localCliCommand(), { input: 'x' }, ctx, 'edit', named([repair, plain, path.join(indebted, 'unrelated.py')]))
   assert.equal(blocked.block, true)
   assert.match(blocked.reason, /marker.py:1:.*unapproved no-report marker/)
+})
+
+test('an edit in which OMP finds no file is refused with OMP\'s mode, without notifying the owner', async () => {
+  const ctx = context()
+  const host = fakeHost(() => ({ paths: [], fileOps: [] }), { editMode: () => 'hashline' })
+  const result = await toolCall(NEVER, { input: 'x' }, ctx, 'edit', host)
+  assert.deepEqual(result, { block: true, reason: "tackbox: OMP's hashline parser finds no file in this edit; fix the edit input." })
+  assert.deepEqual(ctx.notifications, [])
+})
+
+// The three shapes OMP 19.6.1 reports for a gate file: among the paths (sloppy, hashline, replace),
+// as a move destination (patch, apply_patch), and from a magic description.
+const GATE_SHAPES = {
+  'among the inspected paths': { mode: 'sloppy', inspection: { paths: ['a', '.gitattributes'], fileOps: [] } },
+  'as a move destination': { mode: 'apply_patch', inspection: { paths: ['a'], fileOps: [{ kind: 'move', path: 'a', to: '.gitattributes' }] } },
+  'in a magic description': { mode: 'magic', inspection: { paths: [], fileOps: [] } },
+}
+
+test('a gate file among the paths, as a move destination, or in a magic description blocks the whole edit', async () => {
+  const repo = localRepository('gate-shapes')
+  writeFileSync(path.join(repo, 'a'), 'x\n')
+  for (const [shape, { mode, inspection }] of Object.entries(GATE_SHAPES)) {
+    const host = fakeHost(() => inspection, { editMode: () => mode, magicPaths: () => ['a', '.gitattributes'] })
+    const ctx = context({ cwd: repo })
+    const result = await toolCall(localCliCommand(), { input: 'x' }, ctx, 'edit', host)
+    assert.equal(result.block, true, shape)
+    assert.match(result.reason, /\.gitattributes takes only a complete new text/, shape)
+    assert.match(result.reason, /replace it with `write`/, shape)
+    assert.deepEqual(ctx.confirmations, [], shape)
+  }
+})
+
+test('deleting a gate file is refused, also when the same call adds it back', async () => {
+  const repo = localRepository('gate-delete')
+  writeFileSync(path.join(repo, '.gitattributes'), '*.go linguist-generated\n')
+  for (const inspection of [
+    { paths: ['.gitattributes'], fileOps: [{ kind: 'delete', path: '.gitattributes' }] },
+    { paths: ['.gitattributes', '.gitattributes'], fileOps: [{ kind: 'delete', path: '.gitattributes' }] },
+  ]) {
+    const result = await toolCall(localCliCommand(), { input: 'x' }, context({ cwd: repo }), 'edit', fakeHost(() => inspection))
+    assert.equal(result.block, true)
+    assert.match(result.reason, /deletes or moves away \.gitattributes/)
+  }
+})
+
+test('a gate write asks once with the raw added line and its path; removals pass unasked', async () => {
+  const repo = localRepository('gate-write')
+  const ask = context({ cwd: repo })
+  const content = '*.bin binary\n  *.go linguist-generated\n'
+  assert.equal(await toolCall(localCliCommand(), { path: 'sub/.gitattributes', content }, ask, 'write'), undefined)
+  assert.deepEqual(ask.confirmations.map(item => item.reason), [
+    'sub/.gitattributes exclusion line added:   *.go linguist-generated',
+  ])
+  writeFileSync(path.join(repo, '.gitattributes'), '*.go linguist-generated\n*.bin binary\n')
+  const free = context({ cwd: repo })
+  assert.equal(await toolCall(localCliCommand(), { path: '.gitattributes', content: '*.bin binary\n' }, free, 'write'), undefined)
+  assert.deepEqual(free.confirmations, [])
+})
+
+test('a gate write OMP would strip prefixes from is refused before any ask', async () => {
+  const repo = localRepository('gate-prefixed')
+  const ctx = context({ cwd: repo })
+  const host = fakeHost(undefined, { rewrites: () => true })
+  const result = await toolCall(localCliCommand(), { path: '.gitattributes', content: '1:*.go linguist-generated\n' }, ctx, 'write', host)
+  assert.equal(result.block, true)
+  assert.match(result.reason, /Re-read \.gitattributes raw and send its clean text/)
   assert.deepEqual(ctx.confirmations, [])
 })
 
+test('a write through a symlink to .gitattributes is gated as .gitattributes', async () => {
+  const repo = localRepository('gate-alias')
+  writeFileSync(path.join(repo, '.gitattributes'), '')
+  symlinkSync(path.join(repo, '.gitattributes'), path.join(repo, 'alias.txt'))
+  const ctx = context({ cwd: repo, hasUI: false })
+  const result = await toolCall(localCliCommand(), { path: 'alias.txt', content: '*.go linguist-generated\n' }, ctx, 'write')
+  assert.equal(result.block, true)
+  assert.match(result.reason, /^\.gitattributes exclusion line added: \*\.go linguist-generated/)
+  assert.match(result.reason, /nobody can approve from this session/)
+})
 
+test('deleting a committed file with an approved marker reports the orphaned approval at once', async () => {
+  const repo = localRepository('delete-approved')
+  const gone = path.join(repo, 'gone.py')
+  writeFileSync(gone, MARKER)
+  mkdirSync(path.join(repo, '.tackbox'))
+  writeFileSync(path.join(repo, '.tackbox', 'approvals'), 'gone.py: no-report: caller tolerates this failure\n')
+  execFileSync('git', ['add', 'gone.py', '.tackbox'], { cwd: repo })
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'base'], { cwd: repo })
+  rmSync(gone)
+  const ctx = context({ cwd: repo })
+  const result = await toolResult(localCliCommand(), { details: { path: gone, sourcePath: gone, op: 'delete' } }, ctx)
+  assert.equal(result.isError, true)
+  assert.equal(ctx.notifications.length, 1)
+  assert.match(ctx.notifications[0].text, /^tackbox: \.tackbox\/approvals:1: approval has no matching marker/)
+})
 
-test('the shipped manifest declares the public OMP extension', () => {
-  assert.deepEqual(manifest.omp.extensions, ['./js/omp/index.mjs'])
-  assert.equal(existsSync(path.join(process.cwd(), manifest.omp.extensions[0])), true)
+test('a move with identical text is checked at both ends, not skipped as unchanged', async () => {
+  const record = path.join(DIR, `move-${stubs}.json`)
+  const [source, destination] = ['moved-from.js', 'moved-to.js'].map(name => path.join(DIR, name))
+  const details = { path: destination, sourcePath: source, move: destination, op: 'update', diff: '', oldText: 'x\n', newText: 'x\n' }
+  await toolResult(recording(record), { details })
+  const sent = JSON.parse(readFileSync(record, 'utf8')).targets
+  assert.deepEqual(sent.map(target => [path.basename(target.path), target.op, target.expectedPresent]), [
+    ['moved-from.js', 'move', false],
+    ['moved-to.js', 'move', true],
+  ])
 })
