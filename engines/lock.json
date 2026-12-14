@@ -1,6 +1,6 @@
 {
-  "manifest_sha256": "9652e3573225698be0ec003c307098ad195b6cc4cb6a79c2e02f3d36afdba13b",
-  "opengrep_version": "0.1.1",
+  "manifest_sha256": "2d4c2432b5af8a004a250f4cdd066df7d8c960477fda74c5acbee90e63024467",
+  "opengrep_version": "0.1.2",
   "schema": 1,
   "vendor_lock_sha256": "99bf96be9566ea90c432d04670d35134277c2c212bd4bde2c7afe707753ce138",
   "version": "0.1.6"
