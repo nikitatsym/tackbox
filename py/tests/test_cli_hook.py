@@ -821,6 +821,42 @@ def test_bash_clean_tree_silent(tmp_path):
     assert r.returncode == 0 and r.stdout == "", f"a clean tree is silent:\n{r.stdout}"
 
 
+# -- PreToolUse: Bash text that names a gate file
+
+
+def _pre_bash(tmp_path: Path, tool_input: object) -> subprocess.CompletedProcess:
+    return _hook(
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "cwd": str(tmp_path),
+            "tool_input": tool_input,
+        }
+    )
+
+
+def test_pre_bash_append_to_the_manifest_is_denied_toward_write(tmp_path):
+    _dev_py(tmp_path)
+    _init(tmp_path)
+    command = "echo 'svc.py: no-report: retried upstream' >> .tackbox/approvals"
+    reason = _deny(_pre_bash(tmp_path, {"command": command}))
+    assert "names .tackbox/approvals outside a plain read" in reason
+    assert "replace it with Write" in reason
+
+
+@pytest.mark.parametrize("command", ["cat .tackbox/approvals", "git diff -- .tackbox/approvals", "ls -la"])
+def test_pre_bash_plain_read_or_unrelated_command_passes(tmp_path, command):
+    _dev_py(tmp_path)
+    _init(tmp_path)
+    r = _pre_bash(tmp_path, {"command": command})
+    assert r.returncode == 0 and r.stdout == "" and r.stderr == "", r.stdout + r.stderr
+
+
+def test_pre_bash_without_a_string_command_is_denied(tmp_path):
+    reason = _deny(_pre_bash(tmp_path, {"command": ["echo", "x"]}))
+    assert "Bash call with no string command" in reason
+
+
 def test_pre_manifest_multiedit_is_refused_toward_write(tmp_path):
     _dev_py(tmp_path)
     (tmp_path / ".tackbox").mkdir()

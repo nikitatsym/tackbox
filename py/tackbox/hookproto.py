@@ -20,8 +20,14 @@ WRITE = "write"
 DELETE = "delete"
 MOVE = "move"
 _OPERATIONS = frozenset({EDIT, WRITE, DELETE, MOVE})
-_PROTOCOL_TOOLS = frozenset({"edit", "apply_patch", "write"})
+# Text tools: OMP's bash and eval, and Codex's shell, which cannot ask the owner.
+BASH = "bash"
+EVAL = "eval"
+SHELL = "shell"
+_TEXT_TOOLS = frozenset({BASH, EVAL, SHELL})
+_PROTOCOL_TOOLS = frozenset({"edit", "apply_patch", "write"}) | _TEXT_TOOLS
 _REQUEST_FIELDS = frozenset({"phase", "tool", "targets"})
+_TEXT_REQUEST_FIELDS = frozenset({"phase", "tool", "text"})
 _TARGET_FIELDS = frozenset(
     {"path", "op", "expectedPresent", "moveId", "content", "hostRewrites", "added", "addedLines"}
 )
@@ -89,12 +95,14 @@ class Target:
 @dataclass(frozen=True)
 class Event:
     """One tool call in one phase. ``unknown`` is why the Claude adapter cannot
-    name the call's files; it never comes over the wire."""
+    name the call's files; it never comes over the wire. ``text`` is a pre bash
+    or eval call's command or code, which names no target."""
 
     phase: str
     tool: str
     targets: tuple[Target, ...] = ()
     unknown: str | None = None
+    text: str | None = None
 
 
 @dataclass(frozen=True)
@@ -116,15 +124,18 @@ def parse_request(payload: object) -> Event:
     """
     if not isinstance(payload, dict):
         raise HookProtocolError("hook request must be a JSON object")
-    _no_extra_fields(payload, _REQUEST_FIELDS, "hook request")
+    tool = payload.get("tool")
+    text_call = isinstance(tool, str) and tool in _TEXT_TOOLS
+    _no_extra_fields(payload, _TEXT_REQUEST_FIELDS if text_call else _REQUEST_FIELDS, "hook request")
     phase = payload.get("phase")
     if phase not in (PRE, POST):
         raise HookProtocolError(f"phase must be {PRE!r} or {POST!r}, got {phase!r}")
-    tool = payload.get("tool")
     if not isinstance(tool, str) or tool not in _PROTOCOL_TOOLS:
         raise HookProtocolError(
             f"tool must be one of {sorted(_PROTOCOL_TOOLS)!r}, got {tool!r}"
         )
+    if text_call:
+        return _text_event(payload, phase, tool)
     raw_targets = payload.get("targets")
     if not isinstance(raw_targets, list) or not raw_targets:
         raise HookProtocolError("targets must be a non-empty list")
@@ -133,6 +144,16 @@ def parse_request(payload: object) -> Event:
         raise HookProtocolError("write requests can carry only write targets")
     _validate_move_pairs(targets)
     return Event(phase=phase, tool=tool, targets=targets)
+
+
+def _text_event(payload: dict[str, object], phase: str, tool: str) -> Event:
+    """A bash, eval, or shell call: its text, checked before it runs."""
+    if phase != PRE:
+        raise HookProtocolError(f"{tool} requests are pre only")
+    text = payload.get("text")
+    if not isinstance(text, str) or not text:
+        raise HookProtocolError(f"{tool} requests require a non-empty string text")
+    return Event(phase=phase, tool=tool, text=text)
 
 
 def _no_extra_fields(raw: dict[str, object], allowed: frozenset[str], label: str) -> None:

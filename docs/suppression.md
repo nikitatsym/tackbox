@@ -53,8 +53,9 @@ extension (a `.java.txt`) is dead text - no entry needed, no
 question - while the `.tackbox/reporters` gate stays unconditional.
 
 Removing a manifest line is free; a marker whose text, scope, or count
-changes needs its entry updated. Agent sessions:
-[agent hook](agent-hook.md#session-and-gates).
+changes needs its entry updated. In an agent session the manifest changes
+only through its full new text; a shell or eval call that may write it is
+refused ([agent hook](agent-hook.md#session-and-gates)).
 
 Approvals messages carry the suppressed rule's text, or say the marker
 suppresses nothing when no finding is available, such as in the standalone

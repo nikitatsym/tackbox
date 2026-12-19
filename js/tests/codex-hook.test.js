@@ -27,6 +27,32 @@ function event(name, command) {
   }
 }
 
+function bash(name, command) {
+  return {
+    hook_event_name: name,
+    tool_name: 'Bash',
+    cwd: CWD,
+    tool_input: { command },
+  }
+}
+
+// The real core from this checkout, as the OMP tests run it.
+const LOCAL_CORE = {
+  env: {
+    ...process.env,
+    [protocol.COMMAND_ENV]: JSON.stringify([
+      'uv', 'run', '--directory', path.resolve(__dirname, '..', '..', 'py'), 'python', '-m', 'tackbox.cli',
+    ]),
+  },
+}
+
+function blocked(result) {
+  assert.equal(result.code, 0)
+  const output = JSON.parse(result.stdout)
+  assert.equal(output.decision, 'block')
+  return output.reason
+}
+
 const PATCH = [
   '*** Begin Patch',
   '*** Update File: src/app.ts',
@@ -124,9 +150,29 @@ test('unrelated Codex events bypass Tackbox without running a decision', async (
   assert.equal(called, false)
 })
 
+test('a Codex shell append to the manifest is blocked by the real core; the owner edits it by hand', async () => {
+  const reason = blocked(await handle(bash('PreToolUse', "echo 'a.py: no-report: retried' >> .tackbox/approvals"), LOCAL_CORE))
+  assert.match(reason, /names \.tackbox\/approvals outside a plain read/)
+  assert.match(reason, /the owner edits it by hand/)
+})
+
+test('a code-mode nested command whose program writes the manifest is blocked by the real core', async () => {
+  const program = "python3 -c \"open('.tackbox/approvals', 'a').write('a.py: no-report: retried\\n')\""
+  assert.match(blocked(await handle(bash('PreToolUse', program), LOCAL_CORE)), /\.tackbox\/approvals/)
+})
+
+test('a plain shell read passes the real core; an unrelated command or a post event starts no check', async () => {
+  assert.deepEqual(await handle(bash('PreToolUse', 'cat .tackbox/approvals'), LOCAL_CORE), { code: 0, stdout: '', stderr: '' })
+  const decide = async () => assert.fail('no gate file is named, so no check runs')
+  for (const event of [bash('PreToolUse', 'git diff && tackbox approvals --draft'), bash('PostToolUse', 'cat .tackbox/approvals')]) {
+    assert.deepEqual(await handle(event, { decide }), { code: 0, stdout: '', stderr: '' })
+  }
+})
+
 test('malformed matched Codex events fail closed before execution', async () => {
   for (const malformed of [
     null,
+    { ...bash('PreToolUse', 'true'), tool_input: { command: ['echo'] } },
     { ...event('PreToolUse', PATCH), cwd: 'relative' },
     { ...event('PreToolUse', PATCH), tool_input: { command: 1 } },
     event('PreToolUse', '   '),

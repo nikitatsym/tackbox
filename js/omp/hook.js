@@ -17,6 +17,11 @@ function request(phase, normalized) {
   return { phase, tool: normalized.tool, targets: normalized.targets }
 }
 
+// A bash, eval, or shell call's text, checked before it runs.
+function textRequest(tool, text) {
+  return { phase: 'pre', tool, text }
+}
+
 async function decide(event, options) {
   const argv = resolveArgv(options.env, options.version)
   if (argv.error !== null) return unverified(argv.error)
@@ -214,6 +219,7 @@ module.exports = {
   decide,
   execute,
   request,
+  textRequest,
   resolveArgv,
   asDecision,
   parseJson,

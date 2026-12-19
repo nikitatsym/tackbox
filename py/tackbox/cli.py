@@ -26,6 +26,7 @@ from . import (
     proc,
     reporters,
     scopes,
+    textgate,
 )
 from .engines import (
     EngineResult,
@@ -54,6 +55,7 @@ from .gitfiles import (
     resolve_attributes,
 )
 from .source_set import (
+    ATTRIBUTES_FILENAME,
     EXCLUSION_ATTRIBUTES,
     PathspecMagicError,
     Snapshot,
@@ -940,10 +942,14 @@ _POST_PRECEDENCE = (
 _GATE_WRITERS = {
     "edit": "`write`",
     "write": "`write`",
+    hookproto.BASH: "`write`",
+    hookproto.EVAL: "`write`",
     "Edit": "Write",
     "MultiEdit": "Write",
     "Write": "Write",
+    "Bash": "Write",
     "apply_patch": None,
+    hookproto.SHELL: None,
 }
 
 
@@ -1079,6 +1085,8 @@ def _hook_outcome(event: hookproto.Event) -> hookproto.Outcome:
         return _post_unverified_outcome(
             event, hookproto.Outcome(hookproto.OutcomeKind.UNVERIFIED, reason),
         )
+    if event.text is not None:
+        return _text_outcome(event.tool, event.text)
     if not event.targets:
         return hookproto.Outcome(hookproto.OutcomeKind.ALLOW)
     groups: dict[HookRepository, list[hookproto.Target]] = {}
@@ -1177,9 +1185,18 @@ def _claude_event(phase: str, event: dict) -> hookproto.Event:
             tool="",
             unknown="Claude Code supplied a non-string tool name",
         )
+    tool_input = event.get("tool_input")
+    if tool == "Bash" and phase == hookproto.PRE:
+        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+        if not isinstance(command, str):
+            return hookproto.Event(
+                phase=phase,
+                tool=tool,
+                unknown="Claude Code supplied a Bash call with no string command",
+            )
+        return hookproto.Event(phase=phase, tool=tool, text=command)
     if tool not in _HOOK_TOOLS:
         return hookproto.Event(phase=phase, tool=tool)
-    tool_input = event.get("tool_input")
     if not isinstance(tool_input, dict):
         return hookproto.Event(
             phase=phase,
@@ -1326,6 +1343,28 @@ def _hook_permission_reason(decision: str, reason: str) -> int:
 # -- Pre phase: the approval gates ----------------------------------------
 
 
+def _text_outcome(tool: str, text: str) -> hookproto.Outcome:
+    """Refuse a bash or eval call whose text may write a gate file. The text names
+    no repository, so this holds wherever the call runs."""
+    gates = textgate.written_gates(text, shell=tool != hookproto.EVAL)
+    if not gates:
+        return hookproto.Outcome(hookproto.OutcomeKind.ALLOW)
+    named = ", ".join(gates)
+    if tool == hookproto.EVAL:
+        head = f"tackbox did not run this call: eval code that names {named} is refused whatever it does."
+        reads = "Read it with a plain shell read, such as cat."
+    else:
+        head = f"tackbox did not run this call: it names {named} outside a plain read."
+        reads = f"Plain reads pass: {textgate.PLAIN_READS}, without a redirection into the file."
+    head += " A gate file changes only by a full new text, so the owner can approve the exact lines it adds."
+    writer = _GATE_WRITERS[tool]
+    if writer is None:
+        remedy = "Codex cannot ask the owner; the owner edits it by hand."
+    else:
+        remedy = f"Read the whole current file raw, keep its unrelated lines, and replace it with {writer}."
+    return hookproto.Outcome(hookproto.OutcomeKind.VIOLATION, f"{head} {remedy} {reads}")
+
+
 def _hook_pre_decision(
     root: Path, event: hookproto.Event
 ) -> hookproto.Outcome:
@@ -1427,8 +1466,8 @@ def _gated_file(rel: str) -> str | None:
         return approvals.FILENAME
     if rel == reporters.FILENAME:
         return reporters.FILENAME
-    if Path(rel).name == ".gitattributes":
-        return ".gitattributes"
+    if Path(rel).name == ATTRIBUTES_FILENAME:
+        return ATTRIBUTES_FILENAME
     return None
 
 

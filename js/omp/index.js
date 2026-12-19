@@ -10,6 +10,8 @@ const NO_DIALOG_NOTE = 'This OMP session has no confirmation dialog, so tackbox 
 const NOT_APPROVED = 'tackbox: not approved (the dialog was declined or dismissed), so the call did not run.'
 const FINDINGS = 'tackbox found issues after this change:'
 const FILE_TOOLS = new Set(['edit', 'write'])
+// The input field holding each text tool's command or code.
+const TEXT_FIELDS = new Map([['bash', 'command'], ['eval', 'code']])
 
 // Module state is shared with subagents' UI-less bindings, which notify through the last session with a UI.
 let ownerUi = null
@@ -23,6 +25,7 @@ module.exports = function tackbox(pi, host) {
 
 async function onToolCall(event, ctx, hostSource) {
   rememberOwner(ctx)
+  if (TEXT_FIELDS.has(event.toolName)) return onTextCall(event, ctx)
   if (!FILE_TOOLS.has(event.toolName)) return undefined
   const host = await hostSource
   if (host.failure) return applyPre(hook.unverified(host.failure), ctx)
@@ -33,6 +36,21 @@ async function onToolCall(event, ctx, hostSource) {
   if (normalized.targets.length === 0) return undefined
   const decision = await hook.decide(hook.request('pre', normalized), options(ctx))
   return applyPre(decision, ctx)
+}
+
+// bash and eval name no file; a text that names a gate file is checked before it runs.
+async function onTextCall(event, ctx) {
+  const field = TEXT_FIELDS.get(event.toolName)
+  const input = event.input
+  const text = input !== null && typeof input === 'object' ? input[field] : undefined
+  if (typeof text !== 'string') {
+    return applyPre(
+      hook.unverified(`tackbox cannot verify this hook event: OMP supplied a ${event.toolName} call with no string ${field}`),
+      ctx,
+    )
+  }
+  if (!payload.namesGate(text)) return undefined
+  return applyPre(await hook.decide(hook.textRequest(event.toolName, text), options(ctx)), ctx)
 }
 
 async function onToolResult(event, ctx, hostSource) {

@@ -541,7 +541,7 @@ same two-phase work, no gain) and reintroduces per-platform grammar
 binaries via a runtime download - more dependency and less
 determinism.
 
-## D016 - generated/vendored exclusion rides .gitattributes (2026-12-14)
+## D016 - generated/vendored exclusion rides .gitattributes (2026-12-18)
 
 Rules affected: none. A source-set / `tackbox lint` / `tackbox hook`
 contract; rule behavior and marker semantics are unchanged.
@@ -608,10 +608,12 @@ local narrowing is merely stricter than CI, a committed macro applies
 identically both places; the doctor section names the sources, nothing
 blocks. (R2) the pre-edit asks cover only the agent's file-edit tools,
 with literal attribute names: a `.gitattributes` change must be a full new
-text, compared with the current file; Bash, eval, unenumerated MCP tools, checkout,
-and merge can write into excluded targets or add/widen exclusion rules, and an
-Edit referencing a pre-existing macro widens without the ask - by design (no
-second manifest, no opaque-channel parsing); the integrated change stays in the
+text, compared with the current file; a bash or eval call that names a
+`.gitattributes` outside a plain read is refused (D023), but a shell write that
+does not name it, unenumerated MCP tools, checkout, and merge can add or widen
+exclusion rules, the shell can write into excluded targets, and an Edit
+referencing a pre-existing macro widens without the ask - by design (no second
+manifest); the integrated change stays in the
 commit/PR diff, the summary line and escapes name the population, and
 review owns the rest (hosts collapse excluded diffs - reviewers must
 expand them). (R3) the textual pre-edit comparison over-asks on lookalikes
@@ -783,7 +785,7 @@ change which forms have reliable zones; the same-run report/zone handoff has a
 normal edit race; silent filtering has no operational inventory by product
 choice.
 
-## D020 - hooks enforce session debt, not existing tree debt (2026-09-06)
+## D020 - hooks enforce session debt, not existing tree debt (2026-12-18)
 
 Rules affected: none. Marker semantics and the whole-tree approvals
 consistency gates in `tackbox lint`, `tackbox approvals`, pre-commit, and CI
@@ -810,7 +812,8 @@ for uncovered debt when a refusal needs its underlying rule text.
 Post-edit/write reports lint findings on added lines and session debt for
 the touched files. A post finding is a tool error after a mutation, never
 a claim that the mutation was blocked. Bash, eval, and opaque channels run
-no approvals checks, before or after the call. An unknown post target keeps
+no approvals checks after the call; before it, bash and eval text that names a
+gate file passes only as a plain read (D023). An unknown post target keeps
 its unverified-mutation warning, without an unrelated whole-tree check.
 
 Engines retain suppressed findings with the original rule text, a
@@ -943,7 +946,7 @@ argument type is unresolved. A dead overload can remain undiagnosed around
 such uncertain calls; fully resolved calls do not hide dead overloads. None
 of these checks proves reflective reachability.
 
-The [hook contract](../docs/agent-hook.md) and [D020](#d020---hooks-enforce-session-debt-not-existing-tree-debt-2026-09-06)
+The [hook contract](../docs/agent-hook.md) and [D020](#d020---hooks-enforce-session-debt-not-existing-tree-debt-2026-12-18)
 define diff-scoped presentation. Pure deletions and whole-file writes lint
 the whole file; replacements with nonempty additions can miss newly unused
 declarations on untouched lines. Go package analysis can find an unused
@@ -983,3 +986,45 @@ not whole-program proof. Dynamic format strings and opaque interface values
 are not inspected. Unknown mutation through calls, closures, asynchronous
 work, or aliases can prevent recognition. Propagation does not prove that
 the caller reports the error to a user or telemetry sink.
+
+## D023 - hooks refuse bash and eval text that may write a gate file (2026-12-18)
+
+Rules affected: none. A `tackbox hook` / `tackbox hook-protocol` contract;
+marker semantics and the whole-tree gates are unchanged.
+
+Decision: before a bash or eval call runs, the hook reads its text. A call
+that names a gate file literally - `.tackbox/approvals`, `.tackbox/reporters`,
+the `.tackbox` directory, or a `.gitattributes` in any directory - is refused
+as a whole unless every shell simple command that names one is a plain read:
+a command on a fixed reader list or a git subcommand that leaves the worktree
+alone (without `--output`), with no write redirection into the file, no
+command substitution in the naming word, no variable assignment holding the
+name, and no heredoc or here-string carrying it. Shell text that cannot be
+split (a quote left open) counts every name. Eval code is not classified: any
+name refuses it. The check reads text, not a repository, so it holds in every
+directory. The refusal names the host's remedy: the file's full new text
+through the write tool, or for Codex the owner by hand. Removing a gate line
+stays free through the write tool only; a shell removal is refused, since the
+text does not show that a command only removes. OMP and Codex start the check
+only for text containing a gate spelling; Claude Code's Bash PreToolUse starts
+it for every command.
+
+Rationale: the pre-edit ask is worth nothing while a shell call beside it
+appends the same line silently and reaches a green check nobody approved.
+Reading these files is the common shell use, so refusing every mention would
+cost too much; a reader allowlist fails closed for any command it does not
+know. Code has no comparably small read vocabulary, so eval is refused on the
+name alone.
+
+Named gaps: (T1) a write that reaches a gate file without naming it - a glob,
+a recursive search-and-replace, checkout, merge, apply, a script file, a name
+built at run time, a path piped out of a read - is not seen; the tree gates own
+it. (T2) a name obfuscated with quotes or escapes inside it passes; tackbox is
+a guardrail, not a security boundary (D011 A1). (T3) false refusals: a gate
+name in a heredoc commit message, a read through a command off the list
+(`sed -n`, `find`, a `for` loop), any eval read, and a `.gitattributes` write
+in a repository without tackbox. (T4) shell writes into excluded files and a
+root `dev.py` removal through the shell stay unguarded: generators run in the
+shell, and every check run names `dev.py`. (T5) the reader list trusts its
+commands: one that runs another program from an option or configuration
+(`rg --pre`, a git pager or external diff) is not inspected.

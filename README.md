@@ -201,7 +201,9 @@ tools/gen.py: parse-skip: config validated upstream
 
 Approving is adding the line (`tackbox approvals --draft` prints it, see
 [Commands](#commands)); in an agent session the full new text of the file
-that adds it draws an approval ask. Address grammar and the check:
+that adds it draws an approval ask, and a shell or eval call that may write
+the file, such as `tackbox approvals --draft >> .tackbox/approvals`, is
+refused. Address grammar and the check:
 [docs/suppression.md](docs/suppression.md#approval-manifest).
 
 ### Generated and vendored code
@@ -242,9 +244,18 @@ The same rules run in a coding agent's edit loop. Gated changes (a new
 approval or reporter line, an exclusion in `.gitattributes`, an edit of an
 excluded file, removing the root `dev.py`) ask for approval before the edit.
 `.tackbox/approvals`, `.tackbox/reporters`, and `.gitattributes` change only
-by a full new text, so the ask shows the exact lines added. After an edit,
-findings on the added lines come back as a tool error. Shell commands run no
-approval checks. Contract: [docs/agent-hook.md](docs/agent-hook.md).
+by a full new text, so the ask shows the exact lines added. A bash or eval
+call that names one of them is refused before it runs, unless the shell
+command only reads it (`cat`, `grep`, `git diff`, and the like); eval code
+that names one is refused whatever it does. After an edit, findings on the
+added lines come back as a tool error.
+
+The hook does not see a command that reaches a gate file without naming it (a
+glob, a recursive search-and-replace, `git checkout` or `git apply`, a script,
+a name built at run time), shell writes into excluded files, removing the root
+`dev.py` through the shell, or files written by tools the host adapter does not
+know, MCP tools included. `dev.py check` and CI check the whole tree and stay
+the authority. Contract: [docs/agent-hook.md](docs/agent-hook.md).
 
 Every host needs `uvx` on PATH: the hook runs tackbox through it. Codex and
 Oh My Pi also need npm and a Node.js matching
@@ -263,7 +274,7 @@ network access then.
 {
   "hooks": {
     "PreToolUse": [
-      {"matcher": "Edit|Write|MultiEdit",
+      {"matcher": "Edit|Write|MultiEdit|Bash",
        "hooks": [{"type": "command", "command": "uvx tackbox hook"}]}
     ],
     "PostToolUse": [
@@ -275,7 +286,8 @@ network access then.
 ```
 
 `uvx tackbox hook` runs the cached tackbox (no `@latest`), so the in-loop
-hook does not wait for a registry lookup.
+hook does not wait for a registry lookup. The `Bash` entry is what refuses a
+command that writes a gate file; it starts tackbox before every Bash call.
 
 ### Codex
 
@@ -286,9 +298,10 @@ hooks with:
 npm install --global tackbox@latest
 ```
 
-Then wire `tackbox-codex-hook` for `apply_patch` in `~/.codex/hooks.json`
-([snippet](docs/agent-hook.md#codex)). Codex has no `ask` decision, so an
-approval-gated edit blocks with the reason; the owner edits it by hand.
+Then wire `tackbox-codex-hook` for `apply_patch`, and before a call also for
+`Bash`, in `~/.codex/hooks.json` ([snippet](docs/agent-hook.md#codex)). Codex
+has no `ask` decision, so an approval-gated edit blocks with the reason; the
+owner edits it by hand.
 
 ### Oh My Pi
 

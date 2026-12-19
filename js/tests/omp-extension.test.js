@@ -271,10 +271,32 @@ test('an OMP whose helpers did not load blocks every edit and write and says why
   }
 })
 
-test('opaque write, bash, and eval run no file check', async () => {
+test('an opaque write, and bash or eval text that names no gate file, never start the hook', async () => {
   assert.equal(await toolCall(NEVER, { path: 'local://notes.md', content: '{}' }, context(), 'write'), undefined)
-  assert.equal(await toolCall(NEVER, { command: 'true' }, context(), 'bash'), undefined)
-  assert.equal(await toolCall(NEVER, { code: 'x = 1' }, context(), 'eval'), undefined)
+  assert.equal(await toolCall(NEVER, { command: 'git diff && tackbox approvals --draft' }, context(), 'bash'), undefined)
+  assert.equal(await toolCall(NEVER, { language: 'py', code: 'x = 1' }, context(), 'eval'), undefined)
+})
+
+test('bash and eval that may write a gate file are blocked by the real core; a plain read runs', async () => {
+  const command = localCliCommand()
+  const entry = 'a.py: no-report: retried by the caller'
+  const append = await toolCall(command, { command: `echo '${entry}' >> .tackbox/approvals` }, context(), 'bash')
+  assert.equal(append.block, true)
+  assert.match(append.reason, /names \.tackbox\/approvals outside a plain read/)
+  assert.match(append.reason, /replace it with `write`/)
+  const code = `open('.tackbox/approvals', 'a').write('${entry}\\n')`
+  const written = await toolCall(command, { language: 'py', code }, context(), 'eval')
+  assert.equal(written.block, true)
+  assert.match(written.reason, /eval code that names \.tackbox\/approvals/)
+  assert.equal(await toolCall(command, { command: 'cat .tackbox/approvals' }, context(), 'bash'), undefined)
+})
+
+test('a bash call with no string command is blocked as unverified', async () => {
+  const ctx = context()
+  const result = await toolCall(NEVER, {}, ctx, 'bash')
+  assert.equal(result.block, true)
+  assert.match(result.reason, /no string command/)
+  assert.equal(ctx.notifications.length, 1)
 })
 
 test('a post violation appends findings, makes the result an error, and is shown to the user once', async () => {
@@ -293,7 +315,7 @@ test('a session without a UI reports to the owner through the last session that 
   const owner = context()
   const parent = load()
   const child = load()
-  await parent.get('tool_call')({ toolName: 'bash', toolCallId: 'parent', input: {} }, owner)
+  await parent.get('tool_call')({ toolName: 'bash', toolCallId: 'parent', input: { command: 'true' } }, owner)
   const sub = context({ hasUI: false, agent: 'Reviewer' })
   const ask = 'approve suppression marker in .tackbox/approvals: a.py: no-report: retried by the caller'
   const asked = await withCommand(answering('ask', ask), () => child.get('tool_call')({ toolName: 'edit', toolCallId: 'sub', input: preInput() }, sub))

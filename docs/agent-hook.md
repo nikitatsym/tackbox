@@ -44,6 +44,28 @@ import to silence the finding.
   them as written, with the file's repository path. Any other edit of a gate
   file, and deleting or moving one, is refused before it runs, with the rest
   of its call; the reason names the host's remedy.
+- **Bash and eval** name no file, so the hook reads their text before they
+  run. A call that names a gate file (`.tackbox/approvals`,
+  `.tackbox/reporters`, the `.tackbox` directory, any `.gitattributes`) is
+  refused as a whole, unless each shell command that names one is a plain
+  read: `cat`, `head`, `tail`, `grep`, `rg`, `wc`, `diff`, `cmp`, `ls`,
+  `stat`, `test`, or git `diff`, `log`, `show`, `blame`, `status`,
+  `ls-files`, `add`, `commit` without `--output`; with no redirection into
+  the file, no command substitution around its name, no variable holding it,
+  and no heredoc or here-string that carries it. Eval code that names a gate
+  file is refused whatever it does, since code has no small read vocabulary.
+  The reason names the host's remedy, the file's full new text through the
+  write tool. The text names no repository, so the check applies in every
+  directory, repositories without tackbox included. Removing a gate line stays
+  free through the write tool; through the shell it is refused like any other
+  write, because the text does not show that a command only removes.
+- **Not seen before a call**: a write that reaches a gate file without naming
+  it (a glob, a recursive search-and-replace, `git checkout`, `git apply`, a
+  script file, a name built at run time, a path piped out of a read), a name
+  spelled with quotes or escapes inside it, shell writes into excluded files
+  (generators run there), removing the root `dev.py` through the shell, and
+  files written by tools a host adapter does not enumerate. `dev.py check` and
+  CI judge the resulting tree.
 - An unclassifiable file mutation or a failed policy dependency blocks
   before it can run; it is never weakened into an approval prompt.
   Session approvals debt also blocks an edit if any target in that repository
@@ -90,7 +112,7 @@ adapter once, globally, in `~/.codex/hooks.json`:
 {
   "hooks": {
     "PreToolUse": [
-      {"matcher": "apply_patch",
+      {"matcher": "apply_patch|Bash",
        "hooks": [{"type": "command",
                   "command": "tackbox-codex-hook"}]}
     ],
@@ -113,6 +135,11 @@ hand. After a patch, the patch's added rows narrow lint, verified
 findings replace the tool result, and an unverified decision adds
 model-visible context that the mutation may already have landed and must not
 be repeated.
+
+Codex reports shell commands, code-mode nested calls included, as `Bash`; code
+mode itself has no file access. A command whose text names a gate file is
+checked before it runs and blocked with the reason when it may write one; the
+owner edits that file by hand. A command that names none starts no check.
 
 ## Oh My Pi
 
@@ -152,8 +179,9 @@ supports that OMP.
   session in the same OMP process that had one, prefixed with the agent's
   name. Without such a session it shows nothing; the text still reaches the
   model.
-- `bash` and `eval` name no file, so they run neither approvals checks nor
-  targeted lint.
+- A `bash` or `eval` call whose text names a gate file is checked before it
+  runs, as under Bash and eval above, and blocked with the reason when it may
+  write one. Text that names none starts no check. Neither runs targeted lint.
 - Internal URLs (`local://`, `xd://` and other tool devices) and paths into
   common archive and database files (`app.zip:member`, `data.sqlite:table`)
   are opaque: they run neither approvals checks nor targeted lint. A path into

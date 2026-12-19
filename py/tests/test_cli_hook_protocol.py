@@ -221,6 +221,42 @@ def test_pre_empty_gate_write_removes_every_line_freely(tmp_path):
     assert payload == {"decision": "allow", "reason": ""}
 
 
+# -- Pre: bash, eval, and shell text
+
+MANIFEST_APPEND = f"echo '{MANIFEST_ENTRY}' >> .tackbox/approvals"
+
+
+def _text(tool: str, text: str, phase: str = "pre") -> dict:
+    return {"phase": phase, "tool": tool, "text": text}
+
+
+@pytest.mark.parametrize(("tool", "text", "remedy"), [
+    ("bash", MANIFEST_APPEND, "replace it with `write`"),
+    ("eval", f"open('.tackbox/approvals', 'a').write({MANIFEST_ENTRY!r})", "replace it with `write`"),
+    ("shell", MANIFEST_APPEND, "the owner edits it by hand"),
+])
+def test_pre_text_that_may_write_the_manifest_is_refused_with_the_host_remedy(tool, text, remedy):
+    payload = _decide(_text(tool, text))
+    assert payload["decision"] == "block", payload
+    assert ".tackbox/approvals" in payload["reason"] and remedy in payload["reason"]
+
+
+@pytest.mark.parametrize("text", ["cat .tackbox/approvals", "git diff", "tackbox approvals --draft"])
+def test_pre_bash_plain_read_or_unrelated_text_is_allowed(text):
+    assert _decide(_text("bash", text)) == {"decision": "allow", "reason": ""}
+
+
+@pytest.mark.parametrize(("event", "message"), [
+    (_text("bash", "true", phase="post"), "bash requests are pre only"),
+    (_text("eval", ""), "eval requests require a non-empty string text"),
+    ({**_text("bash", "true"), "targets": []}, "unknown fields ['targets']"),
+    ({"phase": "pre", "tool": "write", "targets": [], "text": "true"}, "unknown fields ['text']"),
+])
+def test_text_requests_carry_only_pre_text(event, message):
+    r = _no_decision(json.dumps(event))
+    assert message in r.stderr, r.stderr
+
+
 def test_pre_excluded_target_asks(tmp_path):
     _repo(tmp_path)
     (tmp_path / ".gitattributes").write_text("gen/*.pb.go linguist-generated\n")

@@ -9,6 +9,9 @@ const payload = require('../omp/payload')
 const PRE = 'PreToolUse'
 const POST = 'PostToolUse'
 const APPLY_PATCH = 'apply_patch'
+// Codex's hook name for shell commands, code-mode nested calls included, and its protocol tool.
+const BASH = 'Bash'
+const SHELL = 'shell'
 const APPROVAL_UNAVAILABLE = 'Codex cannot ask the owner, so tackbox blocked this patch; the owner edits it by hand.'
 
 function requestFromEvent(event) {
@@ -21,6 +24,7 @@ function requestFromEvent(event) {
       ? 'post'
       : null
   if (phase === null) return { ignored: true }
+  if (event.tool_name === BASH) return shellRequest(event, phase)
   if (event.tool_name !== APPLY_PATCH) return { ignored: true }
   if (typeof event.cwd !== 'string' || !path.isAbsolute(event.cwd)) {
     return { phase, failure: 'Codex supplied no absolute cwd' }
@@ -39,6 +43,17 @@ function requestFromEvent(event) {
   const normalized = payload.normalizeApplyPatch(event.tool_input.command, event.cwd, phase)
   if (normalized.failure) return { phase, failure: normalized.failure }
   return { phase, request: protocol.request(phase, normalized) }
+}
+
+// A shell command names no file; a command that names a gate file is checked before it runs.
+function shellRequest(event, phase) {
+  if (phase !== 'pre') return { ignored: true }
+  const input = event.tool_input
+  if (input === null || typeof input !== 'object' || Array.isArray(input) || typeof input.command !== 'string') {
+    return { phase, failure: 'Codex supplied Bash without a string tool_input.command' }
+  }
+  if (!payload.namesGate(input.command)) return { ignored: true }
+  return { phase, request: protocol.textRequest(SHELL, input.command) }
 }
 
 async function handle(event, options = {}) {

@@ -34,6 +34,8 @@ _PATHSPEC_MAGIC_PREFIXES = (":",)
 # deterministic (lexicographic) order used for every excluded-pair listing and
 # the check-attr query. Extending this set is a plan-level change (R4).
 EXCLUSION_ATTRIBUTES = ("gitlab-generated", "linguist-generated", "linguist-vendored")
+# The file that sets them, in any directory.
+ATTRIBUTES_FILENAME = ".gitattributes"
 
 
 class PathspecMagicError(ValueError):

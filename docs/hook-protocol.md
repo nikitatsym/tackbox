@@ -23,7 +23,8 @@ exit `1` and no decision:
 
 - `phase` is `pre` (before the tool runs, still refusable) or `post` (after it
   ran).
-- `tool` is one of `edit`, `apply_patch`, or `write`.
+- `tool` is one of `edit`, `apply_patch`, or `write`; a text request (below)
+  uses `bash`, `eval`, or `shell`.
 - `targets` is a non-empty list; each target is one file mutation:
   - an absolute `path`, an `op` (`edit`, `write`, `delete`, or `move`), and a
     boolean `expectedPresent`: `true` for `edit` and `write`, `false` for
@@ -43,6 +44,19 @@ exit `1` and no decision:
 
 A host sends no request for a call that changed no file, and blocks or warns
 by itself for a call whose files it cannot name.
+
+A bash or eval call names no file. Before it runs, a host whose text for it
+contains `.tackbox` or `.gitattributes` sends the text instead of targets:
+
+```json
+{"phase": "pre", "tool": "bash", "text": "echo 'app/svc.py: no-report: retried' >> .tackbox/approvals"}
+```
+
+- `tool` is `bash` or `eval` from a host whose write tool can ask (OMP), and
+  `shell` from one that cannot (Codex); the refusal's remedy follows it. `eval`
+  text is code: any gate file it names refuses it.
+- `text` is the call's non-empty command or code. A text request is `pre`
+  only and carries no `targets`; its response is `allow` or `block`.
 
 The response is `{"decision": ..., "reason": ...}`, with an
 empty reason for `allow`. The decisions map the semantic outcomes: inactive and
