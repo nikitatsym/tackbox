@@ -1081,13 +1081,17 @@ with its DLLs), jscpd from its npm platform package, the npm packages of
 ast-grep through upstream's `ast-grep-cli` wheel. Runtimes and toolchains
 come from the system when they fit: a PATH Node.js in
 `^20.19.0 || ^22.13.0 || >=24.0.0` runs the npm packages, else the pinned
-nodejs.org build is fetched like an engine. Where upstream ships no build
-for a platform (Android: Node.js, jscpd, ast-grep), the system supplies it:
-Termux's Node.js, and the pinned crates.io crates built with the system
-Rust toolchain. `TACKBOX_USE_INSTALLED=1` is the only way to run tools
-already on PATH instead; it is never automatic, and tackbox prints each tool
-it then uses with its version against the pin. The shipped license texts
-cover only the libraries compiled into tackbox's own analyzers.
+nodejs.org build is fetched like an engine; installing the packages uses the
+npm beside the chosen Node.js or on PATH, else that build's npm. Where
+upstream ships no build for a platform (Android: Node.js, jscpd, ast-grep),
+the system supplies it: Termux's Node.js and npm, and the pinned crates.io
+crates built with the system Rust toolchain. A store entry is used only when
+its record names its pin and its files are present, and every engine runs by
+the absolute path tackbox resolved, so nothing falls back to a tool on PATH.
+`TACKBOX_USE_INSTALLED=1` is the only way to run tools already on PATH
+instead; it is never automatic, and tackbox prints each tool it then uses
+with its version against the pin. The shipped license texts cover only the
+libraries compiled into tackbox's own analyzers.
 
 Rationale: republishing made tackbox the distributor of code it does not
 change, with that code's license obligations, two PyPI projects and their
@@ -1095,12 +1099,13 @@ release pipeline, and a publish step between an upstream release and its
 use. Pins and hashes keep the versions exact without any of that.
 
 Named gaps: (G1) a first run needs network access to GitHub, nodejs.org and
-the npm registry, and on Android crates.io; offline use copies a populated
-store (`TACKBOX_STORE`) or opts into installed tools. (G2) npm packages and
-crate dependencies are verified by their lockfiles' hashes, not by a sha256
-in the manifest. (G3) doctor checks a store entry against the tree recorded
-at install; a change that rewrites that record too goes unseen. (G4)
-Android's first run builds jscpd and ast-grep, which needs
+the npm registry, and on Android crates.io; offline use copies a store that
+`tackbox fetch` filled on the same platform (`TACKBOX_STORE`) or opts into
+installed tools, and still needs tackbox's Python packages from a uv cache.
+(G2) npm packages and crate dependencies are verified by their lockfiles'
+hashes, not by a sha256 in the manifest. (G3) doctor checks a store entry
+against the tree recorded at install; a change that rewrites that record too
+goes unseen. (G4) Android's first run builds jscpd and ast-grep, which needs
 `pkg install rust` and takes minutes. (G5) under `TACKBOX_USE_INSTALLED`,
 findings follow the installed versions; the lint cache keys on them, the
 approval manifest does not.

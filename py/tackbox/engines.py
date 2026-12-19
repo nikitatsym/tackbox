@@ -52,6 +52,15 @@ NODE_RANGE = "^20.19.0 || ^22.13.0 || >=24.0.0"
 _NODE_BOUNDS = (((20, 19, 0), (21, 0, 0)), ((22, 13, 0), (23, 0, 0)), ((24, 0, 0), None))
 # Pinned by setup.py's ast-grep-cli dependency and the Android crate pin.
 AST_GREP_VERSION = "0.45.1"
+# What tackbox's ESLint and Markdown wrappers and its ESLint preset load from the npm packages.
+NPM_MODULES = ("eslint", "espree", "@typescript-eslint/parser", "@typescript-eslint/eslint-plugin",
+               "svelte-eslint-parser", "markdownlint/promise")
+# argv[1]: the module names as JSON; argv[2]: the file to resolve them from.
+_RESOLVE_MODULES_JS = (
+    "const resolve = require('module').createRequire(process.argv[2]).resolve;"
+    "process.stdout.write(JSON.stringify(JSON.parse(process.argv[1]).filter(name => {"
+    "try { resolve(name); return false } catch { return true } })))"
+)
 
 
 @dataclass(frozen=True)
@@ -109,13 +118,22 @@ def tool_pins() -> dict:
         return data["tools"]
     if detected is None:
         raise EnginesStoreError(f"no engine pins for {sys.platform}/{platform.machine()}")
+    return _checkout_pins()[detected]
+
+
+def _checkout_pins() -> dict:
     manifest = _TACKBOX_PKG_ROOT.parent.parent / "engines" / "manifest.json"
-    return json.loads(manifest.read_text(encoding="utf-8"))["platforms"][detected]
+    return json.loads(manifest.read_text(encoding="utf-8"))["platforms"]
+
+
+def _vendor_dir() -> Path:
+    """The pinned npm lockfile's directory: the wheel's copy, else the checkout's."""
+    return _TACKBOX_PKG_ROOT / "vendor" if is_hermetic() else _TACKBOX_PKG_ROOT.parent.parent / "engines" / "vendor"
 
 
 def tool(name: str) -> Tool:
     """Resolve one engine once per process - opengrep, jscpd, node, ast-grep, or
-    the pinned npm-packages of a wheel - fetching its store entry on first use."""
+    the pinned npm-packages - fetching its store entry on first use."""
     with _tools_lock:
         if name not in _tools:
             _tools[name] = _resolve(name)
@@ -131,17 +149,11 @@ def prepare_tools(plan: list[tuple["EngineSpec", list[str]]]) -> None:
 
 
 def tool_env(names: tuple[str, ...]) -> dict[str, str] | None:
-    """The child environment for an engine needing `names`: their directories
-    first on PATH (the opengrep wrapper runs `opengrep` from PATH, and Windows
-    loads opengrep's DLLs from beside it), the npm packages on NODE_PATH."""
-    if not names:
+    """The child environment for an engine needing `names`: the npm packages on
+    NODE_PATH. Executables are passed by absolute path, never found on PATH."""
+    if "npm-packages" not in names:
         return None
-    env = dict(os.environ)
-    dirs = [str(tool(name).path.parent) for name in names if name != "npm-packages"]
-    env["PATH"] = os.pathsep.join([*dirs, env.get("PATH", "")])
-    if "npm-packages" in names:
-        env["NODE_PATH"] = str(tool("npm-packages").path)
-    return env
+    return {**os.environ, "NODE_PATH": str(tool("npm-packages").path)}
 
 
 def probe_version(path: Path) -> str:
@@ -179,13 +191,13 @@ def _resolve(name: str) -> Tool:
 
 
 def _installed(name: str, pinned: str | None) -> Tool:
-    found = shutil.which(name)
+    found = store.which(name)
     if found is None:
         raise EnginesStoreError(
             f"{USE_INSTALLED_ENV}=1 but {name} is not on PATH; install it, or unset "
             f"{USE_INSTALLED_ENV} to fetch the pinned one"
         )
-    version = probe_version(Path(found))
+    version = probe_version(found)
     if pinned is None:
         note = "(no build of it is pinned for this platform)"
     elif version == pinned:
@@ -193,16 +205,16 @@ def _installed(name: str, pinned: str | None) -> Tool:
     else:
         note = f"differs from the pinned {pinned}"
     sys.stderr.write(f"tackbox: {USE_INSTALLED_ENV}: {name} {version} at {found} {note}\n")
-    return Tool(name, Path(found), version, "installed")
+    return Tool(name, found, version, "installed")
 
 
 def _system_node() -> Tool | None:
     """The PATH node when its version fits NODE_RANGE."""
-    found = shutil.which("node")
+    found = store.which("node")
     if found is None:
         return None
-    version = probe_version(Path(found))
-    return Tool("node", Path(found), version, "system") if node_fits(version) else None
+    version = probe_version(found)
+    return Tool("node", found, version, "system") if node_fits(version) else None
 
 
 def _resolve_node() -> Tool:
@@ -215,30 +227,39 @@ def _resolve_node() -> Tool:
     if pin is None:
         raise EnginesStoreError(
             f"tackbox needs Node.js {NODE_RANGE} on PATH on this platform, and "
-            f"{shutil.which('node') or 'no node'} does not fit; install it (Termux: pkg install nodejs-lts)"
+            f"{store.which('node') or 'no node'} does not fit; install it (Termux: pkg install nodejs-lts)"
         )
+    return _pinned_node(pin)
+
+
+def _pinned_node(pin: dict) -> Tool:
     entry = store.ensure_tool("node", pin)
     return Tool("node", entry / pin["bin_name"], pin["version"], "store", entry)
 
 
 def _npm_command(node: Tool) -> tuple[list[str], dict[str, str]]:
-    """The chosen Node.js's npm: the pinned build's, else the npm beside that node, else the PATH npm."""
+    """The npm that installs the pinned packages for `node`: the npm beside a PATH
+    node or on PATH, else the one in the pinned Node.js build, fetched for it.
+    Android has no such build, so its npm must be installed."""
+    pin = tool_pins().get("node")
+    if node.origin != "store":
+        path = f"{node.path.parent}{os.pathsep}{os.environ.get('PATH', '')}"
+        found = store.which("npm", path=path)
+        if found is not None:
+            return [str(found)], {**os.environ, "PATH": path}
+        if pin is None:
+            raise EnginesStoreError(
+                f"node {node.version} at {node.path} has no npm beside it or on PATH to install "
+                f"tackbox's pinned npm packages; install npm (Termux: pkg install npm)"
+            )
+        node = _pinned_node(pin)
     path = f"{node.path.parent}{os.pathsep}{os.environ.get('PATH', '')}"
-    env = {**os.environ, "PATH": path}
-    if node.origin == "store":
-        return [str(node.path), str(node.entry / tool_pins()["node"]["npm_cli"])], env
-    found = shutil.which("npm", path=path)
-    if found is None:
-        raise EnginesStoreError(
-            f"node {node.version} at {node.path} has no npm on PATH to install tackbox's "
-            f"pinned npm packages; install npm"
-        )
-    return [found], env
+    return [str(node.path), str(node.entry / pin["npm_cli"])], {**os.environ, "PATH": path}
 
 
 def _resolve_npm_packages() -> Tool:
     node = tool("node")
-    lock_dir = _TACKBOX_PKG_ROOT / "vendor"
+    lock_dir = _vendor_dir()
     entry = store.ensure_npm(lock_dir, lambda: _npm_command(node))
     return Tool("npm-packages", entry / "node_modules", _lock_version(lock_dir, "eslint"), "store", entry)
 
@@ -246,6 +267,38 @@ def _resolve_npm_packages() -> Tool:
 def _lock_version(lock_dir: Path, package: str) -> str:
     lock = json.loads((lock_dir / "package-lock.json").read_text(encoding="utf-8"))
     return lock["packages"][f"node_modules/{package}"]["version"]
+
+
+def unresolvable_npm_modules() -> list[str]:
+    """The NPM_MODULES the selected Node.js cannot resolve from the npm packages,
+    resolving them from the wrappers' own location as the wrappers do."""
+    node = tool("node")
+    failed = f"node {node.version} at {node.path} could not resolve the npm modules"
+    try:
+        completed = proc.run(
+            [str(node.path), "-e", _RESOLVE_MODULES_JS, json.dumps(NPM_MODULES),
+             str(_hermetic_rule_script("tackbox-eslint.js"))],
+            env=tool_env(("npm-packages",)), capture_output=True, timeout=120,
+        )
+        missing = json.loads(completed.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise EnginesStoreError(f"{failed}: {error}") from error
+    if completed.returncode != 0 or not isinstance(missing, list):
+        detail = (completed.stderr or completed.stdout).strip() or "no output"
+        raise EnginesStoreError(f"{failed} (exit {completed.returncode}): {detail}")
+    return missing
+
+
+def fetch_all() -> list[Tool]:
+    """Every store entry this platform's runs can need, the pinned Node.js build
+    included even where a PATH node fits: a copy of the store then serves a
+    machine of the same platform without network or a fitting Node.js."""
+    fetched = []
+    for key, pin in tool_pins().items():
+        name = key.replace("_", "-")
+        entry = store.ensure_tool(name, pin)
+        fetched.append(Tool(name, entry / pin["bin_name"], pin["version"], "store", entry))
+    return [*fetched, tool("npm-packages")]
 
 
 def _resolve_ast_grep() -> Tool:
@@ -962,8 +1015,15 @@ def resolve_dev_versions(tackbox_root: Path) -> dict[str, str]:
 
 
 def _banner_version(name: str) -> str:
-    """The version a run uses, without fetching: the pin, or the installed one under the opt-in."""
-    return tool(name).version if use_installed() else tool_pins()[name]["version"]
+    """The version of the tool this run resolved, else, resolving and probing
+    nothing: `unresolved` under the opt-in, the pin as metadata otherwise."""
+    resolved = _tools.get(name)
+    if resolved is not None:
+        return resolved.version
+    if os.environ.get(USE_INSTALLED_ENV) == "1":
+        return "unresolved"
+    pins = load_engines_json()["tools"] if is_hermetic() else _checkout_pins().get(store.platform_key(), {})
+    return pins[name]["version"] if name in pins else "-"
 
 
 def _erclint_dev_version(tackbox_root: Path) -> str:
@@ -1027,7 +1087,7 @@ def _erclint_opengrep_argv(
     _repo_root: Path, tackbox_root: Path, files: list[str], reporters=(), paths_dir: Path | None = None
 ) -> list[str]:
     bin_ = _built_go_binary(tackbox_root, "erclint-opengrep")
-    return _paths_from_argv([str(bin_)], files, paths_dir)
+    return [*_paths_from_argv([str(bin_)], files, paths_dir), "--opengrep", str(tool("opengrep").path)]
 
 
 def _tackbox_jscpd_argv(
@@ -1347,9 +1407,8 @@ def _erclint_argv_hermetic(
 def _erclint_opengrep_argv_hermetic(
     _repo_root: Path, _tackbox_root: Path, files: list[str], reporters=(), paths_dir: Path | None = None
 ) -> list[str]:
-    return _paths_from_argv(
-        [str(_hermetic_erclint_bin("erclint-opengrep"))], files, paths_dir
-    )
+    return [*_paths_from_argv([str(_hermetic_erclint_bin("erclint-opengrep"))], files, paths_dir),
+            "--opengrep", str(tool("opengrep").path)]
 
 
 def _tackbox_jscpd_argv_hermetic(
@@ -1460,21 +1519,10 @@ def resolve_hermetic_versions() -> dict[str, str]:
     return {
         "erclint": versions.get("erclint", "?"),
         "opengrep": _banner_version("opengrep"),
-        "node": _banner_node_version(),
+        "node": _banner_version("node"),
         "eslint": _lock_version(lock_dir, "eslint"),
         "markdownlint": _lock_version(lock_dir, "markdownlint"),
     }
-
-
-def _banner_node_version() -> str:
-    """The node a run would use, probed but never fetched."""
-    if use_installed():
-        return tool("node").version
-    system = _system_node()
-    if system is not None:
-        return system.version
-    pin = tool_pins().get("node")
-    return pin["version"] if pin else "?"
 
 
 def engines_hash_hermetic() -> str:

@@ -138,38 +138,11 @@ jobs:
 
       - name: hook-protocol artifact canary
         shell: bash
-        working-directory: fixture-repo
         run: |
           set -euo pipefail
-          if [ -f ../.smoke-venv/bin/tackbox ]; then
-            tackbox=../.smoke-venv/bin/tackbox
-          elif [ -f ../.smoke-venv/Scripts/tackbox.exe ]; then
-            tackbox=../.smoke-venv/Scripts/tackbox.exe
-          else
-            echo "no tackbox entrypoint found under .smoke-venv/" >&2
-            exit 1
-          fi
-          python -c '
-          import json
-          import os
-          import tempfile
-          print(json.dumps({
-              "phase": "pre",
-              "tool": "edit",
-              "targets": [{
-                  "path": os.path.join(tempfile.gettempdir(), "tackbox-canary.txt"),
-                  "op": "edit",
-                  "expectedPresent": True,
-              }],
-          }))
-          ' | "$tackbox" hook-protocol | python -c '
-          import json
-          import sys
-          response = json.load(sys.stdin)
-          expected = {"decision": "allow", "reason": ""}
-          if response != expected:
-              raise SystemExit(f"unexpected hook-protocol response: {response!r}")
-          '
+          tackbox=.smoke-venv/bin/tackbox
+          [ -f "$tackbox" ] || tackbox=.smoke-venv/Scripts/tackbox.exe
+          python scripts/verify_fixture.py hook fixture-repo "$tackbox"
 
       - name: tackbox doctor (expect exit 0)
         shell: bash
@@ -186,38 +159,13 @@ jobs:
           fi
           "$tackbox" doctor
 
-      - name: tackbox lint (expect exit 1 on planted violations)
+      - name: tackbox lint (planted findings, no engine error)
         shell: bash
-        working-directory: fixture-repo
         run: |
-          set -eo pipefail
-          if [ -f ../.smoke-venv/bin/tackbox ]; then
-            tackbox=../.smoke-venv/bin/tackbox
-          elif [ -f ../.smoke-venv/Scripts/tackbox.exe ]; then
-            tackbox=../.smoke-venv/Scripts/tackbox.exe
-          else
-            echo "no tackbox entrypoint found under .smoke-venv/" >&2
-            exit 1
-          fi
-          set +e
-          "$tackbox" lint . --no-cache --codequality ../quality.json
-          rc=$?
-          set -e
-          echo "lint exit=$rc"
-          if [ "$rc" != "1" ]; then
-            echo "expected exit 1 (planted ERC001+no-swallow-catch+MD-CHARS), got $rc" >&2
-            exit 1
-          fi
-          python -c '
-          import json
-          import sys
-          report = json.load(open(sys.argv[1]))
-          errors = [issue for issue in report if issue["check_name"] == "tackbox-engine-error"]
-          if errors:
-              raise SystemExit(f"engine errors: {errors!r}")
-          if not any(issue["check_name"] == "go-exit-in-recover" for issue in report):
-              raise SystemExit("no go-exit-in-recover finding from opengrep")
-          ' ../quality.json
+          set -euo pipefail
+          tackbox=.smoke-venv/bin/tackbox
+          [ -f "$tackbox" ] || tackbox=.smoke-venv/Scripts/tackbox.exe
+          python scripts/verify_fixture.py lint fixture-repo "$tackbox"
 
   # Termux supplies Android's libc and Python wheel tags on the arm64 runner.
   smoke-android:

@@ -6,9 +6,10 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 
 provision() {
   apt-get update -q
-  # rust builds the engines upstream ships no Android binary for (jscpd, ast-grep).
+  # rust builds the engines upstream ships no Android binary for (jscpd, ast-grep);
+  # nodejs-lts ships without npm, which installs the pinned npm packages.
   apt-get install -y -q -o Dpkg::Options::=--force-confnew \
-    python uv git golang openjdk-17 nodejs-lts rust termux-exec
+    python uv git golang openjdk-17 nodejs-lts npm rust termux-exec
 }
 
 materialize() {
@@ -18,20 +19,10 @@ materialize() {
   trap 'rm -rf "$work"' EXIT
   fixture=$work/fixture-repo
   python3 "$repo/scripts/materialize_fixture.py" "$fixture"
-  touch "$fixture/dev.py"
 }
 
 hook_protocol() {
-  local response
-  response=$(cd "$fixture" && printf '%s\n' \
-    "{\"phase\":\"pre\",\"tool\":\"edit\",\"targets\":[{\"path\":\"$work/tackbox-canary.txt\",\"op\":\"edit\",\"expectedPresent\":true}]}" \
-    | "${tackbox[@]}" hook-protocol)
-  printf '%s\n' "$response"
-  printf '%s\n' "$response" | python3 -c 'import json,sys; e={"decision":"allow","reason":""}; r=json.load(sys.stdin); sys.exit(0 if r==e else f"unexpected hook-protocol response: {r!r}")'
-  response=$(cd "$fixture" && python3 -c 'import json,pathlib; p=pathlib.Path("pkga/violate.go").resolve(); print(json.dumps({"phase":"post","tool":"write","targets":[{"path":str(p),"op":"write","expectedPresent":True}]}))' \
-    | "${tackbox[@]}" hook-protocol)
-  printf '%s\n' "$response"
-  printf '%s\n' "$response" | python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if r["decision"]=="block" and "ERC001" in r["reason"] else f"unexpected hook-protocol response: {r!r}")'
+  python3 "$repo/scripts/verify_fixture.py" hook "$fixture" "${tackbox[@]}"
 }
 
 doctor() {
@@ -39,21 +30,7 @@ doctor() {
 }
 
 lint() {
-  local rc=0 out
-  out=$(cd "$fixture" && "${tackbox[@]}" lint . --no-cache --codequality "$work/quality.json" 2>&1) || rc=$?
-  printf '%s\n' "$out"
-  echo "lint exit=$rc"
-  if [ "$rc" != 1 ]; then
-    echo "expected exit 1 on the planted violations, got $rc" >&2
-    exit 1
-  fi
-  for rule in ERC001 go-exit-in-recover JV001 no-swallow-catch MD-CHARS; do
-    if ! printf '%s\n' "$out" | grep -q -- "$rule"; then
-      echo "lint output carries no $rule finding" >&2
-      exit 1
-    fi
-  done
-  python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); e=[i for i in r if i["check_name"]=="tackbox-engine-error"]; sys.exit(f"engine failures: {e!r}" if e else 0)' "$work/quality.json"
+  python3 "$repo/scripts/verify_fixture.py" lint "$fixture" "${tackbox[@]}"
 }
 
 wheels() {

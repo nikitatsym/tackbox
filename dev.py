@@ -95,8 +95,9 @@ def _opengrep_pin() -> dict:
 
 
 def _provision_opengrep() -> int:
-    """Put the pinned opengrep from the store first on PATH for every child:
-    lint's erclint-opengrep and the Go hardening tests both run it."""
+    """Fetch the pinned opengrep into the store, check that it runs at its pinned
+    version, and put it first on PATH, where the Go wrapper tests find it; lint
+    resolves the same entry itself."""
     global _opengrep_dir
     if _opengrep_dir is not None:
         return 0

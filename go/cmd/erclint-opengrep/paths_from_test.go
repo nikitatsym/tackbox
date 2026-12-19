@@ -10,14 +10,14 @@ import (
 // --paths-from expands to the scan targets in place of positional files; the
 // list-file plumbing itself must never become a scan target.
 func TestPathsFromExpandsToScanTargets(t *testing.T) {
-	bin, repo := setupPkgBadGoRepo(t)
+	bin, repo, opengrep := setupPkgBadGoRepo(t)
 
 	list := filepath.Join(repo, "list.txt")
 	if err := os.WriteFile(list, []byte("pkg/bad.go\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	stdout, stderr, runErr := runWrapper(t, bin, repo, "--paths-from", list)
+	stdout, stderr, runErr := runWrapper(t, bin, repo, "--opengrep", opengrep, "--paths-from", list)
 	if runErr == nil {
 		t.Fatalf("expected finding via --paths-from; got clean\nstdout=%s\nstderr=%s", stdout, stderr)
 	}

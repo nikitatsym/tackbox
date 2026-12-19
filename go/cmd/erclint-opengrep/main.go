@@ -1,7 +1,7 @@
 // Command erclint-opengrep runs opengrep with the bundled erclint
 // ruleset. The rules are embedded into the binary at build time so
-// the binary is self-contained; opengrep itself must be available
-// on PATH at run time.
+// the binary is self-contained; `--opengrep <absolute path>` names the
+// opengrep executable to run, which is never looked up on PATH.
 package main
 
 import (
@@ -46,6 +46,10 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	opengrep, args, err := splitOpengrep(args)
+	if err != nil {
+		return 0, err
+	}
 	machine, scanArgs := splitMachine(args)
 
 	rulesDir, err := os.MkdirTemp("", "erclint-rules-*")
@@ -77,7 +81,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	targets := wrapcli.ToAbs(origCwd, scanArgs)
 	maxCode := 0
 	for _, batch := range chunkByArgvBytes(targets, scanArgvByteBudget()) {
-		code, err := scanBatch(batch, rulesDir, scanCwd, machine, origCwd, stdout, stderr)
+		code, err := scanBatch(opengrep, batch, rulesDir, scanCwd, machine, origCwd, stdout, stderr)
 		if err != nil {
 			return 0, err
 		}
@@ -105,13 +109,13 @@ func scanArgvByteBudget() int {
 
 // scanBatch runs opengrep over one batch of targets and writes its (translated,
 // path-rewritten) output to stdout/stderr, returning opengrep's exit code.
-func scanBatch(targets []string, rulesDir, scanCwd string, machine bool, origCwd string, stdout, stderr io.Writer) (int, error) {
+func scanBatch(opengrep string, targets []string, rulesDir, scanCwd string, machine bool, origCwd string, stdout, stderr io.Writer) (int, error) {
 	full := []string{"scan", "--config", rulesDir, "--error"}
 	if machine {
 		full = append(full, "--json")
 	}
 	full = append(full, targets...)
-	cmd := exec.Command("opengrep", full...)
+	cmd := exec.Command(opengrep, full...)
 	cmd.Dir = scanCwd
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
@@ -138,7 +142,7 @@ func scanBatch(targets []string, rulesDir, scanCwd string, machine bool, origCwd
 	// An ExitError (or nil) means it ran; its exit code is data (0 clean, 1
 	// findings, 2 opengrep error) that we propagate as our own via ProcessState.
 	if runErr != nil && !errors.As(runErr, new(*exec.ExitError)) {
-		return 0, fmt.Errorf("invoke opengrep (must be on PATH): %w", runErr)
+		return 0, fmt.Errorf("invoke %s: %w", opengrep, runErr)
 	}
 	return cmd.ProcessState.ExitCode(), nil
 }
@@ -248,6 +252,31 @@ func expandPathsFrom(args []string) ([]string, error) {
 		out = append(out, args[i])
 	}
 	return out, nil
+}
+
+// splitOpengrep takes the required `--opengrep <path>` pair out of the scan
+// args. The path must be absolute: exec resolves a bare name through PATH.
+func splitOpengrep(args []string) (string, []string, error) {
+	opengrep := ""
+	var out []string
+	for i := 0; i < len(args); i++ {
+		if args[i] != "--opengrep" {
+			out = append(out, args[i])
+			continue
+		}
+		if i+1 >= len(args) {
+			return "", nil, errors.New("--opengrep requires the opengrep executable's path")
+		}
+		i++
+		opengrep = args[i]
+	}
+	if opengrep == "" {
+		return "", nil, errors.New("--opengrep <path> is required: the opengrep executable to run")
+	}
+	if !filepath.IsAbs(opengrep) {
+		return "", nil, fmt.Errorf("--opengrep needs an absolute path, got %q", opengrep)
+	}
+	return opengrep, out, nil
 }
 
 // splitMachine strips the internal --machine flag (opengrep JSON translated to

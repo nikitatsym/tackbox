@@ -146,18 +146,18 @@ def test_smoke_runs_hook_protocol_against_the_built_artifact(workflow):
         if isinstance(step, dict) and step.get("name") == "hook-protocol artifact canary"
     ]
     assert len(steps) == 1, "the built wheel must exercise hook-protocol"
-    text = _steps_text(steps)
-    assert '"expectedPresent"' in text and "hook-protocol" in text
+    assert "scripts/verify_fixture.py hook fixture-repo" in _steps_text(steps)
 
 
 @pytest.mark.parametrize("which", ["smoke", "canary"])
-def test_release_lint_requires_the_opengrep_finding_and_no_engine_error(workflow, verify_workflow, which):
-    """The planted ERC001 alone keeps lint at exit 1, so the exit code cannot
-    show that opengrep ran its rule."""
+def test_release_checks_hook_and_lint_with_the_shared_verifier(workflow, verify_workflow, which):
+    """A lint exit of 1 can hide a failed engine behind the other planted
+    findings; the shared verifier also requires each planted finding and no
+    engine error, and the shell canaries."""
     job = _find_smoke_job(workflow["jobs"]) if which == "smoke" else _canary_job(verify_workflow["jobs"])
     text = _steps_text(job["steps"])
-    assert "--codequality ../quality.json" in text
-    assert '"go-exit-in-recover"' in text and '"tackbox-engine-error"' in text
+    assert "scripts/verify_fixture.py hook fixture-repo" in text
+    assert "scripts/verify_fixture.py lint fixture-repo" in text
 
 
 def test_publish_thin_job_uses_oidc_no_tokens(workflow):

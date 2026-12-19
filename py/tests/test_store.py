@@ -166,6 +166,82 @@ def test_a_zip_member_escaping_its_tree_is_refused_before_any_write(store_root, 
     assert _entries(store_root) == []
 
 
+def _published(data: bytes = b"tool\n") -> tuple[Path, dict]:
+    with serve({"tool": data}) as upstream:
+        pin = _pin(upstream.url("tool"), data)
+        return store.ensure_tool("tool", pin), pin
+
+
+def test_a_directory_without_an_install_record_is_refused_not_used(store_root):
+    data = b"tool\n"
+    with serve({"tool": data}) as upstream:
+        pin = _pin(upstream.url("tool"), data)
+        entry = store.entry_dir("tool", "1.2.3", pin)
+        entry.mkdir(parents=True)
+        with pytest.raises(store.EnginesStoreError, match="is incomplete: it has no install record") as error:
+            store.ensure_tool("tool", pin)
+    assert str(entry) in str(error.value) and "remove it" in str(error.value)
+    assert upstream.hits == {}
+
+
+def test_an_entry_that_lost_its_executable_is_refused(store_root):
+    entry, pin = _published()
+    (entry / "tool").unlink()
+    with pytest.raises(store.EnginesStoreError, match=r"is incomplete: it lacks tool;"):
+        store.ensure_tool("tool", pin)
+
+
+@pytest.mark.parametrize("text", [
+    "{}", "null", "[]", '{"name": "tool", "version": "1.2.3", "recipe": [], "tree_sha256": "0"}',
+])
+def test_a_record_of_the_wrong_shape_is_a_store_error(store_root, text):
+    entry, pin = _published()
+    (entry / store.RECORD).write_text(text)
+    for check in (lambda: store.ensure_tool("tool", pin), lambda: store.verify(entry)):
+        with pytest.raises(store.EnginesStoreError, match="is not an install record"):
+            check()
+
+
+def test_a_record_of_another_recipe_is_refused(store_root):
+    entry, pin = _published()
+    record = json.loads((entry / store.RECORD).read_text())
+    record["recipe"]["source_url"] = "http://127.0.0.1:9/elsewhere"
+    (entry / store.RECORD).write_text(json.dumps(record))
+    with pytest.raises(store.EnginesStoreError, match="with another recipe than the pinned tool 1.2.3"):
+        store.ensure_tool("tool", pin)
+
+
+def test_a_store_that_is_a_file_is_a_store_error_keeping_its_cause(tmp_path, monkeypatch):
+    not_a_dir = tmp_path / "README.md"
+    not_a_dir.write_text("x\n")
+    monkeypatch.setenv(store.STORE_ENV, str(not_a_dir))
+    with pytest.raises(store.EnginesStoreError) as error:
+        store.ensure_tool("tool", _pin("http://127.0.0.1:9/tool", b"x"))
+    assert str(not_a_dir) in str(error.value)
+    assert isinstance(error.value.__cause__, OSError)
+
+
+def test_an_archive_that_does_not_unpack_is_a_store_error_keeping_its_cause(store_root):
+    data = b"not an archive"
+    with serve({"node.tar.xz": data}) as upstream:
+        pin = _pin(upstream.url("node.tar.xz"), data, archive_root="node-v1", bin_name="bin/node",
+                   npm_cli="lib/npm-cli.js")
+        with pytest.raises(store.EnginesStoreError, match="cannot install node 1.2.3") as error:
+            store.ensure_tool("node", pin)
+    assert isinstance(error.value.__cause__, tarfile.TarError)
+    assert _entries(store_root) == [] and _leftovers(store_root) == []
+
+
+def test_a_relative_store_is_anchored_where_it_is_selected(tmp_path, monkeypatch):
+    (tmp_path / "repo" / "sub").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "repo" / "sub")
+    monkeypatch.setenv(store.STORE_ENV, os.path.join("..", "..", "store"))
+    entry = store.entry_dir("tool", "1.2.3", {})
+    monkeypatch.chdir(tmp_path)
+    assert entry.is_absolute()
+    assert entry.parent.resolve() == (tmp_path / "store").resolve()
+
+
 def test_verify_names_an_entry_changed_after_install(store_root):
     data = b"tool\n"
     with serve({"tool": data}) as upstream:
@@ -247,7 +323,10 @@ def _npm_or_fail() -> str:
     return npm
 
 
-def test_npm_packages_install_from_the_lockfile_without_running_scripts(store_root, tmp_path):
+@pytest.fixture
+def scripted_lock(tmp_path):
+    """A lockfile of one package with an install script, served by a local
+    registry for the test's duration: (lock dir, npm, install-script marker)."""
     npm = _npm_or_fail()
     package = tmp_path / "scripted"
     package.mkdir()
@@ -261,12 +340,6 @@ def test_npm_packages_install_from_the_lockfile_without_running_scripts(store_ro
                             capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1]
     lock_dir = tmp_path / "vendor"
     lock_dir.mkdir()
-    calls = []
-
-    def npm_command():
-        calls.append(1)
-        return [npm], {**os.environ, "npm_config_cache": str(tmp_path / "npm-cache")}
-
     with serve({packed: (tmp_path / packed).read_bytes()}) as upstream:
         (lock_dir / "package.json").write_text(json.dumps({
             "name": "vendor", "version": "0.0.0", "private": True,
@@ -275,9 +348,35 @@ def test_npm_packages_install_from_the_lockfile_without_running_scripts(store_ro
         subprocess.run([npm, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund",
                         "--cache", str(tmp_path / "lock-cache")],
                        cwd=lock_dir, capture_output=True, text=True, check=True)
-        entry = store.ensure_npm(lock_dir, npm_command)
-        assert store.ensure_npm(lock_dir, npm_command) == entry
+        yield lock_dir, npm, marker
+
+
+def test_npm_packages_install_from_the_lockfile_without_running_scripts(store_root, tmp_path, scripted_lock):
+    lock_dir, npm, marker = scripted_lock
+    calls = []
+
+    def npm_command():
+        calls.append(1)
+        return [npm], {**os.environ, "npm_config_cache": str(tmp_path / "npm-cache")}
+
+    entry = store.ensure_npm(lock_dir, npm_command)
+    assert store.ensure_npm(lock_dir, npm_command) == entry
     assert (entry / "node_modules" / "scripted" / "index.js").read_text() == "module.exports = 42;\n"
     assert not marker.exists()
     assert calls == [1]
     assert store.verify(entry) is None
+
+
+@pytest.mark.parametrize("setting", ["npm_config_dry_run", "npm_config_package_lock_only"])
+def test_npm_settings_that_skip_the_install_are_held_off(store_root, tmp_path, scripted_lock, setting):
+    lock_dir, npm, _marker = scripted_lock
+    entry = store.ensure_npm(lock_dir, lambda: (
+        [npm], {**os.environ, "npm_config_cache": str(tmp_path / "npm-cache"), setting: "true"}))
+    assert (entry / "node_modules" / "scripted" / "index.js").read_text() == "module.exports = 42;\n"
+
+
+def test_an_npm_that_installs_nothing_publishes_no_entry(store_root, scripted_lock):
+    lock_dir, _npm, _marker = scripted_lock
+    with pytest.raises(store.EnginesStoreError, match=r"exited 0 without installing scripted@1\.0\.0"):
+        store.ensure_npm(lock_dir, lambda: ([sys.executable, "-c", "pass"], dict(os.environ)))
+    assert _entries(store_root) == []

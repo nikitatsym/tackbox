@@ -86,6 +86,15 @@ jobs:
           rm -rf fixture-repo
           python scripts/materialize_fixture.py fixture-repo
 
+      - name: hook-protocol artifact canary
+        if: matrix.platform != 'android-aarch64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tackbox=.wheels-venv/bin/tackbox
+          [ -f "$tackbox" ] || tackbox=.wheels-venv/Scripts/tackbox.exe
+          python scripts/verify_fixture.py hook fixture-repo "$tackbox"
+
       - name: tackbox doctor (expect exit 0)
         if: matrix.platform != 'android-aarch64'
         shell: bash
@@ -102,29 +111,14 @@ jobs:
           fi
           "$tackbox" doctor
 
-      - name: tackbox lint (expect exit 1 on planted violations)
+      - name: tackbox lint (planted findings, no engine error)
         if: matrix.platform != 'android-aarch64'
         shell: bash
-        working-directory: fixture-repo
         run: |
-          set -eo pipefail
-          if [ -f ../.wheels-venv/bin/tackbox ]; then
-            tackbox=../.wheels-venv/bin/tackbox
-          elif [ -f ../.wheels-venv/Scripts/tackbox.exe ]; then
-            tackbox=../.wheels-venv/Scripts/tackbox.exe
-          else
-            echo "no tackbox entrypoint found under .wheels-venv/" >&2
-            exit 1
-          fi
-          set +e
-          "$tackbox" lint . --no-cache
-          rc=$?
-          set -e
-          echo "lint exit=$rc"
-          if [ "$rc" != "1" ]; then
-            echo "expected exit 1 (planted ERC001+no-swallow-catch+MD-CHARS), got $rc" >&2
-            exit 1
-          fi
+          set -euo pipefail
+          tackbox=.wheels-venv/bin/tackbox
+          [ -f "$tackbox" ] || tackbox=.wheels-venv/Scripts/tackbox.exe
+          python scripts/verify_fixture.py lint fixture-repo "$tackbox"
 
       - name: Upload wheels artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

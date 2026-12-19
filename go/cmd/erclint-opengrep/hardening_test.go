@@ -36,7 +36,7 @@ func Good() {
 `
 
 func TestExplicitTestsDirFileYieldsFinding(t *testing.T) {
-	requireOpengrepOnPath(t)
+	opengrep := pinnedOpengrep(t)
 	bin := buildOpengrepWrapper(t)
 	repo := makeRepo(t)
 
@@ -47,7 +47,7 @@ func TestExplicitTestsDirFileYieldsFinding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stdout, stderr, runErr := runWrapper(t, bin, repo, "tests/bad.go")
+	stdout, stderr, runErr := runWrapper(t, bin, repo, "--opengrep", opengrep, "tests/bad.go")
 	if runErr == nil {
 		t.Fatalf("expected non-zero exit for erc006 finding; got clean\nstdout=%s\nstderr=%s", stdout, stderr)
 	}
@@ -94,9 +94,10 @@ func TestSemgrepIgnoreInRepoRootFails(t *testing.T) {
 
 // setupPkgBadGoRepo builds the wrapper and a temp repo holding pkg/bad.go (a
 // go-exit-in-recover finding); the shared fixture for the path-rewrite tests.
-func setupPkgBadGoRepo(t *testing.T) (string, string) {
+// It returns the wrapper, the repo and the opengrep to pass it.
+func setupPkgBadGoRepo(t *testing.T) (string, string, string) {
 	t.Helper()
-	requireOpengrepOnPath(t)
+	opengrep := pinnedOpengrep(t)
 	bin := buildOpengrepWrapper(t)
 	repo := makeRepo(t)
 	if err := os.MkdirAll(filepath.Join(repo, "pkg"), 0o755); err != nil {
@@ -105,13 +106,13 @@ func setupPkgBadGoRepo(t *testing.T) (string, string) {
 	if err := os.WriteFile(filepath.Join(repo, "pkg", "bad.go"), []byte(badGo), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return bin, repo
+	return bin, repo, opengrep
 }
 
 func TestPathsRewrittenToRepoRelative(t *testing.T) {
-	bin, repo := setupPkgBadGoRepo(t)
+	bin, repo, opengrep := setupPkgBadGoRepo(t)
 
-	stdout, stderr, runErr := runWrapper(t, bin, repo, "pkg/bad.go")
+	stdout, stderr, runErr := runWrapper(t, bin, repo, "--opengrep", opengrep, "pkg/bad.go")
 	if runErr == nil {
 		t.Fatalf("expected non-zero exit for erc006 finding; got clean\nstdout=%s\nstderr=%s", stdout, stderr)
 	}
@@ -163,11 +164,19 @@ func buildOpengrepWrapper(t *testing.T) string {
 	return bin
 }
 
-func requireOpengrepOnPath(t *testing.T) {
+// pinnedOpengrep is the absolute path of the opengrep python3 dev.py test puts
+// first on PATH; the wrapper itself never searches PATH.
+func pinnedOpengrep(t *testing.T) string {
 	t.Helper()
-	if _, err := exec.LookPath("opengrep"); err != nil {
+	found, err := exec.LookPath("opengrep")
+	if err != nil {
 		t.Fatalf("opengrep must be on PATH for wrapper tests (python3 dev.py test puts the pinned one there): %v", err)
 	}
+	abs, err := filepath.Abs(found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
 }
 
 // makeRepo returns a symlink-resolved temp directory. Opengrep echoes back the

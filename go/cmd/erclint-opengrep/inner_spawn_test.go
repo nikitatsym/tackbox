@@ -12,9 +12,9 @@ import (
 	"testing"
 )
 
-// writeOpengrepStub writes a stub named "opengrep" (found via PATH) that records
-// each scan target it is handed to OPENGREP_STUB_RECORD and exits 0; it never
-// runs a real scan. Returns the dir to prepend to PATH.
+// writeOpengrepStub writes a stub "opengrep" that records each scan target it
+// is handed to OPENGREP_STUB_RECORD and exits 0; it never runs a real scan.
+// Returns the stub's dir.
 func writeOpengrepStub(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -85,9 +85,9 @@ func TestInnerSpawnChunksHugeTargetSet(t *testing.T) {
 	}
 	record := filepath.Join(t.TempDir(), "targets.txt")
 
-	cmd := exec.Command(bin, "--paths-from", listFile)
+	cmd := exec.Command(bin, "--opengrep", stubExe(stubDir), "--paths-from", listFile)
 	cmd.Dir = repo
-	cmd.Env = stubPathEnv(stubDir, record)
+	cmd.Env = stubEnv(record)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -167,9 +167,9 @@ func TestMachineFindingsMergeAcrossBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(bin, "--machine", "--paths-from", listFile)
+	cmd := exec.Command(bin, "--machine", "--opengrep", stubExe(stubDir), "--paths-from", listFile)
 	cmd.Dir = repo
-	cmd.Env = stubPathEnv(stubDir, filepath.Join(t.TempDir(), "unused"))
+	cmd.Env = stubEnv(filepath.Join(t.TempDir(), "unused"))
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -204,6 +204,56 @@ func TestMachineFindingsMergeAcrossBatches(t *testing.T) {
 	for _, p := range paths {
 		if seen[filepath.ToSlash(p)] != 1 {
 			t.Fatalf("finding for %s appeared %d times, want 1", p, seen[filepath.ToSlash(p)])
+		}
+	}
+}
+
+// The scanner named by --opengrep runs; an opengrep first on PATH never does.
+func TestOpengrepRunsFromItsFlagNeverFromPath(t *testing.T) {
+	bin := buildOpengrepWrapper(t)
+	pathStub := writeOpengrepStub(t)
+	flagged := writeOpengrepFindingStub(t)
+	repo := makeRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "a.go"), []byte(cleanGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(t.TempDir(), "targets.txt")
+
+	cmd := exec.Command(bin, "--machine", "--opengrep", stubExe(flagged), "a.go")
+	cmd.Dir = repo
+	cmd.Env = append(stubEnv(record), "PATH="+pathStub+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 {
+		t.Fatalf("want exit 1 from the flagged stub's finding, got %v\nstderr: %s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "go-exit-in-recover") {
+		t.Fatalf("the flagged stub's finding is missing:\n%s", stdout.String())
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Fatalf("the opengrep on PATH ran (record %s: %v)", record, err)
+	}
+}
+
+func TestOpengrepFlagIsRequiredAndAbsolute(t *testing.T) {
+	bin := buildOpengrepWrapper(t)
+	repo := makeRepo(t)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"a.go"}, "--opengrep <path> is required"},
+		{[]string{"--opengrep", "opengrep", "a.go"}, `--opengrep needs an absolute path, got "opengrep"`},
+		{[]string{"a.go", "--opengrep"}, "--opengrep requires the opengrep executable's path"},
+	} {
+		_, stderr, err := runWrapper(t, bin, repo, tc.args...)
+		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 2 {
+			t.Fatalf("%v: want exit 2, got %v\nstderr: %s", tc.args, err, stderr)
+		}
+		if !strings.Contains(stderr, tc.want) {
+			t.Fatalf("%v: stderr lacks %q:\n%s", tc.args, tc.want, stderr)
 		}
 	}
 }
@@ -299,20 +349,15 @@ func writeWindowsOpengrepStub(t *testing.T, source string) string {
 	return dir
 }
 
-// stubPathEnv is the parent env with PATH prepended by stubDir and the record
-// file exported, so the wrapper resolves "opengrep" to the stub.
-func stubPathEnv(stubDir, record string) []string {
-	env := append([]string(nil), os.Environ()...)
-	newPath := "PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH")
-	replaced := false
-	for i, e := range env {
-		if strings.HasPrefix(e, "PATH=") {
-			env[i] = newPath
-			replaced = true
-		}
+// stubExe is the stub executable a write*Stub put in dir.
+func stubExe(dir string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(dir, "opengrep.exe")
 	}
-	if !replaced {
-		env = append(env, newPath)
-	}
-	return append(env, "OPENGREP_STUB_RECORD="+record)
+	return filepath.Join(dir, "opengrep")
+}
+
+// stubEnv is the parent env with the stub's record file exported.
+func stubEnv(record string) []string {
+	return append(os.Environ(), "OPENGREP_STUB_RECORD="+record)
 }

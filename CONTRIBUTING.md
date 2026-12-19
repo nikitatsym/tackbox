@@ -24,7 +24,8 @@ environments, Go modules, and the opengrep that `engines/manifest.json` pins -
 is reproduced by `dev.py check`; nothing needs to be synchronized by hand.
 `dev.py` fetches that opengrep from its upstream release into the tackbox
 store on first use (see [docs/distribution.md](docs/distribution.md#the-store)),
-verifies its sha256, and puts it first on `PATH` for `lint` and `test`; the
+verifies its sha256 and version, and puts it first on `PATH`, where the Go
+wrapper tests find it; `tackbox lint` runs the same entry by its path. The
 test suite shares the same store. `dev.py` ignores `TACKBOX_USE_INSTALLED`.
 
 ## Releases
@@ -38,7 +39,10 @@ Actions UI; there is no standalone npm redispatch.
 The release workflows are in [.github/workflows](.github/workflows). They
 build the `tackbox` wheels with [scripts/build_wheels.py](scripts/build_wheels.py),
 which builds any platform's wheel on any host (`--platform` takes several
-keys). tackbox publishes no third-party engine: bumping one is a change to
+keys), and check each installed wheel against the fixture of
+[scripts/materialize_fixture.py](scripts/materialize_fixture.py) with
+[scripts/verify_fixture.py](scripts/verify_fixture.py), as the Termux smoke
+does. tackbox publishes no third-party engine: bumping one is a change to
 its pin in `engines/manifest.json` or to `engines/vendor/package-lock.json`
 ([docs/distribution.md](docs/distribution.md#bumping-an-engine)).
 

@@ -138,6 +138,15 @@ def test_job_runs_doctor_and_lint_against_fixture(workflow):
     assert "tackbox lint" in step_text, "wheels job must run `tackbox lint` against fixture"
 
 
+def test_job_checks_hook_and_lint_with_the_shared_verifier(workflow):
+    """A lint exit of 1 can hide a failed engine behind the other planted
+    findings; the verifier the release smoke uses checks each one."""
+    steps = workflow["jobs"]["wheels"]["steps"]
+    step_text = " ".join(str(s.get("run", "")) for s in steps if isinstance(s, dict))
+    assert "scripts/verify_fixture.py hook fixture-repo" in step_text
+    assert "scripts/verify_fixture.py lint fixture-repo" in step_text
+
+
 def test_fail_fast_disabled_so_one_platform_break_does_not_hide_others(workflow):
     """A single-platform break must not cancel the other 4 in-flight jobs."""
     strategy = workflow["jobs"]["wheels"]["strategy"]
