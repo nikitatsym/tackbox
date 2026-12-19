@@ -448,6 +448,9 @@ def _extract_tree(archive: Path, root: str, dest: Path, what: str) -> None:
             linkname = member.linkname
             if member.islnk() and linkname.startswith(prefix):
                 linkname = linkname[len(prefix):]
+            if member.issym():
+                # Windows resolves a relative symlink target only with its own separator.
+                linkname = linkname.replace("/", os.sep)
             members.append(member.replace(name=rel, linkname=linkname, deep=False))
         tf.extractall(dest, members=members, filter="data")
 
