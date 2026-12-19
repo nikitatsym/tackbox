@@ -36,7 +36,6 @@ from .engines import (
     active_engines,
     dispatch,
     engines_hash_hermetic,
-    ensure_payloads,
     erclint_base_import_path,
     erclint_compile_broken_pkgs,
     is_hermetic,
@@ -44,6 +43,7 @@ from .engines import (
     lintable,
     located_findings,
     parse_erclint_findings,
+    prepare_tools,
     resolve_dev_versions,
     resolve_hermetic_versions,
     run_engines,
@@ -336,10 +336,7 @@ def _lint_results(
     if any(engine.wants_link_targets for engine, _ in plan):
         link_targets = tuple(collect_link_targets(repo_root))
 
-    # Materialize the payload stores once before the parallel run so worker
-    # threads find them in place (dev mode has no store).
-    if is_hermetic():
-        ensure_payloads()
+    prepare_tools(plan)
 
     # Self-lint: tackbox never self-caches its own bugs.
     if tackbox_root.resolve() == repo_root.resolve():

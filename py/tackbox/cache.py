@@ -30,10 +30,10 @@ engines-hash:
 - Unit digests also include the running Python implementation/version and
   installed flake8/pyflakes dependencies for pyrules, and the system Java runtime
   version for javalint. In dev mode, Node and installed ESLint versions salt
-  ESLint units, and the PATH opengrep version salts erclint-opengrep units.
-  Hermetic Node/opengrep/ESLint payloads are already covered by engines-hash;
-  where the hermetic wheel runs the system Node (Android), its version salts
-  ESLint units.
+  ESLint units. Pinned opengrep, Node.js and npm packages are covered by the
+  engines-hash (the dev payload holds engines/manifest.json); a system Node.js
+  salts hermetic ESLint units with its version, and under TACKBOX_USE_INSTALLED
+  an installed opengrep or node salts its units the same way.
   Only dispatched cacheable engines resolve versions; unresolved versions fail
   the command rather than permitting a stale hit.
 """
@@ -53,10 +53,9 @@ from pathlib import Path
 from . import proc
 from .engines import (
     EnginesStoreError,
-    hermetic_env,
     is_hermetic,
     iter_json_objects,
-    uses_system_node,
+    tool,
 )
 from .hashing import sha256_file
 from .source_set import group_go_packages_by_module, module_relative
@@ -98,6 +97,7 @@ _DEV_PAYLOAD = (
     "py/tackbox/pyrules",
     "py/tackbox/engines.py",
     "py/setup.py",
+    "engines/manifest.json",
     "js",
     "bin",
     "eslint.config.preset.js",
@@ -166,10 +166,7 @@ def with_runtime_digest(digest: str, runtime: str) -> str:
 def required_tool_version(argv: list[str], cwd: Path, *, stderr: bool = False) -> str:
     """Probe the executable/environment used by the analyzer, never a banner fallback."""
     try:
-        completed = proc.run(
-            argv, cwd=cwd, env=hermetic_env() if is_hermetic() else None,
-            capture_output=True, timeout=60,
-        )
+        completed = proc.run(argv, cwd=cwd, capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as error:
         raise EnginesStoreError(f"cannot determine toolchain version ({' '.join(argv)}): {error}") from error
     output = (completed.stderr if stderr else completed.stdout).strip()
@@ -191,9 +188,10 @@ def engine_runtime_version(engine_id: str, repo_root: Path, tackbox_root: Path) 
         return json.dumps([sys.implementation.name, sys.version, dependencies])
     if engine_id == "javalint":
         return required_tool_version(["java", "-version"], repo_root, stderr=True)
+    if engine_id == "erclint-opengrep":
+        opengrep = tool("opengrep")
+        return opengrep.version if opengrep.origin == "installed" else ""
     if not is_hermetic():
-        if engine_id == "erclint-opengrep":
-            return required_tool_version(["opengrep", "--version"], repo_root)
         if engine_id == "tackbox-eslint":
             node = required_tool_version(["node", "--version"], repo_root)
             manifest = tackbox_root / "node_modules" / "eslint" / "package.json"
@@ -204,8 +202,9 @@ def engine_runtime_version(engine_id: str, repo_root: Path, tackbox_root: Path) 
             if not isinstance(version, str) or not version.strip() or version == "?":
                 raise EnginesStoreError(f"cannot determine ESLint version ({manifest}): invalid version")
             return json.dumps([node, version])
-    elif engine_id == "tackbox-eslint" and uses_system_node():
-        return required_tool_version(["node", "--version"], repo_root)
+    elif engine_id == "tackbox-eslint":
+        node = tool("node")
+        return node.version if node.origin != "store" else ""
     return ""
 
 

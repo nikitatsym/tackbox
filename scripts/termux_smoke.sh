@@ -6,8 +6,9 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 
 provision() {
   apt-get update -q
+  # rust builds the engines upstream ships no Android binary for (jscpd, ast-grep).
   apt-get install -y -q -o Dpkg::Options::=--force-confnew \
-    python uv git golang openjdk-17 nodejs-lts termux-exec
+    python uv git golang openjdk-17 nodejs-lts rust termux-exec
 }
 
 materialize() {
@@ -56,19 +57,10 @@ lint() {
 }
 
 wheels() {
-  local dist=$1 payload
+  local dist=$1
   materialize
   uv venv -q --python python3 "$work/venv"
-  # Thin installs alone: the payloads are store fetches, not pip dependencies.
   uv pip install -q --python "$work/venv/bin/python" "$dist"/tackbox-*.whl
-  # Unpublished payloads must be supplied directly instead of fetched from PyPI.
-  for payload in engines opengrep; do
-    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
-      "$dist"/tackbox_"$payload"-*.whl "$work/$payload-payload"
-    chmod -R u+x "$work/$payload-payload/tackbox_$payload/bin"
-  done
-  export TACKBOX_ENGINES_DIR=$work/engines-payload/tackbox_engines
-  export TACKBOX_OPENGREP_DIR=$work/opengrep-payload/tackbox_opengrep
   tackbox=("$work/venv/bin/tackbox")
   hook_protocol
   doctor

@@ -1,0 +1,432 @@
+"""The per-user store of the third-party engines tackbox runs, fetched upstream.
+
+An entry is one pinned artifact: an upstream download verified by its sha256
+(opengrep, jscpd, the Node.js build), the npm packages of the pinned lockfile,
+or, where upstream ships no binary, a crates.io crate built with the system
+Rust toolchain. It lives in `<store>/<name>-<version>-<recipe digest>`, is
+built in a private temp dir under a per-entry OS lock, and appears by one
+rename: concurrent first runs fetch once and no reader sees a partial tree. A
+record inside each entry keeps its recipe and tree digest for `tackbox doctor`.
+
+Standard library only: dev.py runs this module on the plain system Python, and
+the runtime and the wheel builder import it too.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import http.client
+import importlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+from contextlib import contextmanager
+from ctypes import wintypes
+from pathlib import Path
+from typing import Callable
+from urllib.parse import urlparse
+from urllib.request import urlopen
+
+from . import proc
+from .hashing import sha256_file
+
+STORE_ENV = "TACKBOX_STORE"
+RECORD = ".tackbox-entry.json"
+
+_OFFLINE = (
+    "without network access, point TACKBOX_STORE at a copy of a store that holds it, "
+    "or set TACKBOX_USE_INSTALLED=1 to run the tools on PATH"
+)
+
+# Runtime (system, machine) -> the platform key engines/manifest.json pins by.
+_PLATFORM_KEYS = {
+    ("linux", "x86_64"): "linux-x86_64",
+    ("linux", "amd64"): "linux-x86_64",
+    ("linux", "aarch64"): "linux-aarch64",
+    ("linux", "arm64"): "linux-aarch64",
+    ("darwin", "arm64"): "macos-aarch64",
+    ("darwin", "aarch64"): "macos-aarch64",
+    ("windows", "x86_64"): "windows-x86_64",
+    ("windows", "amd64"): "windows-x86_64",
+    ("android", "aarch64"): "android-aarch64",
+    ("android", "arm64"): "android-aarch64",
+}
+
+_DOWNLOAD_KEYS = ("version", "source_url", "archive_sha256", "bin_name")
+_CARGO_KEYS = (*_DOWNLOAD_KEYS, "cargo_bin")
+_NODE_KEYS = (*_DOWNLOAD_KEYS, "archive_root", "npm_cli")
+
+_LOCKFILE_FAIL_IMMEDIATELY = 0x1
+_LOCKFILE_EXCLUSIVE_LOCK = 0x2
+_ERROR_LOCK_VIOLATION = 33
+
+
+class EnginesStoreError(RuntimeError):
+    """An engine could not be resolved, fetched, verified or installed; the
+    message names the artifact and the remedy."""
+
+
+class _WindowsOverlapped(ctypes.Structure):
+    """Minimal OVERLAPPED layout used by blocking Win32 file locks."""
+    _fields_ = [
+        ("internal", ctypes.c_size_t),
+        ("internal_high", ctypes.c_size_t),
+        ("offset", wintypes.DWORD),
+        ("offset_high", wintypes.DWORD),
+        ("event", wintypes.HANDLE),
+    ]
+
+
+def platform_key() -> str | None:
+    system = sys.platform
+    if system.startswith("linux"):
+        system = "linux"
+    elif system.startswith("win") or system == "cygwin":
+        system = "windows"
+    return _PLATFORM_KEYS.get((system, platform.machine().lower()))
+
+
+def store_root() -> Path:
+    """`$TACKBOX_STORE`, else `$XDG_DATA_HOME/tackbox/store` (default `~/.local/share/...`)."""
+    override = os.environ.get(STORE_ENV)
+    if override:
+        return Path(override)
+    xdg = os.environ.get("XDG_DATA_HOME")
+    return (Path(xdg) if xdg else Path.home() / ".local" / "share") / "tackbox" / "store"
+
+
+def entry_dir(name: str, version: str, recipe: dict) -> Path:
+    digest = hashlib.sha256(json.dumps(recipe, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return store_root() / "-".join(part for part in (name, version, digest[:16]) if part)
+
+
+def tree_sha256(root: Path) -> str:
+    """Sorted relative paths and file contents, never modes, without the record."""
+    h = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if rel == RECORD or not path.is_file():
+            continue
+        h.update(rel.encode())
+        h.update(b"\0")
+        h.update(sha256_file(path).encode())
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def ensure(name: str, version: str, recipe: dict, build: Callable[[Path, Path], None]) -> Path:
+    """The entry for `recipe`, built by `build(tree, scratch)` when absent.
+
+    The lock makes the build exactly-once across processes; the kernel drops it
+    when its holder dies, and the next holder removes that holder's leftovers.
+    """
+    final = entry_dir(name, version, recipe)
+    if final.is_dir():
+        return final
+    root = final.parent
+    with _locked(root / ".locks" / f"{final.name}.lock", f"{name} {version}".strip()):
+        if final.is_dir():
+            return final
+        scratch = root / ".tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        for stale in scratch.glob(f"{final.name}.*"):
+            shutil.rmtree(stale)
+        work = Path(tempfile.mkdtemp(prefix=f"{final.name}.", dir=scratch))
+        try:
+            tree = work / "tree"
+            tree.mkdir()
+            build(tree, work)
+            record = {"name": name, "version": version, "recipe": recipe, "tree_sha256": tree_sha256(tree)}
+            (tree / RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            os.rename(tree, final)
+        finally:
+            # A leftover is removed by the next install of this entry.
+            shutil.rmtree(work, ignore_errors=True)
+    return final
+
+
+def record(entry: Path) -> dict:
+    path = entry / RECORD
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise EnginesStoreError(f"cannot read {path}: {error}; remove {entry} to fetch it again") from error
+
+
+def verify(entry: Path) -> str | None:
+    """None when the entry holds the tree it was installed with, else what differs."""
+    recorded = record(entry)["tree_sha256"]
+    got = tree_sha256(entry)
+    if got == recorded:
+        return None
+    return f"{entry} changed after install (tree sha256 {got}, recorded {recorded}); remove it to fetch it again"
+
+
+def validate_pin(name: str, pin: dict) -> None:
+    """Refuse a manifest pin that lacks what its kind needs to be fetched."""
+    keys = _CARGO_KEYS if "cargo_bin" in pin else _NODE_KEYS if name == "node" else _DOWNLOAD_KEYS
+    missing = [key for key in keys if not pin.get(key)]
+    if missing:
+        raise EnginesStoreError(f"the {name} pin lacks {', '.join(missing)}: {pin!r}")
+
+
+def ensure_tool(name: str, pin: dict) -> Path:
+    """The store entry for one pinned engine; its executable is `entry / pin["bin_name"]`."""
+    validate_pin(name, pin)
+    what = f"{name} {pin['version']}"
+    build = _cargo_build if "cargo_bin" in pin else _download_build
+    return ensure(name, pin["version"], pin, lambda tree, work: build(what, pin, tree, work))
+
+
+def ensure_npm(lock_dir: Path, npm: Callable[[], tuple[list[str], dict[str, str]]]) -> Path:
+    """The packages of the lockfile in `lock_dir`, installed by `npm ci --ignore-scripts`.
+
+    `npm()` gives the npm argv prefix and environment of the chosen Node.js; it
+    is called only when the entry has to be built.
+    """
+    files = {name: sha256_file(lock_dir / name) for name in ("package.json", "package-lock.json")}
+
+    def build(tree: Path, _work: Path) -> None:
+        for name in files:
+            shutil.copyfile(lock_dir / name, tree / name)
+        argv, env = npm()
+        print(f"tackbox: installing the pinned npm packages with {argv[-1]}", file=sys.stderr, flush=True)
+        try:
+            completed = proc.run(
+                [*argv, "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund",
+                 "--no-update-notifier", "--loglevel=error"],
+                cwd=tree, env=env, capture_output=True,
+            )
+        except OSError as error:
+            raise EnginesStoreError(f"cannot run {argv[-1]}: {error}") from error
+        if completed.returncode != 0:
+            raise EnginesStoreError(
+                f"npm ci of tackbox's pinned packages failed (exit {completed.returncode}): "
+                f"{_tail(completed.stderr or completed.stdout)}; check access to the npm registry, "
+                f"or point TACKBOX_STORE at a copy of a store that holds them"
+            )
+
+    return ensure("npm-packages", "", {"npm-ci": files}, build)
+
+
+def download(url: str, sha256: str, dest: Path, what: str) -> None:
+    """Fetch `url` into `dest`, refusing bytes that differ from the pinned sha256."""
+    print(f"tackbox: fetching {what} from {url}", file=sys.stderr, flush=True)
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with urlopen(url, timeout=60) as response, dest.open("wb") as out:
+            while chunk := response.read(1 << 20):
+                digest.update(chunk)
+                out.write(chunk)
+                size += len(chunk)
+    except (OSError, http.client.HTTPException) as error:
+        raise EnginesStoreError(f"cannot fetch {what} from {url}: {error}; {_OFFLINE}") from error
+    if digest.hexdigest() != sha256:
+        raise EnginesStoreError(
+            f"{what} from {url} is not the pinned file: {size} bytes with sha256 "
+            f"{digest.hexdigest()}, pinned {sha256}; rerun to fetch it again, and if it "
+            f"persists the upstream file changed and its pin in engines/manifest.json needs review"
+        )
+
+
+def _download_build(what: str, pin: dict, tree: Path, work: Path) -> None:
+    archive = work / Path(urlparse(pin["source_url"]).path).name
+    download(pin["source_url"], pin["archive_sha256"], archive, what)
+    exe = tree / pin["bin_name"]
+    if "archive_root" in pin:
+        _extract_tree(archive, pin["archive_root"], tree, what)
+    elif "archive_member" in pin:
+        _extract_member(archive, pin["archive_member"], exe, what)
+        for library in pin.get("archive_libraries", ()):
+            _extract_member(archive, library, tree / Path(library).name, what)
+    else:
+        os.replace(archive, exe)
+    if not exe.is_file():
+        raise EnginesStoreError(f"{what}: {pin['source_url']} holds no {pin['bin_name']}")
+    exe.chmod(exe.stat().st_mode | 0o111)
+
+
+def _cargo_build(what: str, pin: dict, tree: Path, work: Path) -> None:
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise EnginesStoreError(
+            f"{what} has no upstream binary for this platform and builds from its crates.io "
+            f"source with the system Rust toolchain, but cargo is not on PATH; install Rust "
+            f"(Termux: pkg install rust), or set TACKBOX_USE_INSTALLED=1 to run an installed one"
+        )
+    crate = work / "source.crate"
+    download(pin["source_url"], pin["archive_sha256"], crate, f"{what} source")
+    with tarfile.open(crate) as tf:
+        tf.extractall(work / "src", filter="data")
+    (source,) = (work / "src").iterdir()
+    print(f"tackbox: building {what} with {cargo}; this happens once", file=sys.stderr, flush=True)
+    try:
+        completed = proc.run(
+            [cargo, "build", "--release", "--locked", "--bin", pin["cargo_bin"]],
+            cwd=source, env={**os.environ, "CARGO_TARGET_DIR": str(work / "target")},
+            stdout=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        raise EnginesStoreError(f"cannot run {cargo}: {error}") from error
+    if completed.returncode != 0:
+        raise EnginesStoreError(
+            f"cargo build of {what} failed (exit {completed.returncode}); its output is above"
+        )
+    built = work / "target" / "release" / (pin["cargo_bin"] + (".exe" if os.name == "nt" else ""))
+    exe = tree / pin["bin_name"]
+    shutil.copyfile(built, exe)
+    exe.chmod(exe.stat().st_mode | 0o111)
+
+
+def _extract_member(archive: Path, member: str, dest: Path, what: str) -> None:
+    missing = EnginesStoreError(f"{what}: {archive.name} has no {member}")
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zf:
+            if member not in zf.namelist():
+                raise missing
+            with zf.open(member) as src, dest.open("wb") as out:
+                shutil.copyfileobj(src, out)
+        return
+    with tarfile.open(archive) as tf:
+        src = tf.extractfile(member) if member in tf.getnames() else None
+        if src is None:
+            raise missing
+        with src, dest.open("wb") as out:
+            shutil.copyfileobj(src, out)
+
+
+def _extract_tree(archive: Path, root: str, dest: Path, what: str) -> None:
+    """Everything under the archive's `root/` into dest, keeping modes and the
+    in-tree symlinks (npm's bin links); a member escaping dest is refused."""
+    prefix = root.rstrip("/") + "/"
+    if archive.name.endswith(".zip"):
+        resolved = dest.resolve()
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                rel = info.filename[len(prefix):] if info.filename.startswith(prefix) else ""
+                if not rel or info.is_dir():
+                    continue
+                target = (resolved / rel).resolve()
+                if os.path.isabs(rel) or not target.is_relative_to(resolved):
+                    raise EnginesStoreError(f"{what}: {archive.name} member {info.filename!r} escapes its tree")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info) as src, target.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+                mode = (info.external_attr >> 16) & 0o777
+                if mode:
+                    target.chmod(mode)
+        return
+    with tarfile.open(archive) as tf:
+        members = []
+        for member in tf.getmembers():
+            rel = member.name[len(prefix):] if member.name.startswith(prefix) else ""
+            if not rel:
+                continue
+            linkname = member.linkname
+            if member.islnk() and linkname.startswith(prefix):
+                linkname = linkname[len(prefix):]
+            members.append(member.replace(name=rel, linkname=linkname, deep=False))
+        tf.extractall(dest, members=members, filter="data")
+
+
+def _tail(text: str, lines: int = 20) -> str:
+    return "\n".join(text.strip().splitlines()[-lines:]) or "no output"
+
+
+@contextmanager
+def _locked(path: Path, what: str):
+    """Hold the machine-wide lock of one entry. An OS lock dies with its holder,
+    so a killed install never blocks later runs; the small file persists."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        token = _lock_file(handle, what)
+        try:
+            yield
+        finally:
+            _unlock_file(handle, token)
+
+
+def _windows_file_lock_api():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    lock = kernel32.LockFileEx
+    lock.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_WindowsOverlapped),
+    ]
+    lock.restype = wintypes.BOOL
+    unlock = kernel32.UnlockFileEx
+    unlock.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_WindowsOverlapped),
+    ]
+    unlock.restype = wintypes.BOOL
+    return lock, unlock
+
+
+def _lock_file(handle, what: str) -> _WindowsOverlapped | None:
+    if os.name == "nt":
+        msvcrt = importlib.import_module("msvcrt")
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        raw_handle = msvcrt.get_osfhandle(handle.fileno())
+        lock = _windows_file_lock_api()[0]
+        token = _WindowsOverlapped()
+        # The nonblocking probe makes a long cold-start wait diagnosable.
+        if not lock(
+            raw_handle,
+            _LOCKFILE_EXCLUSIVE_LOCK | _LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            ctypes.byref(token),
+        ):
+            error = ctypes.get_last_error()
+            if error != _ERROR_LOCK_VIOLATION:
+                raise ctypes.WinError(error)
+            sys.stderr.write(f"tackbox: waiting for another process to install {what}\n")
+            token = _WindowsOverlapped()
+            if not lock(
+                raw_handle,
+                _LOCKFILE_EXCLUSIVE_LOCK,
+                0,
+                1,
+                0,
+                ctypes.byref(token),
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+        return token
+    fcntl = importlib.import_module("fcntl")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return None
+
+
+def _unlock_file(handle, token: _WindowsOverlapped | None) -> None:
+    if os.name == "nt":
+        if token is None:
+            raise RuntimeError("Windows lock token missing")
+        msvcrt = importlib.import_module("msvcrt")
+        unlock = _windows_file_lock_api()[1]
+        raw_handle = msvcrt.get_osfhandle(handle.fileno())
+        if not unlock(raw_handle, 0, 1, 0, ctypes.byref(token)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return
+    fcntl = importlib.import_module("fcntl")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)

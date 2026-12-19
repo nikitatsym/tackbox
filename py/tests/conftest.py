@@ -3,9 +3,11 @@
 Every subprocess started by a test inherits `os.environ`, so pointing
 TACKBOX_CACHE_HOME and XDG_DATA_HOME at session tmp dirs here guarantees no
 test can write into the developer's real `~/.cache/tackbox` or
-`~/.local/share/tackbox` (the engine store). Individual tests that want
-tighter isolation override the env vars themselves (see test_cli_cache.py,
-test_engines_store.py).
+`~/.local/share/tackbox`. The engine store is the exception when dev.py sets
+TACKBOX_STORE: the suite then shares the verified store dev.py provisions
+instead of refetching every engine per run. Individual tests that want tighter
+isolation override the env vars themselves (see test_cli_cache.py,
+test_store.py).
 
 A git hook (pre-commit runs this suite) exports GIT_DIR/GIT_INDEX_FILE for
 the host repo; inherited by nested git in tests, they redirect every git
@@ -21,6 +23,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import pytest
+
+from tackbox import engines
 
 # Repo `py/` dir - what tests put on a subprocess PYTHONPATH so a fresh
 # interpreter imports the in-tree tackbox.
@@ -57,6 +63,12 @@ def pytest_configure(config):
         os.environ.pop(var, None)
     _redirect("TACKBOX_CACHE_HOME", "tackbox-test-cache-")
     _redirect("XDG_DATA_HOME", "tackbox-test-xdg-")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_tool_resolution(monkeypatch):
+    """engines.tool() resolves once per process; each test resolves in its own env."""
+    monkeypatch.setattr(engines, "_tools", {})
 
 
 # -- shared scaffolding for CLI/hook tests (imported: `from conftest import ...`)

@@ -1,5 +1,4 @@
 {
-  "schema": 1,
   "platforms": {
     "linux-x86_64": {
       "wheel_plat": "manylinux_2_28_x86_64",
@@ -7,15 +6,15 @@
         "version": "22.18.0",
         "source_url": "https://nodejs.org/dist/v22.18.0/node-v22.18.0-linux-x64.tar.xz",
         "archive_sha256": "c1bfeecf1d7404fa74728f9db72e697decbd8119ccc6f5a294d795756dfcfca7",
-        "archive_member": "node-v22.18.0-linux-x64/bin/node",
-        "bin_name": "node"
+        "archive_root": "node-v22.18.0-linux-x64",
+        "bin_name": "bin/node",
+        "npm_cli": "lib/node_modules/npm/bin/npm-cli.js"
       },
       "opengrep": {
         "version": "2.2.0",
         "source_url": "https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86",
         "archive_sha256": "c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74",
-        "bin_name": "opengrep",
-        "license_inventory": "opengrep-linux"
+        "bin_name": "opengrep"
       },
       "jscpd": {
         "version": "5.0.12",
@@ -31,15 +30,15 @@
         "version": "22.18.0",
         "source_url": "https://nodejs.org/dist/v22.18.0/node-v22.18.0-linux-arm64.tar.xz",
         "archive_sha256": "04fca1b9afecf375f26b41d65d52aa1703a621abea5a8948c7d1e351e85edade",
-        "archive_member": "node-v22.18.0-linux-arm64/bin/node",
-        "bin_name": "node"
+        "archive_root": "node-v22.18.0-linux-arm64",
+        "bin_name": "bin/node",
+        "npm_cli": "lib/node_modules/npm/bin/npm-cli.js"
       },
       "opengrep": {
         "version": "2.2.0",
         "source_url": "https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_aarch64",
         "archive_sha256": "135a399a546e555f386dec49fd66ccd4a569245d0e304b0109974c98d97470ca",
-        "bin_name": "opengrep",
-        "license_inventory": "opengrep-linux"
+        "bin_name": "opengrep"
       },
       "jscpd": {
         "version": "5.0.12",
@@ -55,15 +54,15 @@
         "version": "22.18.0",
         "source_url": "https://nodejs.org/dist/v22.18.0/node-v22.18.0-darwin-arm64.tar.xz",
         "archive_sha256": "6616f388e127c858989fc7fa92879cdb20d2a5d446adbfdca6ee4feb385bfa8a",
-        "archive_member": "node-v22.18.0-darwin-arm64/bin/node",
-        "bin_name": "node"
+        "archive_root": "node-v22.18.0-darwin-arm64",
+        "bin_name": "bin/node",
+        "npm_cli": "lib/node_modules/npm/bin/npm-cli.js"
       },
       "opengrep": {
         "version": "2.2.0",
         "source_url": "https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_osx_arm64",
         "archive_sha256": "d7883ca87e3f6370cf3c86719ac478c688bbc91a6a959b52ed513b4e55f26618",
-        "bin_name": "opengrep",
-        "license_inventory": "opengrep-macos"
+        "bin_name": "opengrep"
       },
       "jscpd": {
         "version": "5.0.12",
@@ -79,8 +78,9 @@
         "version": "22.18.0",
         "source_url": "https://nodejs.org/dist/v22.18.0/node-v22.18.0-win-x64.zip",
         "archive_sha256": "c95d8a7e1c99e669cc08c9f1176e068c1f50847c37908fcb8c35b62482366511",
-        "archive_member": "node-v22.18.0-win-x64/node.exe",
-        "bin_name": "node.exe"
+        "archive_root": "node-v22.18.0-win-x64",
+        "bin_name": "node.exe",
+        "npm_cli": "node_modules/npm/bin/npm-cli.js"
       },
       "opengrep": {
         "version": "2.2.0",
@@ -95,8 +95,7 @@
           "libwinpthread-1.dll",
           "libzstd-1.dll"
         ],
-        "bin_name": "opengrep.exe",
-        "license_inventory": "opengrep-windows"
+        "bin_name": "opengrep.exe"
       },
       "jscpd": {
         "version": "5.0.12",
@@ -108,22 +107,11 @@
     },
     "android-aarch64": {
       "wheel_plat": "android_24_arm64_v8a",
-      "cargo": {
-        "rust": "1.99.1",
-        "target": "aarch64-linux-android",
-        "android_api": 24,
-        "ndk": {
-          "version": "27.3.13750724",
-          "source_url": "https://dl.google.com/android/repository/android-ndk-r27d-linux.zip",
-          "archive_sha256": "601246087a682d1944e1e16dd85bc6e49560fe8b6d61255be2829178c8ed15d9"
-        }
-      },
       "opengrep": {
         "version": "2.2.0",
         "source_url": "https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_aarch64",
         "archive_sha256": "135a399a546e555f386dec49fd66ccd4a569245d0e304b0109974c98d97470ca",
-        "bin_name": "opengrep",
-        "license_inventory": "opengrep-linux"
+        "bin_name": "opengrep"
       },
       "jscpd": {
         "version": "5.0.12",
@@ -138,65 +126,6 @@
         "archive_sha256": "b817abaee1c828ffafd913de4f3c17beedf62a994ff62e0735abd9c33932b497",
         "cargo_bin": "ast-grep",
         "bin_name": "ast-grep"
-      }
-    }
-  },
-  "licenses": {
-    "node": {
-      "spdx": "MIT",
-      "notice": "Node.js is licensed under the MIT License. Copyright Node.js contributors. See https://github.com/nodejs/node/blob/main/LICENSE."
-    },
-    "opengrep": {
-      "spdx": "LGPL-2.1",
-      "notice": "opengrep is licensed under LGPL-2.1. Source: https://github.com/opengrep/opengrep."
-    },
-    "jscpd": {
-      "spdx": "MIT",
-      "notice": "jscpd is licensed under the MIT License. Copyright (c) 2013-2024 Andrey Kucherenko. See https://github.com/kucherenko/jscpd/blob/master/LICENSE."
-    },
-    "ast-grep": {
-      "spdx": "MIT",
-      "notice": "ast-grep is licensed under the MIT License. Copyright (c) 2022 Herrington Darkholme. See https://github.com/ast-grep/ast-grep/blob/main/LICENSE."
-    }
-  },
-  "npm_deps": {
-    "manifest": "vendor/package.json",
-    "top_level": {
-      "eslint": {
-        "constraint": "^9.0.0",
-        "kind": "npm",
-        "license": "MIT",
-        "purpose": "JS/TS/Svelte linter runtime"
-      },
-      "markdownlint": {
-        "constraint": "0.40.0",
-        "kind": "npm",
-        "license": "MIT",
-        "purpose": "Markdown linter runtime"
-      },
-      "@typescript-eslint/parser": {
-        "constraint": "^8.0.0",
-        "kind": "npm",
-        "license": "MIT",
-        "purpose": "TypeScript ESLint parser"
-      },
-      "@typescript-eslint/eslint-plugin": {
-        "constraint": "^8.0.0",
-        "kind": "npm",
-        "license": "MIT",
-        "purpose": "Unused JS/TS/Svelte bindings"
-      },
-      "svelte-eslint-parser": {
-        "constraint": "^1.6.0",
-        "kind": "npm",
-        "license": "MIT",
-        "purpose": "Svelte ESLint parser"
-      },
-      "svelte": {
-        "constraint": "^5.0.0",
-        "kind": "npm",
-        "license": "MIT",
-        "purpose": "Svelte parser peer"
       }
     }
   }

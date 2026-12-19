@@ -21,30 +21,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import shutil
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import proc
+from . import engines, proc
+from .store import EnginesStoreError
 
-_PKG_BIN = Path(__file__).parent / "bin"
 
-
-def ast_grep_exe() -> str | None:
-    """Find ast-grep beside the interpreter, in the wheel, then on PATH.
-
-    Unactivated venvs omit console scripts from PATH. Android bundles the
-    binary because ast-grep-cli has no wheel there. The sg alias is excluded
-    because it conflicts with the Linux setgroups utility.
-    """
-    name = "ast-grep.exe" if os.name == "nt" else "ast-grep"
-    for exe in (Path(sys.executable).with_name(name), _PKG_BIN / name):
-        if exe.is_file():
-            return str(exe)
-    return shutil.which("ast-grep")
+def ast_grep_exe() -> str:
+    """The ast-grep engines.tool() resolves; one it cannot resolve is a ScopesError."""
+    try:
+        return str(engines.tool("ast-grep").path)
+    except EnginesStoreError as e:
+        raise ScopesError(f"cannot resolve ast-grep: {e}") from e
 
 
 class ScopesError(RuntimeError):
@@ -131,7 +121,7 @@ def _ast_scan(content: str, ruleset: str) -> list[dict]:
     never handed to it."""
     try:
         completed = proc.run_bytes(
-            [ast_grep_exe() or "ast-grep", "scan", "--stdin", "--inline-rules", ruleset, "--json=compact"],
+            [ast_grep_exe(), "scan", "--stdin", "--inline-rules", ruleset, "--json=compact"],
             input=content.encode("utf-8"),
             capture_output=True,
         )

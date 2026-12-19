@@ -1028,3 +1028,43 @@ root `dev.py` removal through the shell stay unguarded: generators run in the
 shell, and every check run names `dev.py`. (T5) the reader list trusts its
 commands: one that runs another program from an option or configuration
 (`rg --pre`, a git pager or external diff) is not inspected.
+
+## D024 - engines from upstream, runtimes from the system, no republishing (2026-12-19)
+
+Rules affected: none. A distribution decision: which executables run the
+rules and where they come from.
+
+Decision: tackbox publishes only its own code. The `tackbox` wheel carries
+the CLI, the Go analyzers, `javalint.jar`, the rules, and the pins of the
+third-party engines; it ships no third-party binary or package. Every
+third-party engine runs at its exactly pinned version, fetched from its
+upstream source on first use and verified by sha256 into a per-user store
+keyed by the pin's digest: opengrep from its GitHub release (the Windows zip
+with its DLLs), jscpd from its npm platform package, the npm packages of
+`engines/vendor/package-lock.json` through `npm ci --ignore-scripts`, and
+ast-grep through upstream's `ast-grep-cli` wheel. Runtimes and toolchains
+come from the system when they fit: a PATH Node.js in
+`^20.19.0 || ^22.13.0 || >=24.0.0` runs the npm packages, else the pinned
+nodejs.org build is fetched like an engine. Where upstream ships no build
+for a platform (Android: Node.js, jscpd, ast-grep), the system supplies it:
+Termux's Node.js, and the pinned crates.io crates built with the system
+Rust toolchain. `TACKBOX_USE_INSTALLED=1` is the only way to run tools
+already on PATH instead; it is never automatic, and tackbox prints each tool
+it then uses with its version against the pin. The shipped license texts
+cover only the libraries compiled into tackbox's own analyzers.
+
+Rationale: republishing made tackbox the distributor of code it does not
+change, with that code's license obligations, two PyPI projects and their
+release pipeline, and a publish step between an upstream release and its
+use. Pins and hashes keep the versions exact without any of that.
+
+Named gaps: (G1) a first run needs network access to GitHub, nodejs.org and
+the npm registry, and on Android crates.io; offline use copies a populated
+store (`TACKBOX_STORE`) or opts into installed tools. (G2) npm packages and
+crate dependencies are verified by their lockfiles' hashes, not by a sha256
+in the manifest. (G3) doctor checks a store entry against the tree recorded
+at install; a change that rewrites that record too goes unseen. (G4)
+Android's first run builds jscpd and ast-grep, which needs
+`pkg install rust` and takes minutes. (G5) under `TACKBOX_USE_INSTALLED`,
+findings follow the installed versions; the lint cache keys on them, the
+approval manifest does not.

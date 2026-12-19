@@ -1,13 +1,10 @@
 Bundled engine dependency licenses
 
 The javalint/ and go/ directories contain pinned dependency inventories
-and verbatim upstream license/notice texts for the Java and Go engines.
-Their contents ship in thin wheels under tackbox/third_party/licenses;
-javalint/ also ships inside javalint.jar under META-INF/third-party.
-opengrep-windows/, opengrep-linux/ and opengrep-macos/ are the system-library
-inventories and license texts for opengrep's binary on those platforms; each
-ships in that platform's tackbox-opengrep wheel under
-tackbox_opengrep/third_party/licenses.
+and verbatim upstream license/notice texts for the libraries compiled
+into tackbox's Java and Go analyzers. Their contents ship in the tackbox
+wheels under tackbox/third_party/licenses; javalint/ also ships inside
+javalint.jar under META-INF/third-party.
 
 Each engine directory's NOTICE.txt identifies the applicable license terms
 and acknowledgments. Component versions, source URLs, and license paths are
@@ -17,3 +14,7 @@ Dependency upgrades must update the affected inventory entries and any
 changed license or notice texts. The Java inventory also records original
 jar hashes. Maven runtime dependencies come from java/pom.xml; linked Go
 modules come from `go list -deps` for the three bundled commands.
+
+The third-party engines tackbox runs (opengrep, jscpd, Node.js, the npm
+packages of engines/vendor) are not redistributed: each user's tackbox
+fetches them from their upstream sources under their own licenses.

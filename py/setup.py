@@ -28,8 +28,7 @@ def _long_description() -> str:
 
 
 # flake8 hosts pyrules; analyzer bumps are reviewed rule changes.
-# Android bundles the pinned grammar because ast-grep-cli has no Android wheel.
-# Payloads use a machine store so thin releases do not duplicate them in uv.
+# ast-grep-cli has no Android wheel; there the store builds the pinned crate.
 setup(
     version=os.environ.get("TACKBOX_VERSION", "0.0.0"),
     install_requires=[

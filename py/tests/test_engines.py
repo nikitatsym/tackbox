@@ -7,11 +7,16 @@ public surface of tackbox.engines.
 
 from __future__ import annotations
 
+import io
+import os
+import tarfile
 from pathlib import Path
 
 import pytest
+from _upstream import fake_tool, serve, sha256
 
 import tackbox.engines as engines
+from tackbox import store
 from tackbox.engines import (
     DEV_ENGINES,
     HERMETIC_ENGINES,
@@ -356,52 +361,128 @@ def test_mdlint_is_non_cacheable_and_wants_link_targets():
         assert md.wants_link_targets is True
 
 
-# -- Android: platform key and system node ----------------------------------
+# -- tool resolution: store, system node, opt-in -----------------------------
 
 
 def test_android_host_resolves_its_platform_key(monkeypatch):
-    monkeypatch.setattr(engines.sys, "platform", "android")
-    monkeypatch.setattr(engines.platform, "machine", lambda: "aarch64")
-    assert engines.detect_platform_key() == "android-aarch64"
+    monkeypatch.setattr(store.sys, "platform", "android")
+    monkeypatch.setattr(store.platform, "machine", lambda: "aarch64")
+    assert store.platform_key() == "android-aarch64"
 
 
-def test_hermetic_node_runs_the_system_node_where_engines_json_says_so(monkeypatch, tmp_path):
-    payload = tmp_path / "tackbox_engines"
-    monkeypatch.setenv("TACKBOX_ENGINES_DIR", str(payload))
-    monkeypatch.setattr(engines, "load_engines_json", lambda: {"node": "bundled"})
-    assert engines.hermetic_node() == str(payload / "bin" / engines.exe_name("node"))
-    monkeypatch.setattr(engines, "load_engines_json", lambda: {"node": "system"})
-    assert engines.hermetic_node() == "node"
-    for engine_id in ("tackbox-eslint", "tackbox-mdlint"):
-        spec = next(e for e in HERMETIC_ENGINES if e.id == engine_id)
-        assert spec.build_argv(tmp_path, tmp_path, ["a.md"], (), tmp_path)[0] == "node"
+@pytest.fixture
+def isolated(tmp_path, monkeypatch):
+    """A fresh store, a PATH of only a fakes dir, and no opt-in."""
+    monkeypatch.setenv(store.STORE_ENV, str(tmp_path / "store"))
+    monkeypatch.setenv("PATH", str(tmp_path / "fakes"))
+    monkeypatch.delenv(engines.USE_INSTALLED_ENV, raising=False)
+    return tmp_path
 
 
-@pytest.mark.parametrize("mode", ["", "host", None, 1])
-def test_invalid_node_runtime_mode_fails(monkeypatch, mode):
-    monkeypatch.setattr(engines, "load_engines_json", lambda: {"node": mode})
-    with pytest.raises(engines.EnginesStoreError):
-        engines.hermetic_node()
+def _pins(monkeypatch, pins: dict) -> None:
+    monkeypatch.setattr(engines, "tool_pins", lambda: pins)
 
 
-@pytest.mark.parametrize("version", ["v20.19.0", "v22.13.0", "v24.0.0", "v26.1.0"])
-def test_system_node_version_accepts_supported_runtimes(monkeypatch, version):
-    monkeypatch.setattr(engines, "hermetic_env", lambda: {})
-    monkeypatch.setattr(engines.proc, "run", lambda *args, **kwargs:
-                        engines.subprocess.CompletedProcess(args, 0, version, ""))
-    assert engines.system_node_version() == version[1:]
+def test_without_the_opt_in_a_pinned_tool_comes_from_the_store_not_path(isolated, monkeypatch):
+    log = isolated / "ran.log"
+    fake_tool(isolated / "fakes", "opengrep", "2.2.0", log)
+    data = b"pinned opengrep\n"
+    with serve({"opengrep": data}) as upstream:
+        _pins(monkeypatch, {"opengrep": {"version": "2.2.0", "source_url": upstream.url("opengrep"),
+                                         "archive_sha256": sha256(data), "bin_name": "opengrep"}})
+        tool = engines.tool("opengrep")
+    assert tool.origin == "store"
+    assert tool.path.read_bytes() == data
+    assert tool.path.is_relative_to(isolated / "store")
+    assert not log.exists()
 
 
-@pytest.mark.parametrize("code,version", [
-    (1, "v24.0.0"), (0, ""), (0, "?"), (0, "v24.0.0-custom"),
-    (0, "v18.20.0"), (0, "v20.18.0"), (0, "v21.1.0"), (0, "v22.12.0"), (0, "v23.0.0"),
-])
-def test_system_node_version_rejects_failed_or_unsupported_probes(monkeypatch, code, version):
-    monkeypatch.setattr(engines, "hermetic_env", lambda: {})
-    monkeypatch.setattr(engines.proc, "run", lambda *args, **kwargs:
-                        engines.subprocess.CompletedProcess(args, code, version, ""))
-    with pytest.raises(engines.EnginesStoreError):
-        engines.system_node_version()
+@pytest.mark.parametrize("version,origin", [("v24.1.0", "system"), ("v22.12.0", "store"), ("v18.20.0", "store")])
+def test_a_system_node_is_used_only_when_it_fits(isolated, monkeypatch, version, origin):
+    fake_tool(isolated / "fakes", "node", version, isolated / "ran.log")
+    data = b"node-v9 tree"
+    archive = _node_archive(data)
+    with serve({"node.tar.gz": archive}) as upstream:
+        _pins(monkeypatch, {"node": {"version": "22.18.0", "source_url": upstream.url("node.tar.gz"),
+                                     "archive_sha256": sha256(archive), "archive_root": "node-v9",
+                                     "bin_name": "bin/node", "npm_cli": "lib/npm-cli.js"}})
+        node = engines.tool("node")
+    assert node.origin == origin
+    assert node.version == (version[1:] if origin == "system" else "22.18.0")
+    if origin == "store":
+        assert node.path.read_bytes() == data
+
+
+def _node_archive(node: bytes) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, body in (("node-v9/bin/node", node), ("node-v9/lib/npm-cli.js", b"npm")):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(body), 0o755
+            tf.addfile(info, io.BytesIO(body))
+    return buf.getvalue()
+
+
+def test_a_platform_without_a_node_build_names_the_system_remedy(isolated, monkeypatch):
+    fake_tool(isolated / "fakes", "node", "v18.20.0", isolated / "ran.log")
+    _pins(monkeypatch, {})
+    with pytest.raises(engines.EnginesStoreError, match=r"\^20.19.0 \|\| \^22.13.0 \|\| >=24.0.0.*pkg install nodejs-lts"):
+        engines.tool("node")
+
+
+@pytest.mark.parametrize("installed,note", [("2.2.0", "matches the pin"), ("1.9.0", "differs from the pinned 2.2.0")])
+def test_the_opt_in_runs_the_path_tool_and_reports_its_version(isolated, monkeypatch, capsys, installed, note):
+    monkeypatch.setenv(engines.USE_INSTALLED_ENV, "1")
+    exe = fake_tool(isolated / "fakes", "opengrep", installed, isolated / "ran.log")
+    _pins(monkeypatch, {"opengrep": {"version": "2.2.0", "source_url": "http://127.0.0.1:9/never",
+                                     "archive_sha256": "0" * 64, "bin_name": "opengrep"}})
+    tool = engines.tool("opengrep")
+    assert (tool.origin, tool.version) == ("installed", installed)
+    assert (isolated / "ran.log").read_text().split() == ["opengrep", "--version"]
+    assert os.path.samefile(tool.path, exe)
+    assert capsys.readouterr().err == f"tackbox: TACKBOX_USE_INSTALLED: opengrep {installed} at {tool.path} {note}\n"
+    assert not (isolated / "store").exists()
+
+
+def test_the_opt_in_without_the_tool_on_path_says_so(isolated, monkeypatch):
+    monkeypatch.setenv(engines.USE_INSTALLED_ENV, "1")
+    _pins(monkeypatch, {"jscpd": {"version": "5.0.12"}})
+    with pytest.raises(engines.EnginesStoreError, match="jscpd is not on PATH"):
+        engines.tool("jscpd")
+
+
+@pytest.mark.parametrize("value", ["yes", "true", "2"])
+def test_the_opt_in_accepts_only_1(isolated, monkeypatch, value):
+    monkeypatch.setenv(engines.USE_INSTALLED_ENV, value)
+    with pytest.raises(engines.EnginesStoreError, match="must be 1 or unset"):
+        engines.use_installed()
+
+
+def test_ast_grep_comes_from_beside_the_interpreter_never_from_path(isolated, monkeypatch):
+    log = isolated / "ran.log"
+    fake_tool(isolated / "fakes", "ast-grep", "ast-grep 0.45.1", log)
+    venv = isolated / "venv" / "bin"
+    venv.mkdir(parents=True)
+    beside = venv / engines.exe_name("ast-grep")
+    beside.write_bytes(b"")
+    monkeypatch.setattr(engines.sys, "executable", str(venv / "python"))
+    assert engines.tool("ast-grep").path == beside
+    beside.unlink()
+    monkeypatch.setattr(engines, "_tools", {})
+    _pins(monkeypatch, {})
+    with pytest.raises(engines.EnginesStoreError, match="reinstall tackbox"):
+        engines.tool("ast-grep")
+    assert not log.exists()
+
+
+def test_tool_env_puts_resolved_tools_first_on_path(isolated, monkeypatch):
+    data = b"opengrep"
+    with serve({"opengrep": data}) as upstream:
+        _pins(monkeypatch, {"opengrep": {"version": "2.2.0", "source_url": upstream.url("opengrep"),
+                                         "archive_sha256": sha256(data), "bin_name": "opengrep"}})
+        env = engines.tool_env(("opengrep",))
+    assert env["PATH"].split(os.pathsep)[0] == str(engines.tool("opengrep").path.parent)
+    assert engines.tool_env(()) is None
 
 
 

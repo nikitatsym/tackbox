@@ -223,11 +223,11 @@ def test_doctor_dispatch_runtime_failure_is_loud_not_traceback(tmp_path, monkeyp
     monkeypatch.chdir(_build(tmp_path, {"src/a.py": PY_CLEAN}, attrs=""))
 
     def unavailable(_root):
-        raise engines.EnginesStoreError("unsupported system Node.js")
+        raise engines.EnginesStoreError("tackbox needs Node.js on PATH")
 
     monkeypatch.setattr(cli, "_print_banner", unavailable)
     assert cli._dispatch(["doctor"]) == 1
-    assert "unsupported system Node.js" in capsys.readouterr().err
+    assert "tackbox needs Node.js on PATH" in capsys.readouterr().err
 
 
 # -- D012 cascade: excluded file's marker orphans its manifest entry ------

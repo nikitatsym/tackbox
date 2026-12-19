@@ -27,6 +27,7 @@ exclude = ["tests*"]
     "bin/*",
     "rules/**/*",
     "third_party/**/*",
+    "vendor/*",
     "engines.json",
 ]
 

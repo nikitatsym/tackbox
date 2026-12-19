@@ -12,8 +12,7 @@ from conftest import count_calls
 
 from tackbox import doctor
 from tackbox import engines as engines_mod
-from tackbox import gitfiles
-from tackbox.hashing import sha256_tree
+from tackbox import gitfiles, store
 
 
 def _needs_git():
@@ -29,12 +28,14 @@ def test_dev_mode_summary_and_exit_zero():
     text = out.getvalue()
     assert rc == 0
     lines = text.strip().splitlines()
-    assert lines[-1].startswith("doctor: 9 checks, 0 failed")
+    assert lines[-1].startswith("doctor: 11 checks, 0 failed")
     ids = {ln.split(" ", 2)[1].rstrip(":") for ln in lines[:-1]}
     assert ids == {
         "platform",
-        "engines-store",
-        "opengrep-store",
+        "opengrep",
+        "jscpd",
+        "node",
+        "npm-packages",
         "payload-checksums",
         "binaries-start",
         "git-in-path",
@@ -51,41 +52,44 @@ def test_dev_mode_skips_payload_and_binaries():
         out = io.StringIO()
         doctor.run(out)
     text = out.getvalue()
-    assert "ok engines-store: skipped (dev mode)" in text
-    assert "ok opengrep-store: skipped (dev mode)" in text
-    assert "ok payload-checksums: skipped (dev mode)" in text
+    for name in ("opengrep", "jscpd", "node", "npm-packages", "payload-checksums"):
+        assert f"ok {name}: skipped (dev mode)" in text
     assert "ok binaries-start: skipped (dev mode)" in text
 
 
 def _foreign_platform_key() -> str:
     """Any supported key guaranteed to differ from the host."""
-    host = engines_mod.detect_platform_key()
+    host = store.platform_key()
     return "linux-x86_64" if host != "linux-x86_64" else "macos-aarch64"
 
 
-def _setup_hermetic(tmp_path, monkeypatch, pkg, engines_json) -> None:
-    """Point both hermetic payload stores at empty tmp payload dirs (pinned by
-    their tree sha) and the package at a tmp pkg, so doctor runs offline
-    against the supplied engines.json."""
-    pins = {}
-    for payload in engines_mod.PAYLOADS:
-        root = tmp_path / payload.package
-        (root / "bin").mkdir(parents=True)
-        monkeypatch.setenv(payload.dir_env, str(root))
-        pins[payload.key] = {
-            "project": payload.project, "version": "0.0.0",
-            "wheel": f"{payload.package}-0.0.0-py3-none-any.whl",
-            "store_sha256": sha256_tree(root),
-        }
-    (pkg / "engines.json").write_text(json.dumps({"node": "bundled", **engines_json, "payloads": pins}))
+def _store_entry(name: str, recipe: dict) -> Path:
+    """A real store entry for `name` holding one executable-named file."""
+    def build(tree, _work):
+        (tree / engines_mod.exe_name(name)).write_bytes(f"{name}\n".encode())
+        (tree / "node_modules").mkdir()
+    return store.ensure(name, "1.0.0", recipe, build)
+
+
+def _setup_hermetic(tmp_path, monkeypatch, pkg, engines_json) -> dict[str, engines_mod.Tool]:
+    """A hermetic package at a tmp pkg whose tools resolve to real entries of a
+    tmp store, so doctor runs offline against the supplied engines.json."""
+    monkeypatch.setenv(store.STORE_ENV, str(tmp_path / "store"))
+    tools = {}
+    for name in ("opengrep", "jscpd", "node", "npm-packages"):
+        entry = _store_entry(name, {"source_url": f"https://example.invalid/{name}"})
+        path = entry / "node_modules" if name == "npm-packages" else entry / engines_mod.exe_name(name)
+        tools[name] = engines_mod.Tool(name, path, "1.0.0", "store", entry)
+    (pkg / "engines.json").write_text(json.dumps({"tools": {}, "engines": [], **engines_json}))
+    real = engines_mod.tool
     monkeypatch.setattr(engines_mod, "_TACKBOX_PKG_ROOT", pkg)
     monkeypatch.setattr(engines_mod, "is_hermetic", lambda: True)
-    monkeypatch.setattr(engines_mod, "hermetic_env", lambda base=None: dict(base or {}))
+    monkeypatch.setattr(engines_mod, "tool", lambda name: tools[name] if name in tools else real(name))
+    return tools
 
 
 def test_hermetic_platform_mismatch_flags_check(tmp_path, monkeypatch):
     engines_json = {
-        "schema": 1,
         "payload_sha256": "deadbeef",
         "platform": _foreign_platform_key(),
         "wheel_plat": "manylinux_2_28_x86_64",
@@ -101,8 +105,8 @@ def test_hermetic_platform_mismatch_flags_check(tmp_path, monkeypatch):
     text = out.getvalue()
     assert "fail platform:" in text
     assert f"wheel built for {_foreign_platform_key()}" in text
-    assert "ok engines-store:" in text and "ok opengrep-store:" in text
-    assert "doctor: 9 checks, " in text
+    assert "ok opengrep: 1.0.0 at " in text and "(from https://example.invalid/opengrep)" in text
+    assert "doctor: 11 checks, " in text
 
 
 def test_hermetic_payload_mismatch_flags_check(tmp_path, monkeypatch):
@@ -112,7 +116,6 @@ def test_hermetic_payload_mismatch_flags_check(tmp_path, monkeypatch):
     bad = pkg / "bin" / "erclint"
     bad.write_bytes(b"not-the-real-binary")
     engines_json = {
-        "schema": 1,
         "payload_sha256": "deadbeef",
         "engines": [
             {
@@ -139,18 +142,10 @@ def test_hermetic_missing_payload_flags_check(tmp_path, monkeypatch):
     pkg = tmp_path / "tackbox"
     pkg.mkdir()
     engines_json = {
-        "schema": 1,
         "payload_sha256": "deadbeef",
         "engines": [
-            {
-                "id": "opengrep",
-                "kind": "binary",
-                "version": "1.25.0",
-                "path": "tackbox_opengrep/bin/opengrep",
-                "sha256": "aa" * 32,
-                "license": "LGPL-2.1",
-                "license_path": "",
-            },
+            {"id": "vendor/package-lock.json", "kind": "pins",
+             "path": "tackbox/vendor/package-lock.json", "sha256": "aa" * 32},
         ],
     }
     _setup_hermetic(tmp_path, monkeypatch, pkg, engines_json)
@@ -158,7 +153,7 @@ def test_hermetic_missing_payload_flags_check(tmp_path, monkeypatch):
     out = io.StringIO()
     doctor.run(out)
     text = out.getvalue()
-    assert "fail payload-checksums: missing tackbox_opengrep/bin/opengrep" in text
+    assert "fail payload-checksums: missing tackbox/vendor/package-lock.json" in text
 
 
 def _commit_one_file(tmp_path: Path, name: str, content: str) -> None:
@@ -299,128 +294,112 @@ def test_java_major_version_parses_modern_and_legacy(monkeypatch, banner, major)
 # -- ast-grep check --------------------------------------------------------
 
 
+def _ast_grep(monkeypatch, version: str, origin: str = "python") -> None:
+    exe = Path("/venv/bin/ast-grep")
+    monkeypatch.setattr(engines_mod, "tool", lambda name: engines_mod.Tool(name, exe, version, origin))
+    monkeypatch.setattr(engines_mod, "probe_version", lambda path: version)
+
+
 def test_ast_grep_ok_when_pinned_version_present(monkeypatch):
-    monkeypatch.setattr(doctor.scopes, "ast_grep_exe", lambda: "/usr/bin/ast-grep")
-
-    class _P:
-        stdout = f"ast-grep {doctor._AST_GREP_VERSION}\n"
-        stderr = ""
-
-    monkeypatch.setattr(doctor.subprocess, "run", lambda *a, **k: _P())
+    _ast_grep(monkeypatch, engines_mod.AST_GREP_VERSION)
     r = doctor._check_ast_grep()
-    assert r.ok and doctor._AST_GREP_VERSION in r.detail
+    assert r.ok and engines_mod.AST_GREP_VERSION in r.detail
 
 
-def test_ast_grep_fails_when_absent(monkeypatch):
-    monkeypatch.setattr(doctor.scopes, "ast_grep_exe", lambda: None)
+def test_ast_grep_fails_when_it_cannot_be_resolved(monkeypatch):
+    def missing(name):
+        raise engines_mod.EnginesStoreError("ast-grep is not beside the Python interpreter")
+
+    monkeypatch.setattr(engines_mod, "tool", missing)
     r = doctor._check_ast_grep()
-    assert not r.ok and "not found" in r.detail
+    assert not r.ok and "not beside the Python interpreter" in r.detail
 
 
 def test_ast_grep_fails_on_version_drift(monkeypatch):
     # Adversarial: a grammar-bearing version bump can silently shift resolved
     # scope chains (A7); the pin must fail loudly, not pass on any ast-grep.
-    monkeypatch.setattr(doctor.scopes, "ast_grep_exe", lambda: "/usr/bin/ast-grep")
-
-    class _P:
-        stdout = "ast-grep 0.45.0\n"
-        stderr = ""
-
-    monkeypatch.setattr(doctor.subprocess, "run", lambda *a, **k: _P())
+    _ast_grep(monkeypatch, "0.45.0")
     r = doctor._check_ast_grep()
     assert not r.ok
-    assert "0.45.0" in r.detail and doctor._AST_GREP_VERSION in r.detail
+    assert "0.45.0" in r.detail and engines_mod.AST_GREP_VERSION in r.detail
 
 
-def _binaries_start(tmp_path, monkeypatch, node_version, run_bytes) -> doctor.CheckResult:
-    pkg = tmp_path / "tackbox"
-    pkg.mkdir()
-    _setup_hermetic(tmp_path, monkeypatch, pkg, {"node": "system", "engines": []})
-    monkeypatch.setattr(engines_mod.proc, "run", lambda argv, **kwargs:
-                        subprocess.CompletedProcess(argv, 0, node_version, ""))
-    monkeypatch.setattr(engines_mod.proc, "run_bytes", run_bytes)
-    return doctor._check_binaries_start()
-
-
-@pytest.mark.parametrize("version,ok", [("v24.1.0", True), ("v18.20.0", False), ("?", False)])
-def test_system_node_diagnostic_rejects_unsupported_runtime(tmp_path, monkeypatch, version, ok):
-    result = _binaries_start(tmp_path, monkeypatch, version, lambda argv, **kwargs:
-                             subprocess.CompletedProcess(argv, 0, b"", b""))
-    assert result.ok == ok
+def test_an_installed_ast_grep_reports_its_drift_without_failing(monkeypatch):
+    _ast_grep(monkeypatch, "0.45.0", origin="installed")
+    r = doctor._check_ast_grep()
+    assert r.ok
+    assert f"0.45.0 at {Path('/venv/bin/ast-grep')} (TACKBOX_USE_INSTALLED; differs from the pinned " \
+           f"{engines_mod.AST_GREP_VERSION})" == r.detail
 
 
 def test_binaries_start_keeps_the_failing_probes_first_stderr_line(tmp_path, monkeypatch):
+    pkg = tmp_path / "tackbox"
+    pkg.mkdir()
+    _setup_hermetic(tmp_path, monkeypatch, pkg, {})
     startup_error = b'\nFatal error: exception Sys_error("/home/u/.config: No such file or directory")\nRaised by\n'
 
     def run_bytes(argv, **kwargs):
         failing = Path(argv[0]).name == engines_mod.exe_name("opengrep")
         return subprocess.CompletedProcess(argv, 2 if failing else 0, b"", startup_error if failing else b"")
 
-    result = _binaries_start(tmp_path, monkeypatch, "v24.1.0", run_bytes)
+    monkeypatch.setattr(engines_mod.proc, "run_bytes", run_bytes)
+    result = doctor._check_binaries_start()
     assert not result.ok
     assert result.detail == 'opengrep(exit=2: Fatal error: exception Sys_error("/home/u/.config: No such file or directory"))'
 
-# -- engines-store check ---------------------------------------------------
+
+# -- engine checks ----------------------------------------------------------
 
 
-def _seed_store(tmp_path) -> Path:
-    payload = tmp_path / "store"
-    (payload / "bin").mkdir(parents=True)
-    (payload / "bin" / "node").write_bytes(b"node\n")
-    (payload / "vendor").mkdir()
-    (payload / "vendor" / "x.js").write_bytes(b"x\n")
-    return payload
-
-
-def _pins(**store_sha: str) -> dict:
-    return {"payloads": {
-        key: {"project": f"tackbox-{key}", "version": "1.2.3", "wheel": "w.whl", "store_sha256": sha}
-        for key, sha in store_sha.items()
-    }}
-
-
-@pytest.mark.parametrize("payload", engines_mod.PAYLOADS, ids=lambda p: p.key)
-def test_store_dev_mode_skipped(monkeypatch, payload):
+def test_engine_check_skipped_in_dev_mode(monkeypatch):
     monkeypatch.setattr(engines_mod, "is_hermetic", lambda: False)
-    r = doctor._check_store(payload)
-    assert r.ok and "skipped" in r.detail
-    assert r.check_id == f"{payload.key}-store"
+    r = doctor._check_store("opengrep")
+    assert r.ok and r.check_id == "opengrep" and "skipped" in r.detail
 
 
-@pytest.mark.parametrize("payload", engines_mod.PAYLOADS, ids=lambda p: p.key)
-def test_store_ok_when_tree_matches_pin(tmp_path, monkeypatch, payload):
-    root = _seed_store(tmp_path)
-    monkeypatch.setattr(engines_mod, "is_hermetic", lambda: True)
-    monkeypatch.setenv(payload.dir_env, str(root))
-    monkeypatch.setattr(
-        engines_mod, "load_engines_json", lambda: _pins(**{payload.key: sha256_tree(root)})
-    )
-    r = doctor._check_store(payload)
-    assert r.ok and r.check_id == f"{payload.key}-store"
-    assert f"tackbox-{payload.key} 1.2.3" in r.detail
+def test_engine_check_names_the_entry_and_its_source(tmp_path, monkeypatch):
+    pkg = tmp_path / "tackbox"
+    pkg.mkdir()
+    tools = _setup_hermetic(tmp_path, monkeypatch, pkg, {})
+    r = doctor._check_store("jscpd")
+    assert r.ok
+    assert r.detail == f"1.0.0 at {tools['jscpd'].path} (from https://example.invalid/jscpd)"
 
 
-def test_store_fails_on_tree_mismatch(tmp_path, monkeypatch):
-    root = _seed_store(tmp_path)
-    monkeypatch.setattr(engines_mod, "is_hermetic", lambda: True)
-    monkeypatch.setenv("TACKBOX_OPENGREP_DIR", str(root))
-    monkeypatch.setattr(engines_mod, "load_engines_json", lambda: _pins(opengrep="cc" * 32))
-    r = doctor._check_store(engines_mod.OPENGREP)
+def test_engine_check_fails_on_an_entry_changed_after_install(tmp_path, monkeypatch):
+    pkg = tmp_path / "tackbox"
+    pkg.mkdir()
+    tools = _setup_hermetic(tmp_path, monkeypatch, pkg, {})
+    tools["opengrep"].path.write_bytes(b"patched\n")
+    r = doctor._check_store("opengrep")
     assert not r.ok
-    assert "mismatch" in r.detail
+    assert "changed after install" in r.detail and str(tools["opengrep"].entry) in r.detail
 
 
-def test_store_reports_ensure_failure(monkeypatch):
+def test_engine_check_reports_a_resolution_failure(monkeypatch):
     monkeypatch.setattr(engines_mod, "is_hermetic", lambda: True)
-    monkeypatch.delenv("TACKBOX_ENGINES_DIR", raising=False)
 
-    def boom(payload, fetcher=None):
-        raise engines_mod.EnginesStoreError("cannot download https://pypi.org/...: offline")
+    def offline(name):
+        raise engines_mod.EnginesStoreError("cannot fetch node 22.18.0 from https://nodejs.org/...: offline")
 
-    monkeypatch.setattr(engines_mod, "ensure_payload", boom)
-    r = doctor._check_store(engines_mod.ENGINES)
+    monkeypatch.setattr(engines_mod, "tool", offline)
+    r = doctor._check_store("node")
     assert not r.ok
-    assert "https://pypi.org" in r.detail
+    assert "https://nodejs.org" in r.detail
+
+
+@pytest.mark.parametrize("origin,version,detail", [
+    ("system", "24.1.0", "24.1.0 at {path} (system, fits ^20.19.0 || ^22.13.0 || >=24.0.0)"),
+    ("installed", "22.18.0", "22.18.0 at {path} (TACKBOX_USE_INSTALLED; the pinned version)"),
+    ("installed", "24.1.0", "24.1.0 at {path} (TACKBOX_USE_INSTALLED; differs from the pinned 22.18.0)"),
+])
+def test_node_check_names_where_a_path_node_came_from(monkeypatch, origin, version, detail):
+    path = Path("/usr/bin/node")
+    monkeypatch.setattr(engines_mod, "is_hermetic", lambda: True)
+    monkeypatch.setattr(engines_mod, "tool", lambda name: engines_mod.Tool(name, path, version, origin))
+    monkeypatch.setattr(engines_mod, "tool_pins", lambda: {"node": {"version": "22.18.0"}})
+    r = doctor._check_store("node")
+    assert r.ok and r.detail == detail.format(path=path)
 
 
 # -- attributes section (informational, not a check) -----------------------
@@ -485,7 +464,7 @@ def test_attributes_section_absent_when_no_condition(tmp_path, monkeypatch):
 
 def test_doctor_exit0_with_oddities_and_count_unaffected(tmp_path, monkeypatch):
     # The informational lines never affect the exit code or the N-checks tally: a
-    # run with all four oddities present is still exit 0 with the pinned 9 checks.
+    # run with all four oddities present is still exit 0 with the pinned 11 checks.
     _needs_git()
     _attr_conditions_repo(tmp_path)
     monkeypatch.chdir(tmp_path)
@@ -494,7 +473,7 @@ def test_doctor_exit0_with_oddities_and_count_unaffected(tmp_path, monkeypatch):
         rc = doctor.run(out)
     text = out.getvalue()
     assert rc == 0, text
-    assert "doctor: 9 checks, 0 failed" in text
+    assert "doctor: 11 checks, 0 failed" in text
     assert "attributes: local divergence conditions (informational, not a check):" in text
     assert "vendor/.gitattributes (skip-worktree)" in text
 

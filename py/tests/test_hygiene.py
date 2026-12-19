@@ -101,8 +101,7 @@ def test_valid_yaml_clean(tmp_path):
 
 
 def test_both_yaml_extensions_checked(tmp_path):
-    # Plan says *.yml; the removed check-yaml hook and this repo also carry
-    # *.yaml (e.g. .pre-commit-config.yaml, opengrep rules), so both are parsed.
+    # Workflows are *.yml; the opengrep rules are *.yaml, so both are parsed.
     (tmp_path / "a.yml").write_text("x: [1\n")
     (tmp_path / "b.yaml").write_text("y: {1\n")
     fs = hygiene.findings(["a.yml", "b.yaml"], tmp_path)
