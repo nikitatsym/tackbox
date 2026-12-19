@@ -840,7 +840,7 @@ def test_pre_bash_append_to_the_manifest_is_denied_toward_write(tmp_path):
     _init(tmp_path)
     command = "echo 'svc.py: no-report: retried upstream' >> .tackbox/approvals"
     reason = _deny(_pre_bash(tmp_path, {"command": command}))
-    assert "names .tackbox/approvals outside a plain read" in reason
+    assert "names .tackbox/approvals in shell text that is not only plain reads" in reason
     assert "replace it with Write" in reason
 
 

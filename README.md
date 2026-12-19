@@ -252,9 +252,9 @@ approval or reporter line, an exclusion in `.gitattributes`, an edit of an
 excluded file, removing the root `dev.py`) ask for approval before the edit.
 `.tackbox/approvals`, `.tackbox/reporters`, and `.gitattributes` change only
 by a full new text, so the ask shows the exact lines added. A bash or eval
-call that names one of them is refused before it runs, unless the shell
-command only reads it (`cat`, `grep`, `git diff`, and the like; the shell text
-is parsed as Bash); eval code that names one is refused whatever it does.
+call that names one of them is refused before it runs, unless the shell text
+only reads (`cat`, `grep`, `git diff`, and the like, with no expansion; it is
+parsed as Bash); eval code that names one is refused whatever it does.
 This is a guardrail on literal names, not a security boundary. After an edit,
 findings on the added lines come back as a tool error.
 

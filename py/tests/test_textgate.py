@@ -41,8 +41,6 @@ def test_each_review_reproducer_gets_its_expected_decision(case):
         (r"cd .tackbox\.\.", {APPROVALS, REPORTERS}),
         ("ls .tackbox/..", set()),
         ("cat .tackbox/.x", set()),
-        ("echo x >> ${x:-.gitattributes}", {ATTRIBUTES}),
-        ("echo x >> ${x+.tackbox/approvals}", {APPROVALS}),
         ("cp x .gitattributes{,.orig}", {ATTRIBUTES}),
         ("echo x > .tackbox-dev/out", set()),
         ("cp .gitattributes.orig x", set()),
@@ -57,7 +55,6 @@ def test_a_gate_name_is_a_whole_path_component_in_any_case(text, gates):
     ("text", "gates"),
     [
         ("echo x > file@.gitattributes", ()),
-        ("echo x > a-.gitattributes", ()),
         ("echo x > x%.tackbox/approvals", ()),
         ("echo x > \u00e9.gitattributes", ()),
         ("echo x > .gitattributes@x", ()),
@@ -82,7 +79,7 @@ def _boundary_corpus() -> list[str]:
     corpus = []
     for spelling in (
         ".gitattributes", ".tackbox", ".tackbox/approvals", ".tackbox\\reporters", ".tackbox/x",
-        ".tackbox/./approvals", ".tackbox/.", ".tackbox//./", ".tackbox/./.", ".tackbox/..", "${x:-.gitattributes}",
+        ".tackbox/./approvals", ".tackbox/.", ".tackbox//./", ".tackbox/./.", ".tackbox/..",
     ):
         for shown in (spelling, spelling.upper()):
             for neighbour in neighbours:

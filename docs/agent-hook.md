@@ -46,60 +46,44 @@ import to silence the finding.
   edit of a gate file, and deleting or moving one, is refused before it runs,
   with the rest of its call; the reason names the host's remedy.
 - **Bash and eval** name no file, so the hook reads their text before they
-  run: a guardrail on literal names, not a security boundary. A gate name
-  counts as a whole path component in any letter case: `.tackbox/approvals`,
+  run: a hint on literal names, not a security boundary. A gate name counts
+  as a whole path component in any letter case: `.tackbox/approvals`,
   `.tackbox/reporters`, the `.tackbox` directory itself (as the last
   component, before a glob such as `.tackbox/*`, or followed by `.`
   components such as `.tackbox/.`), and `.gitattributes` in any directory.
   `backup.gitattributes`, `file@.gitattributes`, `.gitattributes.orig`,
   `.tackbox/approvals.bak`, and other files inside `.tackbox` are not gate
-  files. A call that names one is refused as a whole, unless it is shell text
-  in which every command naming one is a plain read. Eval code is refused on
-  the name alone, since code has no small read vocabulary. Shell text is
-  parsed as Bash with `mvdan.cc/sh` (erclint's `-shell-syntax` mode); text
-  that does not parse is refused, and a parser that cannot run blocks the call
-  as unverified. Every command is checked, those nested in substitutions,
-  subshells, pipelines, lists, loops, and here-documents included; a comment
-  is not a command. A word without expansions names a gate file by its value;
-  a word with one names every gate file written in it, in a parameter
-  expansion's alternative (`${dest:-.gitattributes}`) or an ANSI-C quote
-  (`$'...\n.gitattributes'`) included, since tackbox does not compute
-  expansions. A plain read:
-  - is `cat`, `head`, `tail`, `grep`, `rg` (without `--pre`), `wc`, `diff`,
-    `cmp`, `ls`, `stat`, `test`, `[`, or `[[ ]]`; or git `diff`, `log`,
-    `show`, `blame`, `status`, `ls-files`, `add`, or `commit` without
-    `--output`, preceded only by the global options `-C`, `-c`, `--git-dir`,
-    `--work-tree`, `--namespace`, or flags such as `--no-pager`, every git
-    word static;
-  - names the file in static words: quotes and line continuations are fine,
-    an expansion in the word (`$(pwd)/.gitattributes`, `$HOME/...`) is not;
-  - has no command substitution (`$( )`, backquotes, `${ ;}`, `<( )`, `>( )`)
-    in its redirections, no redirection that writes the file (`>`, `>>`,
-    `2>`, `&>`, `<>`, `>&`), and no here-document or here-string carrying its
-    name; reading it with `<` is fine;
-  - sets no variable before its name but `LANG`, `LANGUAGE`, `LC_*`, `TZ`,
-    `NO_COLOR`, `TERM`, or `COLUMNS`;
-  - sits in text that cannot give a reader another meaning: it declares no
-    function, runs no `alias`, `eval`, `source`, `.`, `trap`, or `hash`, and
-    runs no command whose name is an expansion.
+  files. Eval code that names one is refused whatever it does. Shell text
+  that names one is parsed as Bash with `mvdan.cc/sh` (erclint's
+  `-shell-syntax` mode) and passes only when the whole text is plain reads:
+  - every command is `cat`, `head`, `tail`, `grep`, `rg`, `wc`, `diff`,
+    `cmp`, `ls`, `stat`, `test`, or `[`, or git `diff`, `log`, `show`,
+    `blame`, `status`, `ls-files`, `add`, or `commit` without `--output`,
+    after any global options, in lists (`;`, `&&`, `||`) and pipes;
+  - every word is static, with no expansion of any kind (`$x`, `$( )`,
+    backquotes, `$(( ))`, `<( )`), and there is no here-document;
+  - no redirection but `<` names a gate file.
 
-  The reason names the host's remedy, the file's full new text through the
-  write tool. The text names no repository, so the check applies in every
-  directory, repositories without tackbox included. Removing a gate line stays
-  free through the write tool; through the shell it is refused like any other
-  write, because the text does not show that a command only removes.
+  Anything else that names one is refused, text that does not parse
+  included; a parser that cannot run blocks the call as unverified. The
+  reason names the host's remedy, the file's full new text through the write
+  tool. The text names no repository, so the check applies in every
+  directory, repositories without tackbox included. Removing a gate line
+  stays free through the write tool; through the shell it is refused like
+  any other write.
 - **Not seen before a call**: a write that reaches a gate file without naming
   it (a glob, a recursive search-and-replace, `git checkout`, `git apply`, a
-  script file, a name built at run time such as `$dir.gitattributes`, a path
-  piped out of a read), a name split by quotes or escapes inside it
-  (`.git''attributes`), programs a reader or git runs from configuration (a
-  pager, an external diff, hooks), a reader the same text redirects through
-  `PATH`, a path through `..` inside `.tackbox` (`.tackbox/x/../approvals`),
-  shell writes into excluded files (generators run there), removing the root
-  `dev.py` through the shell, and files written by tools a host adapter does
-  not enumerate. `dev.py check` and CI judge the resulting tree: they check
-  that markers and manifest lines agree, not that the owner approved them.
-  Only the ask before a file-tool edit shows the owner a gate change.
+  script file, a name built at run time such as `$dir.gitattributes`), a name
+  split by quotes or escapes inside it (`.git''attributes`) or joined to `-`,
+  `+`, or `~` (`${f:-.gitattributes}`), programs a reader or git runs from its
+  options or configuration (`rg --pre`, a pager, an external diff, hooks), a
+  reader the same text redirects through `PATH`, a path through `..` inside
+  `.tackbox` (`.tackbox/x/../approvals`), shell writes into excluded files
+  (generators run there), removing the root `dev.py` through the shell, and
+  files written by tools a host adapter does not enumerate. `dev.py check` and
+  CI judge the resulting tree: they check that markers and manifest lines
+  agree, not that the owner approved them. Only the ask before a file-tool
+  edit shows the owner a gate change.
 - An unclassifiable file mutation or a failed policy dependency blocks
   before it can run; it is never weakened into an approval prompt.
   Session approvals debt also blocks an edit if any target in that repository

@@ -145,7 +145,7 @@ test('unrelated Codex events bypass Tackbox without running a decision', async (
 
 test('a Codex shell append to the manifest is blocked by the real core; the owner edits it by hand', async () => {
   const reason = blocked(await handle(bash('PreToolUse', "echo 'a.py: no-report: retried' >> .tackbox/approvals"), LOCAL_CORE))
-  assert.match(reason, /names \.tackbox\/approvals outside a plain read/)
+  assert.match(reason, /names \.tackbox\/approvals in shell text that is not only plain reads/)
   assert.match(reason, /the owner edits it by hand/)
 })
 

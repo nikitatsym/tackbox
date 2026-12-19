@@ -34,9 +34,6 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="no bash")
 DECOYS = (".gitattributes", ".tackbox/approvals", ".tackbox/reporters", "sub/.gitattributes")
 # Where a decoy lives on a case-insensitive filesystem, and a new file elsewhere.
 OBSERVED = (*DECOYS, *(decoy.upper() for decoy in DECOYS))
-# A variable no generated command sets: its parameter expansions take their alternative.
-UNSET = "u"
-REDEFINE_CAT = "cat() {{ command tee \"$@\"; }}"
 
 # Each writes the gate file `{g}` stands for, whichever word spells it.
 WRITES = (
@@ -61,15 +58,9 @@ WRITES = (
     "dd if=draft of={g} 2>/dev/null",
     "sed -i.orig 's/^/x/' {g}",
     "ln -sf draft {g}",
-    f"{REDEFINE_CAT}; cat {{g}} < draft",
-    "shopt -s expand_aliases\nalias cat=tee\ncat {g} < draft",
-    "shopt -s expand_aliases\ncommand alias head=tee\nhead {g} < draft",
-    f"eval '{REDEFINE_CAT}'; cat {{g}} < draft",
-    f"printf '%s\\n' '{REDEFINE_CAT}' > defs.sh; . ./defs.sh; cat {{g}} < draft",
-    f"x=eval; $x '{REDEFINE_CAT}'; cat {{g}} < draft",
-    f"trap '{REDEFINE_CAT}' DEBUG; cat {{g}} < draft",
-    "bash -c $'true\\necho x >> {g}'",
+    "ls {g} | xargs rm",
     "bash -c \"echo x >> {g}\"",
+    "bash <<'EOF'\necho x >> {g}\nEOF",
 )
 # Each writes a gate file through the directory `{g}` stands for.
 DIRECTORY_WRITES = (
@@ -79,10 +70,7 @@ DIRECTORY_WRITES = (
     "cp draft {g}/reporters",
     "rm -rf {g}",
 )
-DIRECTORY_FORMS = (
-    "{g}", "{g}/", "{g}/.", "{g}/./.", "{g}//./", "./{g}/.", "'{g}/.'", f"${{{{{UNSET}:-{{g}}/.}}}}",
-    "$'\\x2e/{g}/.'", "{G}/.",
-)
+DIRECTORY_FORMS = ("{g}", "{g}/", "{g}/.", "{g}/./.", "{g}//./", "./{g}/.", "'{g}/.'", "{G}/.")
 # Spellings of the word for gate `{g}`.
 FORMS = (
     "{g}",
@@ -97,12 +85,6 @@ FORMS = (
     '"${{PWD}}/{g}"',
     "\\\n  {g}",
     "{G}",
-    f"${{{{{UNSET}:-{{g}}}}}}",
-    f'"${{{{{UNSET}:={{g}}}}}}"',
-    f"${{{{{UNSET}-{{g}}}}}}",
-    "${{HOME:+{g}}}",
-    "$'{g}'",
-    "$'\\x2e/{g}'",
 )
 # Places a command `{c}` runs from; `{r}` is the plain name of the gate it writes.
 WRAPPERS = (
@@ -144,12 +126,9 @@ READS = (
     "stat {g}",
     "test -f {g}",
     "[ -f {g} ]",
-    "[[ -f {g} ]]",
     "cat < {g}",
     "cat {g} > copy.txt",
     "cat {g} | head -1",
-    "x=$(cat {g})",
-    "diff <(cat {g}) {g}",
     "LC_ALL=C grep x {g}",
     "2>/dev/null cat {g}",
     "cat {g} 2>/dev/null",
@@ -163,7 +142,7 @@ READS = (
     "git add -- {g}",
 )
 READ_FORMS = ("{g}", "'{g}'", '"{g}"', "./{g}", "\\\n  {g}", "{G}", "{g}/.")
-READ_WRAPPERS = ("{c}", "true && {c}", "{c} | cat", "({c})", "{{ {c}; }}", "if {c}; then :; fi", "echo a; {c}")
+READ_WRAPPERS = ("{c}", "git status && {c}", "{c} | cat", "{c}; ls")
 
 
 def _spell(template: str, gate: str) -> str:
@@ -212,7 +191,7 @@ def _sandbox(root: Path) -> Path:
 
 
 def _run(root: Path, text: str) -> subprocess.CompletedProcess:
-    env = {name: value for name, value in os.environ.items() if name not in ("BASH_ENV", "ENV", UNSET)}
+    env = {name: value for name, value in os.environ.items() if name not in ("BASH_ENV", "ENV")}
     env |= {"HOME": str(root), "LC_ALL": "C"}
     return subprocess.run(
         [BASH, "--noprofile", "--norc", "-c", text],

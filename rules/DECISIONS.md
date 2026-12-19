@@ -609,7 +609,7 @@ identically both places; the doctor section names the sources, nothing
 blocks. (R2) the pre-edit asks cover only the agent's file-edit tools,
 with literal attribute names: a `.gitattributes` change must be a full new
 text, compared with the current file; a bash or eval call that names a
-`.gitattributes` outside a plain read is refused (D023), but a shell write that
+`.gitattributes` outside plain reads is refused (D023), but a shell write that
 does not name it, unenumerated MCP tools, checkout, and merge can add or widen
 exclusion rules, the shell can write into excluded targets, and an Edit
 referencing a pre-existing macro widens without the ask - by design (no second
@@ -815,7 +815,7 @@ Post-edit/write reports lint findings on added lines and session debt for
 the touched files. A post finding is a tool error after a mutation, never
 a claim that the mutation was blocked. Bash, eval, and opaque channels run
 no approvals checks after the call; before it, bash and eval text that names a
-gate file passes only as a plain read (D023). An unknown post target keeps
+gate file passes only as plain reads (D023). An unknown post target keeps
 its unverified-mutation warning, without an unrelated whole-tree check.
 
 Engines retain suppressed findings with the original rule text, a
@@ -1009,73 +1009,61 @@ characters that end a path, a glob, an option value, or a program token, so
 `file@.gitattributes` is one file name. Eval code that names a gate file is
 refused. Shell text that names one is parsed as Bash with
 `mvdan.cc/sh/v3/syntax`, linked into erclint (`erclint -shell-syntax`), and
-passes only under a positive grammar: every command that names a gate file is
-a reader on a fixed list or a read-only git subcommand, names it in static
-words, has no executable expansion in its redirections, no redirection that
-writes the file and no here-document or here-string carrying its name, sets
-only locale-like variables before its name, and sits in text that cannot give
-a reader another meaning - no function declaration, no `alias`, `eval`,
-`source`, `.`, `trap`, or `hash`, no command named by an expansion. A word
-with an expansion names every gate file written anywhere in it, a parameter
-expansion's alternative and an ANSI-C quote included: the parser reports such
-a word with its source, nested commands cut out since they are classified on
-their own, and tackbox never computes an expansion, so no name in executable
-syntax is dropped for having no static value. Anything outside the grammar is
-refused, text that does not parse included; a parser that cannot run blocks
-the call as unverified. The check reads text, not a repository, so it holds
-in every directory. The refusal names the host's remedy: the file's full new
-text through the write tool, or for Codex the owner by hand. Removing a gate
-line stays free through the write tool only; a shell removal is refused, since
-the text does not show that a command only removes. OMP, Codex, and Claude
-Code start the core only for text that names a gate file; on Claude Code
-`tackbox-claude-hook` decodes the event before Python starts, and before a
-call it denies a matched event it cannot decode and one the started core does
-not answer.
+passes only when the whole text is plain reads: simple commands in lists and
+pipes, each a reader on a fixed list or a read-only git subcommand, every
+word static with no expansion of any kind, no here-document, and no
+redirection but `<` naming a gate file. Anything else that names one is
+refused without further analysis, text that does not parse included; a parser
+that cannot run blocks the call as unverified. The check reads text, not a
+repository, so it holds in every directory. The refusal names the host's
+remedy: the file's full new text through the write tool, or for Codex the
+owner by hand; a shell removal of a gate line is refused like any write.
+OMP, Codex, and Claude Code start the core only for text that names a gate
+file; on Claude Code `tackbox-claude-hook` decodes the event before Python
+starts, and before a call it denies a matched event it cannot decode and one
+the started core does not answer.
 
-What it guarantees: a guardrail against an agent writing an exception itself,
-not a security boundary (D011 A1). Owner approval exists only as the pre-edit
-ask on the file tools. `dev.py check` and CI establish that the tree is
-consistent - each marker covered by a manifest line, each line by a marker -
-not that the owner approved the lines: a line and its marker written together
-by any route agree. The text gate keeps the literal shell and eval routes
-from going around the ask; it does not turn a consistent tree into an
-approved one.
+What it guarantees: a hint, not a protection or a security boundary (D011
+A1). It catches the ordinary ways an agent writes a gate file from a shell and
+names the right route; deliberate tricks are out of scope. Owner approval
+exists only as the pre-edit ask on the file tools. `dev.py check` and CI
+establish that the tree is consistent - each marker covered by a manifest
+line, each line by a marker - not that the owner approved the lines.
 
 Rationale: the pre-edit ask is worth nothing while a shell call beside it
-appends the same line silently and reaches a green check nobody approved.
-Reading these files is the common shell use, so refusing every mention would
-cost too much; a grammar of understood reads on a real parse tree fails closed
-for every other construct. erclint ships in every platform wheel (Linux,
-macOS, Windows, Android), so the parser adds no artifact and costs the core a
-few milliseconds per gate-naming command. Code has no comparably small read
-vocabulary, so eval is refused on the name alone.
+appends the same line silently. Reading these files is the common shell use,
+so refusing every mention would cost too much; one positive rule over the
+whole parsed text refuses every ordinary write in little code, and a false
+refusal of an unusual read costs the agent one more call. erclint ships in
+every platform wheel, so the parser adds no artifact. Code has no comparably
+small read vocabulary, so eval is refused on the name alone.
 
 Rejected alternatives: parsing shell by hand - a flat token stream loses which
 word a substitution belongs to and which word a redirection targets; bashlex -
 it rejects valid Bash and drops an unquoted here-document's substitutions from
 its tree; tree-sitter-bash - it builds partial trees on errors, rejects
 `${ ;}`, and has no Android wheel; `bash -n` - it reports syntax, not
-structure.
+structure; following names through expansions and refusing text that could
+redefine a reader - it hunts deliberate tricks a hint need not catch.
 
 Named gaps: (T1) a write that reaches a gate file without naming it - a glob,
 a recursive search-and-replace, checkout, merge, apply, a script file, a name
-built at run time, a path piped out of a read - is not seen; the tree gates own
-its consistency. (T2) a name split by quotes or escapes inside it
-(`.git''attributes`), and a path through `..` inside `.tackbox`
-(`.tackbox/x/../approvals`), are not seen. (T3) false refusals: a gate name
-carried by a here-document (a commit message on stdin included), a read
-through a command off the list (`sed -n`, `find`, `echo`, a `for` loop,
-`while read` from the file), an expansion in the naming word
-(`"$root/.gitattributes"`, `${f:-.gitattributes}`), a gate read in text that
-also runs `eval`, `source`, or `$cmd`, an eval mention of `a-.gitattributes`,
-any eval read, and a `.gitattributes` write in a repository without tackbox.
-(T4) shell writes into excluded files and a root `dev.py` removal through the
-shell stay unguarded: generators run in the shell, and every check run names
-`dev.py`. (T5) the reader list trusts its commands: programs a reader or git
-runs from configuration (a pager, an external diff, hooks, an rg config file)
-and a reader the same text redirects through `PATH` are not inspected;
-`rg --pre` in the text is refused. (T6) the text is read as Bash; another
-shell may read the same text differently.
+built at run time - is not seen; the tree gates own its consistency. (T2) a
+name split by quotes or escapes inside it (`.git''attributes`) or joined to
+`-`, `+`, or `~` (`${f:-.gitattributes}`), and a path through `..` inside
+`.tackbox` (`.tackbox/x/../approvals`), are not seen. (T3) false refusals:
+gate-naming text that does anything besides plain reads (`cd`, `echo`,
+`|| true`, `git push`, `[[ ]]`, a loop, a variable, a here-document such as a
+commit message on stdin), `file@.gitattributes` beside an expansion, a read
+through a command off the list (`sed -n`, `find`), any eval read, and a
+`.gitattributes` write in a repository without tackbox. (T4) shell writes into
+excluded files and a root `dev.py` removal through the shell stay unguarded:
+generators run in the shell, and every check run names `dev.py`. (T5) the
+reader list trusts its commands: programs a reader or git runs from its
+options or configuration (`rg --pre`, `git -c`, a pager, an external diff,
+hooks) and a reader the same text redirects through `PATH` are not inspected.
+(T6) the text is read as Bash; another shell may read the same text
+differently.
 
 ## D024 - engines from upstream, runtimes from the system, no republishing (2026-12-19)
 

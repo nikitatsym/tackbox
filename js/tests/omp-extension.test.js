@@ -283,7 +283,7 @@ test('bash and eval that may write a gate file are blocked by the real core; a p
   const entry = 'a.py: no-report: retried by the caller'
   const append = await toolCall(command, { command: `echo '${entry}' >> .tackbox/approvals` }, context(), 'bash')
   assert.equal(append.block, true)
-  assert.match(append.reason, /names \.tackbox\/approvals outside a plain read/)
+  assert.match(append.reason, /names \.tackbox\/approvals in shell text that is not only plain reads/)
   assert.match(append.reason, /replace it with `write`/)
   const code = `open('.tackbox/approvals', 'a').write('${entry}\\n')`
   const written = await toolCall(command, { language: 'py', code }, context(), 'eval')

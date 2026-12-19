@@ -1361,11 +1361,11 @@ def _text_outcome(tool: str, text: str) -> hookproto.Outcome:
         head = (
             f"tackbox did not run this call: it names {named} in text that does not parse as Bash"
             f" ({verdict.unparsed})." if verdict.unparsed
-            else f"tackbox did not run this call: it names {named} outside a plain read."
+            else f"tackbox did not run this call: it names {named} in shell text that is not only plain reads."
         )
         reads = (
-            f"Plain reads pass: {textgate.PLAIN_READS}, naming the file literally, without a"
-            " redirection into it."
+            f"Shell text naming it passes only as plain reads: {textgate.PLAIN_READS}, in lists and"
+            " pipes, with no expansion, no here-document, and no redirection into it."
         )
     head += " A gate file changes only by a full new text, so the owner can approve the exact lines it adds."
     writer = _GATE_WRITERS[tool]
