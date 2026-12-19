@@ -24,9 +24,10 @@ type Command struct {
 }
 
 // Reply is a parsed text: its simple commands in source order and whether it
-// is Simple, or Err, why it does not parse. Simple text has no expansion of
-// any kind, no here-document, and no command but simple ones in lists and
-// pipelines.
+// is Simple, or Err, why it does not parse. Simple text has no parameter or
+// arithmetic expansion, command or process substitution, extended glob, or
+// here-document, and no command but simple ones in lists and pipelines; plain
+// globs, tildes and braces stay in its words.
 type Reply struct {
 	Commands []Command
 	Simple   bool

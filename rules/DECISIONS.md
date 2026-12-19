@@ -1004,20 +1004,25 @@ last component, before a glob, or before `.` components (`.tackbox/./.`), a
 that merely contain a gate name (`backup.gitattributes`,
 `.tackbox/approvals.bak`) are not gate files. In text the core and the JS
 prefilters share one pattern, which takes any character but a name character
-as a component's end; the core then reads a static word's value by the
-characters that end a path, a glob, an option value, or a program token, so
-`file@.gitattributes` is one file name. Eval code that names a gate file is
-refused. Shell text that names one is parsed as Bash with
-`mvdan.cc/sh/v3/syntax`, linked into erclint (`erclint -shell-syntax`), and
-passes only when the whole text is plain reads: simple commands in lists and
-pipes, each a reader on a fixed list or a read-only git subcommand, every
-word static with no expansion of any kind, no here-document, and no
-redirection but `<` naming a gate file. Anything else that names one is
-refused without further analysis, text that does not parse included; a parser
-that cannot run blocks the call as unverified. The check reads text, not a
-repository, so it holds in every directory. The refusal names the host's
-remedy: the file's full new text through the write tool, or for Codex the
-owner by hand; a shell removal of a gate line is refused like any write.
+as a component's end, so eval code that opens `file@.gitattributes` names
+`.gitattributes`. Eval code that names a gate file is refused. Shell text
+that names one is parsed as Bash with `mvdan.cc/sh/v3/syntax`, linked into
+erclint (`erclint -shell-syntax`), and passes only when the whole text is
+plain reads: simple commands in lists and pipes, each a reader on a fixed
+list or a read-only git subcommand, no word with a parameter expansion, a
+command substitution, an arithmetic expansion, a process substitution or an
+extended glob, no here-document, and no redirection but `<` naming a gate
+file. That is not every Bash expansion: a glob, a tilde, and braces pass.
+Simple commands without that syntax or a here-document that are not all
+plain reads are refused for the gate files their words name, each word's
+value read by the characters that end a path, a glob, an option value, or a
+program token; only there is `file@.gitattributes` one file name. Anything
+else that names one is refused without further analysis, text that does not
+parse included; a parser that cannot run blocks the call as unverified. The
+check reads text, not a repository, so it holds in every directory. The
+refusal names the host's remedy: the file's full new text through the write
+tool, or for Codex the owner by hand; a shell removal of a gate line is
+refused like any write.
 OMP, Codex, and Claude Code start the core only for text that names a gate
 file; on Claude Code `tackbox-claude-hook` decodes the event before Python
 starts, and before a call it denies a matched event it cannot decode and one
@@ -1054,11 +1059,12 @@ name split by quotes or escapes inside it (`.git''attributes`) or joined to
 `.tackbox` (`.tackbox/x/../approvals`), are not seen. (T3) false refusals:
 gate-naming text that does anything besides plain reads (`cd`, `echo`,
 `|| true`, `git push`, `[[ ]]`, a loop, a variable, a here-document such as a
-commit message on stdin), `file@.gitattributes` beside an expansion, a read
-through a command off the list (`sed -n`, `find`), any eval read, and a
-`.gitattributes` write in a repository without tackbox. (T4) shell writes into
-excluded files and a root `dev.py` removal through the shell stay unguarded:
-generators run in the shell, and every check run names `dev.py`. (T5) the
+commit message on stdin), `file@.gitattributes` in eval code or beside that
+dynamic syntax, a read through a command off the list (`sed -n`, `find`),
+any eval read, and a `.gitattributes` write in a repository without
+tackbox. (T4) shell writes into excluded files and a root `dev.py` removal
+through the shell stay unguarded: generators run in the shell, and every
+check run names `dev.py`. (T5) the
 reader list trusts its commands: programs a reader or git runs from its
 options or configuration (`rg --pre`, `git -c`, a pager, an external diff,
 hooks) and a reader the same text redirects through `PATH` are not inspected.

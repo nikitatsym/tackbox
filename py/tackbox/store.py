@@ -235,8 +235,18 @@ def verify(entry: Path) -> str | None:
     return f"{entry} changed after install (tree sha256 {got}, recorded {recorded}); {_REINSTALL}"
 
 
+def platform_tools(platform: dict) -> dict:
+    """A manifest platform's engine pins by tool name, each complete for its kind."""
+    tools = platform["tools"]
+    for name, pin in tools.items():
+        validate_pin(name, pin)
+    return tools
+
+
 def validate_pin(name: str, pin: dict) -> None:
     """Refuse a manifest pin that lacks what its kind needs to be fetched."""
+    if not isinstance(pin, dict):
+        raise EnginesStoreError(f"the {name} pin is not an object: {pin!r}")
     keys = _CARGO_KEYS if "cargo_bin" in pin else _NODE_KEYS if name == "node" else _DOWNLOAD_KEYS
     missing = [key for key in keys if not pin.get(key)]
     if missing:

@@ -248,13 +248,14 @@ def test_an_opengrep_fetch_failure_names_the_artifact(served_opengrep, monkeypat
 
 
 def test_opengrep_pin_is_read_from_the_manifest(tmp_path, monkeypatch):
+    pin = {
+        "version": "9.8.7",
+        "source_url": "https://example.invalid/9.8.7",
+        "archive_sha256": "0" * 64,
+        "bin_name": "opengrep",
+    }
     entries = {
-        key: {
-            "opengrep": {
-                "version": "9.8.7",
-                "source_url": "https://example.invalid/9.8.7",
-            }
-        }
+        key: {"wheel_plat": "any", "tools": {"opengrep": pin}}
         for key in (
             "linux-x86_64",
             "linux-aarch64",
@@ -267,10 +268,7 @@ def test_opengrep_pin_is_read_from_the_manifest(tmp_path, monkeypatch):
     manifest.write_text(json.dumps({"platforms": entries}))
     monkeypatch.setattr(dev, "_ROOT", tmp_path)
 
-    assert dev._opengrep_pin() == {
-        "version": "9.8.7",
-        "source_url": "https://example.invalid/9.8.7",
-    }
+    assert dev._opengrep_pin() == pin
 
 
 def test_unknown_command_exits_2():

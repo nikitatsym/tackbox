@@ -51,26 +51,37 @@ import to silence the finding.
   `.tackbox/reporters`, the `.tackbox` directory itself (as the last
   component, before a glob such as `.tackbox/*`, or followed by `.`
   components such as `.tackbox/.`), and `.gitattributes` in any directory.
-  `backup.gitattributes`, `file@.gitattributes`, `.gitattributes.orig`,
-  `.tackbox/approvals.bak`, and other files inside `.tackbox` are not gate
-  files. Eval code that names one is refused whatever it does. Shell text
-  that names one is parsed as Bash with `mvdan.cc/sh` (erclint's
-  `-shell-syntax` mode) and passes only when the whole text is plain reads:
+  `backup.gitattributes`, `.gitattributes.orig`, `.tackbox/approvals.bak`,
+  and other files inside `.tackbox` are not gate files. The text is matched
+  as free text, where any character but an ASCII letter or digit, `_`, `.`,
+  `~`, `+`, or `-` ends a component, so eval code that opens
+  `file@.gitattributes` names `.gitattributes`. Eval code that names one is
+  refused whatever it does. Shell text that names one is parsed as Bash with
+  `mvdan.cc/sh` (erclint's `-shell-syntax` mode) and passes only when the
+  whole text is plain reads:
   - every command is `cat`, `head`, `tail`, `grep`, `rg`, `wc`, `diff`,
     `cmp`, `ls`, `stat`, `test`, or `[`, or git `diff`, `log`, `show`,
     `blame`, `status`, `ls-files`, `add`, or `commit` without `--output`,
     after any global options, in lists (`;`, `&&`, `||`) and pipes;
-  - every word is static, with no expansion of any kind (`$x`, `$( )`,
-    backquotes, `$(( ))`, `<( )`), and there is no here-document;
+  - no word holds a parameter expansion (`$x`, `${x}`), a command
+    substitution (`$( )`, backquotes), an arithmetic expansion (`$(( ))`),
+    a process substitution (`<( )`), or an extended glob (`@( )`), and
+    there is no here-document; other expansions pass, such as a glob
+    (`*.py`), a tilde (`~`), and braces (`{a,b}`);
   - no redirection but `<` names a gate file.
 
-  Anything else that names one is refused, text that does not parse
-  included; a parser that cannot run blocks the call as unverified. The
-  reason names the host's remedy, the file's full new text through the write
-  tool. The text names no repository, so the check applies in every
-  directory, repositories without tackbox included. Removing a gate line
-  stays free through the write tool; through the shell it is refused like
-  any other write.
+  Text of only simple commands in lists and pipes, with none of that
+  dynamic syntax and no here-document, that is not all plain reads is
+  refused only for the gate files its words name, each word read as a file
+  name: a component then ends only where a path, a glob, an option value, or
+  a program token does, so `echo x > file@.gitattributes` passes. Anything
+  else that names one is refused, text that does not parse included; a
+  parser that cannot run blocks the call as unverified. The reason names the
+  host's remedy, the file's full new text through the write tool. The text
+  names no repository, so the check applies in every directory,
+  repositories without tackbox included. Removing a gate line stays free
+  through the write tool; through the shell it is refused like any other
+  write.
 - **Not seen before a call**: a write that reaches a gate file without naming
   it (a glob, a recursive search-and-replace, `git checkout`, `git apply`, a
   script file, a name built at run time such as `$dir.gitattributes`), a name

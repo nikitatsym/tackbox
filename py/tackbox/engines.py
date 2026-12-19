@@ -123,7 +123,8 @@ def tool_pins() -> dict:
 
 def _checkout_pins() -> dict:
     manifest = _TACKBOX_PKG_ROOT.parent.parent / "engines" / "manifest.json"
-    return json.loads(manifest.read_text(encoding="utf-8"))["platforms"]
+    platforms = json.loads(manifest.read_text(encoding="utf-8"))["platforms"]
+    return {key: store.platform_tools(platform) for key, platform in platforms.items()}
 
 
 def _vendor_dir() -> Path:
@@ -190,12 +191,14 @@ def _resolve(name: str) -> Tool:
     return Tool(name, entry / pin["bin_name"], pin["version"], "store", entry)
 
 
-def _installed(name: str, pinned: str | None) -> Tool:
-    found = store.which(name)
+def _installed(name: str, pinned: str | None, outside: Path | None = None) -> Tool:
+    """`name` on PATH, skipping the PATH entries for the directory `outside`."""
+    found = store.which(name, path=None if outside is None else _path_outside(outside))
     if found is None:
+        where = "on PATH" if outside is None else f"on PATH outside tackbox's environment {outside}"
         raise EnginesStoreError(
-            f"{USE_INSTALLED_ENV}=1 but {name} is not on PATH; install it, or unset "
-            f"{USE_INSTALLED_ENV} to fetch the pinned one"
+            f"{USE_INSTALLED_ENV}=1 but {name} is not {where}; install it, or unset "
+            f"{USE_INSTALLED_ENV} to use the pinned one"
         )
     version = probe_version(found)
     if pinned is None:
@@ -206,6 +209,11 @@ def _installed(name: str, pinned: str | None) -> Tool:
         note = f"differs from the pinned {pinned}"
     sys.stderr.write(f"tackbox: {USE_INSTALLED_ENV}: {name} {version} at {found} {note}\n")
     return Tool(name, found, version, "installed")
+
+
+def _path_outside(directory: Path) -> str:
+    return os.pathsep.join(entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+                           if not (os.path.isdir(entry) and os.path.samefile(entry, directory)))
 
 
 def _system_node() -> Tool | None:
@@ -294,22 +302,23 @@ def fetch_all() -> list[Tool]:
     included even where a PATH node fits: a copy of the store then serves a
     machine of the same platform without network or a fitting Node.js."""
     fetched = []
-    for key, pin in tool_pins().items():
-        name = key.replace("_", "-")
+    for name, pin in tool_pins().items():
         entry = store.ensure_tool(name, pin)
         fetched.append(Tool(name, entry / pin["bin_name"], pin["version"], "store", entry))
     return [*fetched, tool("npm-packages")]
 
 
 def _resolve_ast_grep() -> Tool:
-    if use_installed():
-        return _installed("ast-grep", AST_GREP_VERSION)
     # An unactivated venv keeps its console scripts off PATH, so look beside the interpreter.
     beside = Path(sys.executable).with_name(exe_name("ast-grep"))
+    if use_installed():
+        # uvx puts the directory of the ast-grep-cli dependency (none on Android) first on PATH.
+        own = None if "ast-grep" in tool_pins() else beside.parent
+        return _installed("ast-grep", AST_GREP_VERSION, own)
     if beside.is_file():
         return Tool("ast-grep", beside, AST_GREP_VERSION, "python")
     # Android has no ast-grep-cli wheel; its pin builds the crate instead.
-    pin = tool_pins().get("ast_grep")
+    pin = tool_pins().get("ast-grep")
     if pin is None:
         raise EnginesStoreError(
             f"ast-grep is not beside the Python interpreter ({beside}), where tackbox's "

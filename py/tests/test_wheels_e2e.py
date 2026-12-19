@@ -187,7 +187,7 @@ def _doctor_line(stdout: str, check: str) -> str:
 def test_first_run_fetches_every_engine_upstream_into_the_store(first_doctor, session_store):
     assert first_doctor.returncode == 0, first_doctor.stdout + first_doctor.stderr
     assert "doctor: 11 checks, 0 failed" in first_doctor.stdout
-    pins = load_manifest()["platforms"][HOST]
+    pins = load_manifest()["platforms"][HOST]["tools"]
     fetched = [line for line in first_doctor.stderr.splitlines() if line.startswith("tackbox: fetching ")]
     assert fetched == [f"tackbox: fetching {name} {pins[name]['version']} from {pins[name]['source_url']}"
                        for name in ("opengrep", "jscpd", "node")]
@@ -432,6 +432,24 @@ def test_the_opt_in_reports_an_installed_version_that_differs_from_the_pin(
     )
 
 
+def test_the_opt_in_runs_an_installed_ast_grep_not_the_dependency_uvx_puts_first(
+        tmp_path, hermetic_venv, fixture_repo, session_store, first_doctor):
+    """uvx runs tackbox with its environment's bin, which holds the ast-grep-cli
+    dependency, first on PATH; the ast-grep the user installed comes after it."""
+    own_bin = _venv_bin(hermetic_venv, "ast-grep").parent
+    external = tmp_path / "external"
+    fake_tool(external, "ast-grep", "ast-grep 0.44.0", tmp_path / "external.log")
+    env = {**_opted_in_env(tmp_path, [own_bin, external]), store.STORE_ENV: str(session_store)}
+    result = _run([str(_tackbox(hermetic_venv)), "doctor"], cwd=fixture_repo, env=env)
+    found = _child_which("ast-grep", {"PATH": str(external)}, fixture_repo)
+    pinned = engines.AST_GREP_VERSION
+    assert f"tackbox: TACKBOX_USE_INSTALLED: ast-grep 0.44.0 at {found} differs from the pinned {pinned}" \
+        in result.stderr
+    assert _doctor_line(result.stdout, "ast-grep") == (
+        f"ok ast-grep: 0.44.0 at {found} (TACKBOX_USE_INSTALLED; differs from the pinned {pinned})"
+    )
+
+
 def test_build_restores_source_tree(wheels):
     """Leftover staged files in py/tackbox would ride into every dev
     `uv run --directory py` rebuild."""
@@ -454,7 +472,7 @@ def test_every_wheel_pins_its_platform_engines_and_ships_none(wheels):
             "tackbox/bin/javalint.jar",
         }, key
         assert ej["platform"] == key
-        assert ej["tools"] == {k: v for k, v in manifest["platforms"][key].items() if k != "wheel_plat"}
+        assert ej["tools"] == manifest["platforms"][key]["tools"]
 
 
 def test_thin_wheel_carries_javalint_jar(wheels):

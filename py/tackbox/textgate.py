@@ -11,9 +11,10 @@ followed by `.` components), and any `.gitattributes`. Other files inside
 Eval code that names one is refused whatever it does. Shell text that names one
 is parsed as Bash by erclint (mvdan.cc/sh) and passes only when it is plainly
 reads: simple commands in lists and pipes, each a reader or a read-only git
-subcommand, with no expansion of any kind, no here-document, and no
-redirection but `<` naming a gate file. Anything else that names one is
-refused, text that does not parse included.
+subcommand, with no parameter or arithmetic expansion, command or process
+substitution, extended glob, or here-document, and no redirection but `<`
+naming a gate file; plain globs, tildes and braces pass. Anything else that
+names one is refused, text that does not parse included.
 """
 
 from __future__ import annotations

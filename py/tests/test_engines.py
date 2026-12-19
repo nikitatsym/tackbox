@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import tarfile
 from pathlib import Path
@@ -479,6 +480,38 @@ def test_ast_grep_comes_from_beside_the_interpreter_never_from_path(isolated, mo
     assert not log.exists()
 
 
+def test_the_opt_in_runs_an_installed_ast_grep_past_the_dependency_first_on_path(isolated, monkeypatch, capsys):
+    """uvx puts tackbox's environment, which holds the ast-grep-cli dependency, first on PATH."""
+    monkeypatch.setenv(engines.USE_INSTALLED_ENV, "1")
+    own_bin = isolated / "tool-env" / "bin"
+    fake_tool(own_bin, "ast-grep", f"ast-grep {engines.AST_GREP_VERSION}", isolated / "dependency.log")
+    installed = fake_tool(isolated / "fakes", "ast-grep", "ast-grep 0.51.3", isolated / "ran.log")
+    monkeypatch.setattr(engines.sys, "executable", str(own_bin / "python"))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(own_bin), str(isolated / "fakes")]))
+    _pins(monkeypatch, {})
+    tool = engines.tool("ast-grep")
+    assert (tool.origin, tool.version) == ("installed", "0.51.3")
+    assert tool.path.samefile(installed)
+    assert capsys.readouterr().err == (f"tackbox: TACKBOX_USE_INSTALLED: ast-grep 0.51.3 at {tool.path} "
+                                       f"differs from the pinned {engines.AST_GREP_VERSION}\n")
+    installed.unlink()
+    monkeypatch.setattr(engines, "_tools", {})
+    with pytest.raises(engines.EnginesStoreError,
+                       match=re.escape(f"ast-grep is not on PATH outside tackbox's environment {own_bin}")):
+        engines.tool("ast-grep")
+    assert not (isolated / "dependency.log").exists()
+
+
+def test_on_android_the_opt_in_takes_an_ast_grep_beside_the_interpreter(isolated, monkeypatch):
+    """Android has no ast-grep-cli dependency, so an ast-grep beside a system Python is the user's."""
+    monkeypatch.setenv(engines.USE_INSTALLED_ENV, "1")
+    beside = fake_tool(isolated / "fakes", "ast-grep", "ast-grep 0.51.3", isolated / "ran.log")
+    monkeypatch.setattr(engines.sys, "executable", str(isolated / "fakes" / "python"))
+    _pins(monkeypatch, {"ast-grep": {"version": engines.AST_GREP_VERSION}})
+    tool = engines.tool("ast-grep")
+    assert tool.origin == "installed" and tool.path.samefile(beside)
+
+
 def test_an_installed_tool_found_through_a_relative_path_entry_is_absolute(isolated, monkeypatch):
     monkeypatch.setenv(engines.USE_INSTALLED_ENV, "1")
     exe = fake_tool(isolated / "fakes", "opengrep", "2.2.0", isolated / "ran.log")
@@ -529,6 +562,25 @@ def test_fetch_all_stores_the_pinned_node_even_where_a_path_node_fits(isolated, 
     assert [tool.name for tool in fetched] == ["node", "opengrep", "npm-packages"]
     assert upstream.hits == {"node.tar.gz": 1, "opengrep": 1}
     assert fetched[0].path.read_bytes() == b"node"
+
+
+def test_fetch_from_a_checkout_fetches_each_engine_its_manifest_pins(isolated, monkeypatch):
+    """The checkout's engines/manifest.json keeps a platform's own fields beside its engine pins."""
+    requested = []
+
+    def ensure_tool(name, pin):
+        store.validate_pin(name, pin)
+        requested.append(name)
+        return isolated / "store" / name
+
+    monkeypatch.setattr(store, "ensure_tool", ensure_tool)
+    packages = engines.Tool("npm-packages", isolated / "node_modules", "9.0.0", "store")
+    monkeypatch.setitem(engines._tools, "npm-packages", packages)
+    assert not engines.is_hermetic()
+    fetched = engines.fetch_all()
+    runtime = "ast-grep" if store.platform_key() == "android-aarch64" else "node"
+    assert sorted(requested) == sorted(["opengrep", "jscpd", runtime])
+    assert [tool.name for tool in fetched] == [*requested, "npm-packages"]
 
 
 def test_the_banner_resolves_and_probes_only_what_the_run_used(isolated, monkeypatch):

@@ -69,9 +69,12 @@ again.
 ## Installed tools
 
 `TACKBOX_USE_INSTALLED=1` makes tackbox run the opengrep, jscpd, Node.js and
-ast-grep found on PATH instead of the pinned ones. It is never automatic. For
-each tool it uses, tackbox prints its path and version and whether that
-matches the pin, for example:
+ast-grep found on PATH instead of the pinned ones. Outside Android, ast-grep
+is looked up past the directory of tackbox's own Python, which holds the
+`ast-grep-cli` it depends on and which `uvx` puts first on PATH. It is never
+automatic, and a tool it needs that is not installed is an error, not a
+fallback to the pin. For each tool it uses, tackbox prints its path and
+version and whether that matches the pin, for example:
 
 ```text
 tackbox: TACKBOX_USE_INSTALLED: opengrep 1.9.0 at /usr/bin/opengrep differs from the pinned 2.2.0
@@ -89,9 +92,11 @@ the tackbox version that machine runs, on a networked machine of its
 platform. It fetches every engine the platform pins, the nodejs.org Node.js
 build included, and installs the npm packages. Ordinary runs and
 `tackbox doctor` fetch that Node.js build only where no fitting Node.js is on
-PATH, so their store serves only machines that have one. Copy the store
-directory and point `TACKBOX_STORE` at the copy; entries are found by their
-pins, so nothing is fetched.
+PATH or, to install the npm packages, where the fitting one has no npm; a
+store they filled beside a fitting Node.js with npm lacks the build and
+serves only machines that have a fitting Node.js. Copy the store directory
+and point `TACKBOX_STORE` at the copy; entries are found by their pins, so
+nothing is fetched.
 
 The store holds the third-party engines only. The offline machine still
 needs:

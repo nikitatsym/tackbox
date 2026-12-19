@@ -108,17 +108,9 @@ def _reset_generated_dir(path: Path) -> None:
         shutil.rmtree(path)
 
 
-def platform_tools(manifest: dict, key: str) -> dict:
-    """The engine pins a platform's wheel carries, each complete for its kind."""
-    tools = {name: pin for name, pin in manifest["platforms"][key].items() if name != "wheel_plat"}
-    for name, pin in tools.items():
-        store.validate_pin(name.replace("_", "-"), pin)
-    return tools
-
-
 def prepare_thin(key: str, manifest: dict, jar: Path, version: str) -> Path:
-    tools = platform_tools(manifest, key)
     pins = manifest["platforms"][key]
+    tools = store.platform_tools(pins)
     thin_root = PY_DIR / "tackbox"
     for sub in ("bin", "rules", "third_party", "vendor"):
         _reset_generated_dir(thin_root / sub)
