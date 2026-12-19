@@ -36,10 +36,10 @@ async function decide(event, options) {
   return asDecision(decoded.value, event.phase)
 }
 
-function resolveArgv(env, version) {
+function resolveArgv(env, version, subcommand = SUBCOMMAND) {
   const override = env[COMMAND_ENV]
   if (typeof override !== 'string' || override.trim() === '') {
-    return { value: ['uvx', `tackbox@${version}`, SUBCOMMAND], error: null }
+    return { value: ['uvx', `tackbox@${version}`, subcommand], error: null }
   }
   const decoded = parseJson(override)
   const argv = decoded.value
@@ -53,7 +53,7 @@ function resolveArgv(env, version) {
       error: `${COMMAND_ENV} must be a JSON array of argv strings; the tackbox hook did not run`,
     }
   }
-  return { value: [...argv, SUBCOMMAND], error: null }
+  return { value: [...argv, subcommand], error: null }
 }
 
 function execute(argv, event, timers, spawnChild = spawn) {

@@ -46,7 +46,8 @@ A host sends no request for a call that changed no file, and blocks or warns
 by itself for a call whose files it cannot name.
 
 A bash or eval call names no file. Before it runs, a host whose text for it
-contains `.tackbox` or `.gitattributes` sends the text instead of targets:
+names a gate file, as the [agent hook contract](agent-hook.md#session-and-gates)
+matches names, sends the text instead of targets:
 
 ```json
 {"phase": "pre", "tool": "bash", "text": "echo 'app/svc.py: no-report: retried' >> .tackbox/approvals"}
@@ -56,7 +57,9 @@ contains `.tackbox` or `.gitattributes` sends the text instead of targets:
   `shell` from one that cannot (Codex); the refusal's remedy follows it. `eval`
   text is code: any gate file it names refuses it.
 - `text` is the call's non-empty command or code. A text request is `pre`
-  only and carries no `targets`; its response is `allow` or `block`.
+  only and carries no `targets`; its response is `allow` or `block`, a `block`
+  with `unverified` when tackbox could not run its shell parser. The text
+  selects no repository: the answer is the same in every directory.
 
 The response is `{"decision": ..., "reason": ...}`, with an
 empty reason for `allow`. The decisions map the semantic outcomes: inactive and

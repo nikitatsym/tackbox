@@ -616,8 +616,10 @@ referencing a pre-existing macro widens without the ask - by design (no second
 manifest); the integrated change stays in the
 commit/PR diff, the summary line and escapes name the population, and
 review owns the rest (hosts collapse excluded diffs - reviewers must
-expand them). (R3) the textual pre-edit comparison over-asks on lookalikes
-inside `.gitattributes`; superset on literal names. (R4) host
+expand them). A green check shows such a rule is in effect, not that the
+owner approved it: only the ask or a review of the diff does. (R3) the
+textual pre-edit comparison over-asks on lookalikes inside `.gitattributes`;
+superset on literal names. (R4) host
 attribute spellings drift; the honored set is pinned here - extending
 it is a plan-level change, not an executor call.
 
@@ -830,7 +832,9 @@ Rationale: old inconsistencies belong to the tree gates. Attributing them
 to every tool result trains agents to ignore feedback and falsely claims
 to undo writes. The pre refusal stops unrelated edits while leaving a
 human-gated route to repair the current debt. Commits do not approve
-markers; they only change which debt belongs to the session.
+markers; they only change which debt belongs to the session. The tree gates
+check consistency, not approval: a marker and a manifest line that agree pass
+them whoever wrote the line. Owner approval is the pre-edit ask alone (D023).
 
 ## D021 - unused bindings are a mandatory lane (2026-10-10)
 
@@ -992,39 +996,68 @@ the caller reports the error to a user or telemetry sink.
 Rules affected: none. A `tackbox hook` / `tackbox hook-protocol` contract;
 marker semantics and the whole-tree gates are unchanged.
 
-Decision: before a bash or eval call runs, the hook reads its text. A call
-that names a gate file literally - `.tackbox/approvals`, `.tackbox/reporters`,
-the `.tackbox` directory, or a `.gitattributes` in any directory - is refused
-as a whole unless every shell simple command that names one is a plain read:
-a command on a fixed reader list or a git subcommand that leaves the worktree
-alone (without `--output`), with no write redirection into the file, no
-command substitution in the naming word, no variable assignment holding the
-name, and no heredoc or here-string carrying it. Shell text that cannot be
-split (a quote left open) counts every name. Eval code is not classified: any
-name refuses it. The check reads text, not a repository, so it holds in every
-directory. The refusal names the host's remedy: the file's full new text
-through the write tool, or for Codex the owner by hand. Removing a gate line
-stays free through the write tool only; a shell removal is refused, since the
-text does not show that a command only removes. OMP and Codex start the check
-only for text containing a gate spelling; Claude Code's Bash PreToolUse starts
-it for every command.
+Decision: before a bash or eval call runs, the hook reads its text. A gate
+name counts as a whole path component in any ASCII letter case -
+`.tackbox/approvals`, `.tackbox/reporters`, the `.tackbox` directory as the
+last component or before a glob, a `.gitattributes` in any directory. Other
+files inside `.tackbox` and names that merely contain a gate name
+(`backup.gitattributes`, `.tackbox/approvals.bak`) are not gate files; the
+core and the JS prefilters share one pattern. Eval code that names a gate file
+is refused. Shell text that names one is parsed as Bash with
+`mvdan.cc/sh/v3/syntax`, linked into erclint (`erclint -shell-syntax`), and
+passes only under a positive grammar: every command that names a gate file is
+a reader on a fixed list or a read-only git subcommand, names it in static
+words, has no executable expansion in its redirections, no redirection that
+writes the file and no here-document or here-string carrying its name, sets
+only locale-like variables before its name, and sits in text that declares no
+function or alias. Anything outside the grammar is refused, text that does not
+parse included; a parser that cannot run blocks the call as unverified. The
+check reads text, not a repository, so it holds in every directory. The
+refusal names the host's remedy: the file's full new text through the write
+tool, or for Codex the owner by hand. Removing a gate line stays free through
+the write tool only; a shell removal is refused, since the text does not show
+that a command only removes. OMP, Codex, and Claude Code start the core only
+for text that names a gate file; on Claude Code `tackbox-claude-hook` decodes
+the event before Python starts and refuses a matched event it cannot decode.
+
+What it guarantees: a guardrail against an agent writing an exception itself,
+not a security boundary (D011 A1). Owner approval exists only as the pre-edit
+ask on the file tools. `dev.py check` and CI establish that the tree is
+consistent - each marker covered by a manifest line, each line by a marker -
+not that the owner approved the lines: a line and its marker written together
+by any route agree. The text gate keeps the literal shell and eval routes
+from going around the ask; it does not turn a consistent tree into an
+approved one.
 
 Rationale: the pre-edit ask is worth nothing while a shell call beside it
 appends the same line silently and reaches a green check nobody approved.
 Reading these files is the common shell use, so refusing every mention would
-cost too much; a reader allowlist fails closed for any command it does not
-know. Code has no comparably small read vocabulary, so eval is refused on the
-name alone.
+cost too much; a grammar of understood reads on a real parse tree fails closed
+for every other construct. erclint ships in every platform wheel (Linux,
+macOS, Windows, Android), so the parser adds no artifact and costs the core a
+few milliseconds per gate-naming command. Code has no comparably small read
+vocabulary, so eval is refused on the name alone.
+
+Rejected alternatives: parsing shell by hand - a flat token stream loses which
+word a substitution belongs to and which word a redirection targets; bashlex -
+it rejects valid Bash and drops an unquoted here-document's substitutions from
+its tree; tree-sitter-bash - it builds partial trees on errors, rejects
+`${ ;}`, and has no Android wheel; `bash -n` - it reports syntax, not
+structure.
 
 Named gaps: (T1) a write that reaches a gate file without naming it - a glob,
 a recursive search-and-replace, checkout, merge, apply, a script file, a name
 built at run time, a path piped out of a read - is not seen; the tree gates own
-it. (T2) a name obfuscated with quotes or escapes inside it passes; tackbox is
-a guardrail, not a security boundary (D011 A1). (T3) false refusals: a gate
-name in a heredoc commit message, a read through a command off the list
-(`sed -n`, `find`, a `for` loop), any eval read, and a `.gitattributes` write
-in a repository without tackbox. (T4) shell writes into excluded files and a
-root `dev.py` removal through the shell stay unguarded: generators run in the
-shell, and every check run names `dev.py`. (T5) the reader list trusts its
-commands: one that runs another program from an option or configuration
-(`rg --pre`, a git pager or external diff) is not inspected.
+its consistency. (T2) a name split by quotes or escapes inside it
+(`.git''attributes`) is not seen. (T3) false refusals: a gate name carried by
+a here-document (a commit message on stdin included), a read through a command
+off the list (`sed -n`, `find`, `echo`, a `for` loop, `while read` from the
+file), an expansion in the naming word (`"$root/.gitattributes"`), any eval
+read, and a `.gitattributes` write in a repository without tackbox. (T4) shell
+writes into excluded files and a root `dev.py` removal through the shell stay
+unguarded: generators run in the shell, and every check run names `dev.py`.
+(T5) the reader list trusts its commands: programs a reader or git runs from
+configuration (a pager, an external diff, hooks, an rg config file) and a
+reader the same text redirects through `PATH` or `hash` are not inspected;
+`rg --pre` in the text is refused. (T6) the text is read as Bash; another
+shell may read the same text differently.

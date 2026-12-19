@@ -246,59 +246,41 @@ excluded file, removing the root `dev.py`) ask for approval before the edit.
 `.tackbox/approvals`, `.tackbox/reporters`, and `.gitattributes` change only
 by a full new text, so the ask shows the exact lines added. A bash or eval
 call that names one of them is refused before it runs, unless the shell
-command only reads it (`cat`, `grep`, `git diff`, and the like); eval code
-that names one is refused whatever it does. After an edit, findings on the
-added lines come back as a tool error.
+command only reads it (`cat`, `grep`, `git diff`, and the like; the shell text
+is parsed as Bash); eval code that names one is refused whatever it does.
+This is a guardrail on literal names, not a security boundary. After an edit,
+findings on the added lines come back as a tool error.
 
 The hook does not see a command that reaches a gate file without naming it (a
 glob, a recursive search-and-replace, `git checkout` or `git apply`, a script,
 a name built at run time), shell writes into excluded files, removing the root
 `dev.py` through the shell, or files written by tools the host adapter does not
-know, MCP tools included. `dev.py check` and CI check the whole tree and stay
-the authority. Contract: [docs/agent-hook.md](docs/agent-hook.md).
+know, MCP tools included. `dev.py check` and CI check that the whole tree is
+consistent and stay the authority on it; only the ask shows the owner a gate
+change. Contract: [docs/agent-hook.md](docs/agent-hook.md).
 
-Every host needs `uvx` on PATH: the hook runs tackbox through it. Codex and
-Oh My Pi also need npm and a Node.js matching
+Every host needs `uvx` on PATH, npm, and a Node.js matching
 `>=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0` for the adapter. The
 adapter pins the Python wheel to its own version (`uvx tackbox@<version>`);
 if that wheel is not cached yet, the next edit downloads it, so it needs
-network access then.
-
-### Claude Code
-
-`tackbox hook` reads a Claude Code hook event on stdin and dispatches by
-`hook_event_name` (`PreToolUse`, `PostToolUse`). Wire it once, globally, in
-`~/.claude/settings.json`:
-
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {"matcher": "Edit|Write|MultiEdit|Bash",
-       "hooks": [{"type": "command", "command": "uvx tackbox hook"}]}
-    ],
-    "PostToolUse": [
-      {"matcher": "Edit|Write|MultiEdit",
-       "hooks": [{"type": "command", "command": "uvx tackbox hook", "timeout": 120}]}
-    ]
-  }
-}
-```
-
-`uvx tackbox hook` runs the cached tackbox (no `@latest`), so the in-loop
-hook does not wait for a registry lookup. The `Bash` entry is what refuses a
-command that writes a gate file; it starts tackbox before every Bash call.
-
-### Codex
-
-Install the adapter once; `tackbox-codex-hook` must be on the PATH Codex runs
+network access then. Install the Claude Code and Codex adapters once, so that
+`tackbox-claude-hook` and `tackbox-codex-hook` are on the PATH the host runs
 hooks with:
 
 ```bash
 npm install --global tackbox@latest
 ```
 
-Then wire `tackbox-codex-hook` for `apply_patch`, and before a call also for
+### Claude Code
+
+Wire `tackbox-claude-hook` for `Edit`, `Write`, `MultiEdit`, and before a call
+also for `Bash`, in `~/.claude/settings.json`
+([snippet](docs/agent-hook.md#claude-code)). It starts tackbox only for file
+edits and for Bash commands that name a gate file.
+
+### Codex
+
+Wire `tackbox-codex-hook` for `apply_patch`, and before a call also for
 `Bash`, in `~/.codex/hooks.json` ([snippet](docs/agent-hook.md#codex)). Codex
 has no `ask` decision, so an approval-gated edit blocks with the reason; the
 owner edits it by hand.

@@ -28,7 +28,14 @@ const reportersFlag = "--reporters="
 const usageSinksFlag = "--usage-sinks="
 const pathsFromFlag = "--paths-from"
 
+// shellSyntaxFlag makes erclint the parser of tackbox's shell gate instead.
+const shellSyntaxFlag = "-shell-syntax"
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == shellSyntaxFlag {
+		shellSyntax()
+		return
+	}
 	var spec, usageSpec string
 	var rest []string
 	args := os.Args[1:]

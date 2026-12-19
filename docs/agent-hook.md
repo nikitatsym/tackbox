@@ -1,8 +1,9 @@
 # Agent hook
 
 The contract of `tackbox hook` (Claude Code) and `tackbox hook-protocol`
-(every other host; its wire is in [hook-protocol.md](hook-protocol.md)).
-Wiring per host is in the [README](../README.md#agent-hook).
+(every other host; its wire is in [hook-protocol.md](hook-protocol.md)), and
+the npm adapters that run them. Installation per host is in the
+[README](../README.md#agent-hook).
 
 ## Session and gates
 
@@ -38,22 +39,44 @@ import to silence the finding.
   non-exclusion `.gitattributes` lines; one call that adds several gated lines
   draws one all-or-nothing ask.
 - **Gate files** (`.tackbox/approvals`, `.tackbox/reporters`, any
-  `.gitattributes`, also through a symlink) change only by a full new text (a
-  write, an added file), compared with the current file before it lands:
-  trimmed lines beyond the file's own occurrences are added. The ask shows
-  them as written, with the file's repository path. Any other edit of a gate
-  file, and deleting or moving one, is refused before it runs, with the rest
-  of its call; the reason names the host's remedy.
+  `.gitattributes`, in any letter case, also through a symlink) change only by
+  a full new text (a write, an added file), compared with the current file
+  before it lands: trimmed lines beyond the file's own occurrences are added.
+  The ask shows them as written, with the file's repository path. Any other
+  edit of a gate file, and deleting or moving one, is refused before it runs,
+  with the rest of its call; the reason names the host's remedy.
 - **Bash and eval** name no file, so the hook reads their text before they
-  run. A call that names a gate file (`.tackbox/approvals`,
-  `.tackbox/reporters`, the `.tackbox` directory, any `.gitattributes`) is
-  refused as a whole, unless each shell command that names one is a plain
-  read: `cat`, `head`, `tail`, `grep`, `rg`, `wc`, `diff`, `cmp`, `ls`,
-  `stat`, `test`, or git `diff`, `log`, `show`, `blame`, `status`,
-  `ls-files`, `add`, `commit` without `--output`; with no redirection into
-  the file, no command substitution around its name, no variable holding it,
-  and no heredoc or here-string that carries it. Eval code that names a gate
-  file is refused whatever it does, since code has no small read vocabulary.
+  run: a guardrail on literal names, not a security boundary. A gate name
+  counts as a whole path component in any letter case: `.tackbox/approvals`,
+  `.tackbox/reporters`, the `.tackbox` directory itself (as the last
+  component, or before a glob such as `.tackbox/*`), and `.gitattributes` in
+  any directory. `backup.gitattributes`, `.gitattributes.orig`,
+  `.tackbox/approvals.bak`, and other files inside `.tackbox` are not gate
+  files. A call that names one is refused as a whole, unless it is shell text
+  in which every command naming one is a plain read. Eval code is refused on
+  the name alone, since code has no small read vocabulary. Shell text is
+  parsed as Bash with `mvdan.cc/sh` (erclint's `-shell-syntax` mode); text
+  that does not parse is refused, and a parser that cannot run blocks the call
+  as unverified. Every command is checked, those nested in substitutions,
+  subshells, pipelines, lists, loops, and here-documents included; a comment
+  is not a command. A plain read:
+  - is `cat`, `head`, `tail`, `grep`, `rg` (without `--pre`), `wc`, `diff`,
+    `cmp`, `ls`, `stat`, `test`, `[`, or `[[ ]]`; or git `diff`, `log`,
+    `show`, `blame`, `status`, `ls-files`, `add`, or `commit` without
+    `--output`, preceded only by the global options `-C`, `-c`, `--git-dir`,
+    `--work-tree`, `--namespace`, or flags such as `--no-pager`, every git
+    word static;
+  - names the file in static words: quotes and line continuations are fine,
+    an expansion in the word (`$(pwd)/.gitattributes`, `$HOME/...`) is not;
+  - has no command substitution (`$( )`, backquotes, `${ ;}`, `<( )`, `>( )`)
+    in its redirections, no redirection that writes the file (`>`, `>>`,
+    `2>`, `&>`, `<>`, `>&`), and no here-document or here-string carrying its
+    name; reading it with `<` is fine;
+  - sets no variable before its name but `LANG`, `LANGUAGE`, `LC_*`, `TZ`,
+    `NO_COLOR`, `TERM`, or `COLUMNS`;
+  - sits in text that declares no function or alias, which could redefine
+    a reader.
+
   The reason names the host's remedy, the file's full new text through the
   write tool. The text names no repository, so the check applies in every
   directory, repositories without tackbox included. Removing a gate line stays
@@ -61,11 +84,16 @@ import to silence the finding.
   write, because the text does not show that a command only removes.
 - **Not seen before a call**: a write that reaches a gate file without naming
   it (a glob, a recursive search-and-replace, `git checkout`, `git apply`, a
-  script file, a name built at run time, a path piped out of a read), a name
-  spelled with quotes or escapes inside it, shell writes into excluded files
+  script file, a name built at run time such as `$dir.gitattributes`, a path
+  piped out of a read), a name split by quotes or escapes inside it
+  (`.git''attributes`), programs a reader or git runs from configuration (a
+  pager, an external diff, hooks), a reader the same text redirects through
+  `PATH` or `hash`, shell writes into excluded files
   (generators run there), removing the root `dev.py` through the shell, and
   files written by tools a host adapter does not enumerate. `dev.py check` and
-  CI judge the resulting tree.
+  CI judge the resulting tree: they check that markers and manifest lines
+  agree, not that the owner approved them. Only the ask before a file-tool
+  edit shows the owner a gate change.
 - An unclassifiable file mutation or a failed policy dependency blocks
   before it can run; it is never weakened into an approval prompt.
   Session approvals debt also blocks an edit if any target in that repository
@@ -102,6 +130,36 @@ the session starts outside Git.
   decision says (it rides the JSON on stdout, never the exit code); `1` and
   no decision for unreadable stdin or a request the
   [wire](hook-protocol.md) rejects.
+
+## Claude Code
+
+`tackbox-claude-hook`, from the npm package, filters Claude Code's events
+before `tackbox hook`. Wire it once, globally, in `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "Edit|Write|MultiEdit|Bash",
+       "hooks": [{"type": "command", "command": "tackbox-claude-hook"}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "Edit|Write|MultiEdit",
+       "hooks": [{"type": "command", "command": "tackbox-claude-hook",
+                  "timeout": 120}]}
+    ]
+  }
+}
+```
+
+The filter decodes each event and runs `tackbox hook` through the pinned wheel
+([README](../README.md#agent-hook)) for every `Edit`, `Write`, and
+`MultiEdit` event, and for a `Bash` call before it runs whose command names a
+gate file; the core's answer comes back unchanged. Every other event, a Bash
+command that names none included, is allowed without starting Python. A
+matched event it cannot decode is denied before a call and reported after it
+(exit `1`); input that is not a JSON object exits `2`, which blocks a call. A
+core that cannot start denies before a call and warns after it.
 
 ## Codex
 

@@ -214,6 +214,17 @@ def test_pre_gate_write_asks_with_the_raw_lines_beyond_existing_occurrences(tmp_
     }
 
 
+@pytest.mark.parametrize(("rel", "line", "ask"), [
+    (".GITATTRIBUTES", "gen/** linguist-generated", ".GITATTRIBUTES exclusion line added"),
+    (".Tackbox/Approvals", MANIFEST_ENTRY, "approve suppression marker in .Tackbox/Approvals"),
+])
+def test_pre_gate_names_match_in_any_letter_case(tmp_path, rel, line, ask):
+    # The same file on a case-insensitive filesystem.
+    _repo(tmp_path)
+    payload = _decide(_event("pre", "write", [_write_target(tmp_path, rel, line + "\n")]))
+    assert payload == {"decision": "ask", "reason": f"{ask}: {line}"}
+
+
 def test_pre_empty_gate_write_removes_every_line_freely(tmp_path):
     _repo(tmp_path)
     (tmp_path / ".gitattributes").write_text("*.go linguist-generated\n")
@@ -244,6 +255,21 @@ def test_pre_text_that_may_write_the_manifest_is_refused_with_the_host_remedy(to
 @pytest.mark.parametrize("text", ["cat .tackbox/approvals", "git diff", "tackbox approvals --draft"])
 def test_pre_bash_plain_read_or_unrelated_text_is_allowed(text):
     assert _decide(_text("bash", text)) == {"decision": "allow", "reason": ""}
+
+
+def test_pre_shell_text_the_parser_cannot_check_blocks_as_unverified():
+    # No go on PATH: this checkout cannot build erclint, which parses the text.
+    r = subprocess.run(
+        [sys.executable, "-m", "tackbox.cli", "hook-protocol"],
+        input=json.dumps(_text("bash", "cat .tackbox/approvals")),
+        cwd=TACKBOX_ROOT,
+        env=tackbox_env(PATH=""),
+        capture_output=True,
+        text=True,
+    )
+    payload = _decision(r)
+    assert payload["decision"] == "block", payload
+    assert "cannot check this call's shell text" in payload["unverified"]
 
 
 @pytest.mark.parametrize(("event", "message"), [

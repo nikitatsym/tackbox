@@ -11,6 +11,7 @@ const hook = require('../omp/hook')
 const extension = require('../omp/index')
 const manifest = require('../../package.json')
 const { fakeHost } = require('./omp-fake-host')
+const { CORE, POLICY, REPRODUCERS, mismatches, refused } = require('./gate-reproducers')
 
 const DIR = mkdtempSync(path.join(tmpdir(), 'tackbox-omp-'))
 const NEVER = JSON.stringify(['definitely-not-a-tackbox-executable'])
@@ -289,6 +290,19 @@ test('bash and eval that may write a gate file are blocked by the real core; a p
   assert.equal(written.block, true)
   assert.match(written.reason, /eval code that names \.tackbox\/approvals/)
   assert.equal(await toolCall(command, { command: 'cat .tackbox/approvals' }, context(), 'bash'), undefined)
+})
+
+test('each review reproducer gets its decision through the extension and the real core', async () => {
+  const handlers = load()
+  const found = await withCommand(CORE, () => mismatches(REPRODUCERS, async item => {
+    const input = item.tool === 'eval' ? { language: 'py', code: item.text } : { command: item.text }
+    const result = await handlers.get('tool_call')({ toolName: item.tool, toolCallId: 'call', input }, context())
+    const stopped = result !== undefined && result.block === true && POLICY.test(result.reason)
+    return (result === undefined || stopped) && stopped === refused(item)
+      ? null
+      : `${item.tool} ${JSON.stringify(item.text)}: ${JSON.stringify(result)}`
+  }))
+  assert.deepEqual(found, [])
 })
 
 test('a bash call with no string command is blocked as unverified', async () => {

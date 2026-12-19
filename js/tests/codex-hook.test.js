@@ -14,6 +14,7 @@ const {
   handle,
   requestFromEvent,
 } = require('../codex/hook')
+const { CORE, POLICY, REPRODUCERS, mismatches, refused } = require('./gate-reproducers')
 const BIN = path.resolve(__dirname, '..', '..', 'bin', 'tackbox-codex-hook.js')
 
 const CWD = path.resolve(path.sep === '\\' ? 'C:/repo' : '/repo')
@@ -36,15 +37,7 @@ function bash(name, command) {
   }
 }
 
-// The real core from this checkout, as the OMP tests run it.
-const LOCAL_CORE = {
-  env: {
-    ...process.env,
-    [protocol.COMMAND_ENV]: JSON.stringify([
-      'uv', 'run', '--directory', path.resolve(__dirname, '..', '..', 'py'), 'python', '-m', 'tackbox.cli',
-    ]),
-  },
-}
+const LOCAL_CORE = { env: { ...process.env, [protocol.COMMAND_ENV]: CORE } }
 
 function blocked(result) {
   assert.equal(result.code, 0)
@@ -167,6 +160,18 @@ test('a plain shell read passes the real core; an unrelated command or a post ev
   for (const event of [bash('PreToolUse', 'git diff && tackbox approvals --draft'), bash('PostToolUse', 'cat .tackbox/approvals')]) {
     assert.deepEqual(await handle(event, { decide }), { code: 0, stdout: '', stderr: '' })
   }
+})
+
+test('each review reproducer for Bash gets its decision through the Codex adapter and the real core', async () => {
+  const found = await mismatches(REPRODUCERS.filter(item => item.tool === 'bash'), async item => {
+    const result = await handle(bash('PreToolUse', item.text), LOCAL_CORE)
+    const decision = result.stdout === '' ? null : JSON.parse(result.stdout)
+    const stopped = decision !== null && decision.decision === 'block' && POLICY.test(decision.reason)
+    return result.code === 0 && (decision === null || stopped) && stopped === refused(item)
+      ? null
+      : `${JSON.stringify(item.text)}: ${JSON.stringify(result)}`
+  })
+  assert.deepEqual(found, [])
 })
 
 test('malformed matched Codex events fail closed before execution', async () => {

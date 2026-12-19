@@ -6,8 +6,8 @@ const FILE_SENTINEL = /^\*\*\* (Update|Add|Delete) File:\s*(.+?)\s*$/
 const MOVE_SENTINEL = /^\*\*\* Move to:\s*(.+?)\s*$/
 const CONTAINER_TARGET = /\.(?:tar|tar\.gz|tgz|zip|jar|war|ear|apk|sqlite|sqlite3|db|db3):/i
 const MESSAGE_CLIP = 120
-// Every spelling of a gate file in py/tackbox/textgate.py contains one of these; text without them skips the hook process.
-const GATE_SPELLINGS = ['.tackbox', '.gitattributes']
+// A gate file's name as a whole path component, in any letter case: _GATE_NAME in py/tackbox/textgate.py.
+const GATE_NAME = /(?<![0-9A-Za-z_.~+-])(?:\.gitattributes|\.tackbox(?:[/\\]+\.(?=[/\\]))*[/\\]+(?:approvals|reporters)|\.tackbox(?=(?:[/\\]+\.(?=[/\\]))*[/\\]*(?![0-9A-Za-z_.~+\-/\\])))(?![0-9A-Za-z_.~+-])/i
 
 function normalize(tool, input, cwd, host, mode) {
   const root = checkedRoot(cwd)
@@ -94,9 +94,9 @@ function normalizeApplyPatch(text, cwd, phase) {
   return normalized('apply_patch', targets)
 }
 
-// Whether a bash or eval text may name a gate file; the core decides whether it reads or writes it.
+// Whether a bash or eval text names a gate file; the core decides whether it reads or writes it.
 function namesGate(text) {
-  return GATE_SPELLINGS.some(spelling => text.includes(spelling))
+  return GATE_NAME.test(text)
 }
 
 function endRun(section) {

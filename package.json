@@ -16,6 +16,7 @@
     }
   },
   "bin": {
+    "tackbox-claude-hook": "./bin/tackbox-claude-hook.js",
     "tackbox-codex-hook": "./bin/tackbox-codex-hook.js",
     "tackbox-eslint": "./bin/tackbox-eslint.js",
     "tackbox-mdlint": "./bin/tackbox-mdlint.js"
@@ -30,6 +31,7 @@
     "js/report/",
     "js/rules/",
     "js/markdownlint-rules/",
+    "js/claude/",
     "js/codex/",
     "js/omp/index.mjs",
     "js/omp/index.js",

@@ -1086,7 +1086,7 @@ def _hook_outcome(event: hookproto.Event) -> hookproto.Outcome:
             event, hookproto.Outcome(hookproto.OutcomeKind.UNVERIFIED, reason),
         )
     if event.text is not None:
-        return _text_outcome(event.tool, event.text)
+        return _hook_event_outcome(None, event)
     if not event.targets:
         return hookproto.Outcome(hookproto.OutcomeKind.ALLOW)
     groups: dict[HookRepository, list[hookproto.Target]] = {}
@@ -1118,9 +1118,10 @@ def _hook_outcome(event: hookproto.Event) -> hookproto.Outcome:
 
 
 def _hook_event_outcome(
-    repository: HookRepository, event: hookproto.Event
+    repository: HookRepository | None, event: hookproto.Event
 ) -> hookproto.Outcome:
-    """Render every typed hook infrastructure failure as an unverified outcome."""
+    """Render every typed hook infrastructure failure as an unverified outcome.
+    A text event has no repository."""
     try:
         outcome = _hook_event_outcome_inner(repository, event)
     except HookInfrastructureError as e:
@@ -1149,9 +1150,12 @@ def _post_unverified_outcome(
     )
 
 def _hook_event_outcome_inner(
-    repository: HookRepository, event: hookproto.Event
+    repository: HookRepository | None, event: hookproto.Event
 ) -> hookproto.Outcome:
     """Run the shared semantic core after repository discovery."""
+    if repository is None:
+        assert event.text is not None
+        return _text_outcome(event.tool, event.text)
     if repository.state is HookRepositoryState.INFRASTRUCTURE_FAILURE:
         return hookproto.Outcome(hookproto.OutcomeKind.UNVERIFIED, repository.reason)
     if repository.state is HookRepositoryState.INACTIVE:
@@ -1346,16 +1350,26 @@ def _hook_permission_reason(decision: str, reason: str) -> int:
 def _text_outcome(tool: str, text: str) -> hookproto.Outcome:
     """Refuse a bash or eval call whose text may write a gate file. The text names
     no repository, so this holds wherever the call runs."""
-    gates = textgate.written_gates(text, shell=tool != hookproto.EVAL)
-    if not gates:
+    try:
+        verdict = textgate.check(text, shell=tool != hookproto.EVAL)
+    except textgate.ShellParserError as e:
+        raise HookInfrastructureError(f"cannot check this call's shell text: {e}") from e
+    if not verdict.gates:
         return hookproto.Outcome(hookproto.OutcomeKind.ALLOW)
-    named = ", ".join(gates)
+    named = ", ".join(verdict.gates)
     if tool == hookproto.EVAL:
         head = f"tackbox did not run this call: eval code that names {named} is refused whatever it does."
         reads = "Read it with a plain shell read, such as cat."
     else:
-        head = f"tackbox did not run this call: it names {named} outside a plain read."
-        reads = f"Plain reads pass: {textgate.PLAIN_READS}, without a redirection into the file."
+        head = (
+            f"tackbox did not run this call: it names {named} in text that does not parse as Bash"
+            f" ({verdict.unparsed})." if verdict.unparsed
+            else f"tackbox did not run this call: it names {named} outside a plain read."
+        )
+        reads = (
+            f"Plain reads pass: {textgate.PLAIN_READS}, naming the file literally, without a"
+            " redirection into it."
+        )
     head += " A gate file changes only by a full new text, so the owner can approve the exact lines it adds."
     writer = _GATE_WRITERS[tool]
     if writer is None:
@@ -1461,12 +1475,14 @@ def _gated_file(rel: str) -> str | None:
     reporters file, or a `.gitattributes` - or None for an ordinary file.
     Attributes govern their subtree, so a `.gitattributes` in any directory gates;
     root-only would be a hole. The two `.tackbox/` files are root-only: a
-    same-named file elsewhere does not participate."""
-    if rel == approvals.FILENAME:
+    same-named file elsewhere does not participate. Names match in any letter
+    case, which is the same file on a case-insensitive filesystem."""
+    folded = rel.lower()
+    if folded == approvals.FILENAME:
         return approvals.FILENAME
-    if rel == reporters.FILENAME:
+    if folded == reporters.FILENAME:
         return reporters.FILENAME
-    if Path(rel).name == ATTRIBUTES_FILENAME:
+    if Path(folded).name == ATTRIBUTES_FILENAME:
         return ATTRIBUTES_FILENAME
     return None
 
