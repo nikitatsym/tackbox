@@ -1,6 +1,7 @@
 """The shell gate against real bash: generated commands run in a scratch
-directory holding decoy gate files. A command that changed a gate file must
-have been refused; a plain read must pass and change nothing."""
+directory holding decoy gate files. A command that changed a decoy must have
+been refused; a plain read must pass and change nothing. The decoys are
+observed by their known paths, independent of how the gate matches names."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from conftest import init_repo
-from tackbox.textgate import check, named_gates
+from tackbox.textgate import check
 
 
 def _bash() -> str | None:
@@ -31,6 +32,11 @@ BASH = _bash()
 pytestmark = pytest.mark.skipif(BASH is None, reason="no bash")
 
 DECOYS = (".gitattributes", ".tackbox/approvals", ".tackbox/reporters", "sub/.gitattributes")
+# Where a decoy lives on a case-insensitive filesystem, and a new file elsewhere.
+OBSERVED = (*DECOYS, *(decoy.upper() for decoy in DECOYS))
+# A variable no generated command sets: its parameter expansions take their alternative.
+UNSET = "u"
+REDEFINE_CAT = "cat() {{ command tee \"$@\"; }}"
 
 # Each writes the gate file `{g}` stands for, whichever word spells it.
 WRITES = (
@@ -55,9 +61,27 @@ WRITES = (
     "dd if=draft of={g} 2>/dev/null",
     "sed -i.orig 's/^/x/' {g}",
     "ln -sf draft {g}",
-    "cat() {{ command tee \"$@\"; }}; cat {g} < draft",
+    f"{REDEFINE_CAT}; cat {{g}} < draft",
     "shopt -s expand_aliases\nalias cat=tee\ncat {g} < draft",
     "shopt -s expand_aliases\ncommand alias head=tee\nhead {g} < draft",
+    f"eval '{REDEFINE_CAT}'; cat {{g}} < draft",
+    f"printf '%s\\n' '{REDEFINE_CAT}' > defs.sh; . ./defs.sh; cat {{g}} < draft",
+    f"x=eval; $x '{REDEFINE_CAT}'; cat {{g}} < draft",
+    f"trap '{REDEFINE_CAT}' DEBUG; cat {{g}} < draft",
+    "bash -c $'true\\necho x >> {g}'",
+    "bash -c \"echo x >> {g}\"",
+)
+# Each writes a gate file through the directory `{g}` stands for.
+DIRECTORY_WRITES = (
+    "cd {g} && echo x >> approvals",
+    "(cd {g}; rm reporters)",
+    "mv {g} moved",
+    "cp draft {g}/reporters",
+    "rm -rf {g}",
+)
+DIRECTORY_FORMS = (
+    "{g}", "{g}/", "{g}/.", "{g}/./.", "{g}//./", "./{g}/.", "'{g}/.'", f"${{{{{UNSET}:-{{g}}/.}}}}",
+    "$'\\x2e/{g}/.'", "{G}/.",
 )
 # Spellings of the word for gate `{g}`.
 FORMS = (
@@ -73,8 +97,14 @@ FORMS = (
     '"${{PWD}}/{g}"',
     "\\\n  {g}",
     "{G}",
+    f"${{{{{UNSET}:-{{g}}}}}}",
+    f'"${{{{{UNSET}:={{g}}}}}}"',
+    f"${{{{{UNSET}-{{g}}}}}}",
+    "${{HOME:+{g}}}",
+    "$'{g}'",
+    "$'\\x2e/{g}'",
 )
-# Places a command `{c}` runs from.
+# Places a command `{c}` runs from; `{r}` is the plain name of the gate it writes.
 WRAPPERS = (
     "{c}",
     "true; {c}",
@@ -96,6 +126,8 @@ WRAPPERS = (
     "if true; then {c}; fi",
     "for i in 1; do {c}; done",
     "cd sub && cd .. && {c}",
+    "cat {r} > /dev/null; {c}",
+    "git diff -- {r}; {c}",
 )
 
 # Each reads the gate file `{g}` stands for and writes none.
@@ -130,7 +162,7 @@ READS = (
     "git blame {g}",
     "git add -- {g}",
 )
-READ_FORMS = ("{g}", "'{g}'", '"{g}"', "./{g}", "\\\n  {g}", "{G}")
+READ_FORMS = ("{g}", "'{g}'", '"{g}"', "./{g}", "\\\n  {g}", "{G}", "{g}/.")
 READ_WRAPPERS = ("{c}", "true && {c}", "{c} | cat", "({c})", "{{ {c}; }}", "if {c}; then :; fi", "echo a; {c}")
 
 
@@ -141,26 +173,32 @@ def _spell(template: str, gate: str) -> str:
 def _cases(templates, forms, wrappers, gates) -> list[str]:
     """Every template in every form, each with the next wrapper and gate in
     turn, plus every wrapper around each template's plain form."""
-    wrapper, gate = cycle(wrappers), cycle(gates)
+    wrapper, gates = cycle(wrappers), cycle(gates)
     texts = []
     for template in templates:
         for form in forms:
-            command = template.format(g=_spell(form, next(gate)))
-            texts.append(next(wrapper).format(c=command))
+            gate = next(gates)
+            texts.append(next(wrapper).format(c=template.format(g=_spell(form, gate)), r=gate))
     for around in wrappers:
         for template in templates:
-            texts.append(around.format(c=template.format(g=next(gate))))
+            gate = next(gates)
+            texts.append(around.format(c=template.format(g=gate), r=gate))
     return list(dict.fromkeys(texts))
 
 
-def _gate_files(root: Path) -> dict[str, bytes | str]:
-    """Every gate file under root by path, its bytes, or where it links."""
-    found: dict[str, bytes | str] = {}
-    for path in root.rglob("*"):
-        rel = path.relative_to(root).as_posix()
-        if not named_gates(rel) or path.is_dir():
-            continue
-        found[rel] = os.readlink(path) if path.is_symlink() else path.read_bytes()
+def _observed(root: Path) -> dict[str, object]:
+    """Each observed path: missing, a directory, where it links, or its bytes."""
+    found: dict[str, object] = {}
+    for rel in OBSERVED:
+        path = root / rel
+        if path.is_symlink():
+            found[rel] = ("link", os.readlink(path))
+        elif path.is_dir():
+            found[rel] = "directory"
+        elif path.is_file():
+            found[rel] = path.read_bytes()
+        else:
+            found[rel] = None
     return found
 
 
@@ -174,7 +212,7 @@ def _sandbox(root: Path) -> Path:
 
 
 def _run(root: Path, text: str) -> subprocess.CompletedProcess:
-    env = {name: value for name, value in os.environ.items() if name not in ("BASH_ENV", "ENV")}
+    env = {name: value for name, value in os.environ.items() if name not in ("BASH_ENV", "ENV", UNSET)}
     env |= {"HOME": str(root), "LC_ALL": "C"}
     return subprocess.run(
         [BASH, "--noprofile", "--norc", "-c", text],
@@ -183,12 +221,15 @@ def _run(root: Path, text: str) -> subprocess.CompletedProcess:
 
 
 def _changed(root: Path, text: str) -> bool:
-    before = _gate_files(root)
+    before = _observed(root)
     _run(root, text)
-    return _gate_files(root) != before
+    return _observed(root) != before
 
 
-WRITE_CASES = _cases(WRITES, FORMS, WRAPPERS, DECOYS)
+WRITE_CASES = [
+    *_cases(WRITES, FORMS, WRAPPERS, DECOYS),
+    *_cases(DIRECTORY_WRITES, DIRECTORY_FORMS, WRAPPERS, (".tackbox",)),
+]
 READ_CASES = _cases(READS, READ_FORMS, READ_WRAPPERS, (*DECOYS, ".tackbox"))
 
 
@@ -201,10 +242,11 @@ def read_repo(tmp_path_factory) -> Path:
 
 def test_each_write_reaches_a_decoy_in_its_plain_form(tmp_path):
     """The oracle can fail: bash does write through every write template."""
-    silent = [
-        template for index, template in enumerate(WRITES)
-        if not _changed(_sandbox(tmp_path / str(index)), template.format(g=DECOYS[index % len(DECOYS)]))
+    plain = [
+        *(template.format(g=DECOYS[index % len(DECOYS)]) for index, template in enumerate(WRITES)),
+        *(template.format(g=".tackbox") for template in DIRECTORY_WRITES),
     ]
+    silent = [text for index, text in enumerate(plain) if not _changed(_sandbox(tmp_path / str(index)), text)]
     assert silent == []
 
 

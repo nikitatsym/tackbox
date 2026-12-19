@@ -1,18 +1,21 @@
 // Package shellsyntax reports the structure of Bash text that tackbox's shell
 // gate classifies (py/tackbox/textgate.py): every command, nested ones
 // included, with its words, assignments, and redirections. A word comes as its
-// value with quoting removed; the gate decides, this package only parses.
+// value with quoting removed, and a word whose value is unknown also as it is
+// written; the gate decides, this package only parses.
 package shellsyntax
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// Expansion stands in a word's text for each expansion: its value is unknown
-// and may start or end a path component.
+// Expansion stands in a word's text for each expansion, and in its source for
+// each nested command: its value is unknown and may start or end a path
+// component.
 const Expansion = "/"
 
 // Command kinds: a simple command, a [[ ]] test, and every other command,
@@ -29,6 +32,10 @@ type Word struct {
 	Text   string `json:"text"`
 	Static bool   `json:"static"` // no expansion of any kind
 	Exec   bool   `json:"exec"`   // an expansion runs a command: $( ), backquotes, ${ ;}, <( ), >( )
+	// Source is a word that is not static as written, each nested command cut
+	// to Expansion: a name written in a parameter expansion or an ANSI-C
+	// quote may be what the word expands to. Nested commands come on their own.
+	Source string `json:"source,omitempty"`
 }
 
 // Assign is a variable assignment before a simple command's name.
@@ -75,11 +82,12 @@ func Parse(text string) Reply {
 	if err != nil {
 		return Reply{Err: err}
 	}
+	p := projector{src: text}
 	reply := Reply{Commands: []Command{}}
 	syntax.Walk(file, func(node syntax.Node) bool {
 		switch node := node.(type) {
 		case *syntax.Stmt:
-			reply.Commands = append(reply.Commands, command(node))
+			reply.Commands = append(reply.Commands, p.command(node))
 		case *syntax.FuncDecl:
 			reply.Functions++
 		}
@@ -88,7 +96,12 @@ func Parse(text string) Reply {
 	return reply
 }
 
-func command(stmt *syntax.Stmt) Command {
+// projector turns the nodes of one parsed text into Commands.
+type projector struct {
+	src string
+}
+
+func (p projector) command(stmt *syntax.Stmt) Command {
 	out := Command{Kind: Other, Words: []Word{}, Assigns: []Assign{}, Redirs: []Redirect{}}
 	switch cmd := stmt.Cmd.(type) {
 	case nil:
@@ -96,36 +109,36 @@ func command(stmt *syntax.Stmt) Command {
 	case *syntax.CallExpr:
 		out.Kind = Call
 		for _, arg := range cmd.Args {
-			out.Words = append(out.Words, word(arg, unquoted))
+			out.Words = append(out.Words, p.word(arg, unquoted))
 		}
 		for _, assign := range cmd.Assigns {
 			out.Assigns = append(out.Assigns, Assign{
 				Name:  assign.Name.Value,
 				Plain: !assign.Append && assign.Index == nil && assign.Array == nil,
-				Words: ownWords(assign),
+				Words: p.ownWords(assign),
 			})
 		}
 	case *syntax.TestClause:
 		out.Kind = Test
-		out.Words = ownWords(cmd)
+		out.Words = p.ownWords(cmd)
 	default:
-		out.Words = ownWords(cmd)
+		out.Words = p.ownWords(cmd)
 	}
 	for _, redirect := range stmt.Redirs {
-		out.Redirs = append(out.Redirs, redirection(redirect))
+		out.Redirs = append(out.Redirs, p.redirection(redirect))
 	}
 	return out
 }
 
 // ownWords collects the words under node, leaving out those of nested commands.
-func ownWords(node syntax.Node) []Word {
+func (p projector) ownWords(node syntax.Node) []Word {
 	words := []Word{}
 	syntax.Walk(node, func(child syntax.Node) bool {
 		switch child := child.(type) {
 		case *syntax.Stmt:
 			return false
 		case *syntax.Word:
-			words = append(words, word(child, unquoted))
+			words = append(words, p.word(child, unquoted))
 			return false
 		}
 		return true
@@ -133,14 +146,14 @@ func ownWords(node syntax.Node) []Word {
 	return words
 }
 
-func redirection(redirect *syntax.Redirect) Redirect {
-	out := Redirect{Op: redirect.Op.String(), Word: word(redirect.Word, unquoted)}
+func (p projector) redirection(redirect *syntax.Redirect) Redirect {
+	out := Redirect{Op: redirect.Op.String(), Word: p.word(redirect.Word, unquoted)}
 	if redirect.Hdoc != nil {
 		escapes := hereDocument
 		if quoted(redirect.Word) {
 			escapes = raw
 		}
-		body := word(redirect.Hdoc, escapes)
+		body := p.word(redirect.Hdoc, escapes)
 		out.Body = &body
 	}
 	return out
@@ -184,14 +197,40 @@ func (q quoting) escapes(c byte) bool {
 	return false
 }
 
-func word(w *syntax.Word, escapes quoting) Word {
+func (p projector) word(w *syntax.Word, escapes quoting) Word {
 	out := Word{Static: true}
 	var text strings.Builder
 	for _, part := range w.Parts {
 		out.part(&text, part, escapes)
 	}
 	out.Text = text.String()
+	if !out.Static {
+		out.Source = p.source(w)
+	}
 	return out
+}
+
+// source is w as written, each nested command cut to Expansion.
+func (p projector) source(w *syntax.Word) string {
+	var commands []syntax.Node
+	syntax.Walk(w, func(node syntax.Node) bool {
+		switch node.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			commands = append(commands, node)
+			return false
+		}
+		return true
+	})
+	slices.SortFunc(commands, func(a, b syntax.Node) int { return int(a.Pos().Offset()) - int(b.Pos().Offset()) })
+	var out strings.Builder
+	at := w.Pos().Offset()
+	for _, nested := range commands {
+		out.WriteString(p.src[at:nested.Pos().Offset()])
+		out.WriteString(Expansion)
+		at = nested.End().Offset()
+	}
+	out.WriteString(p.src[at:w.End().Offset()])
+	return out.String()
 }
 
 func (w *Word) part(text *strings.Builder, part syntax.WordPart, escapes quoting) {

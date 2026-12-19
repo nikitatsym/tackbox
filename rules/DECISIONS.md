@@ -999,26 +999,38 @@ marker semantics and the whole-tree gates are unchanged.
 Decision: before a bash or eval call runs, the hook reads its text. A gate
 name counts as a whole path component in any ASCII letter case -
 `.tackbox/approvals`, `.tackbox/reporters`, the `.tackbox` directory as the
-last component or before a glob, a `.gitattributes` in any directory. Other
-files inside `.tackbox` and names that merely contain a gate name
-(`backup.gitattributes`, `.tackbox/approvals.bak`) are not gate files; the
-core and the JS prefilters share one pattern. Eval code that names a gate file
-is refused. Shell text that names one is parsed as Bash with
+last component, before a glob, or before `.` components (`.tackbox/./.`), a
+`.gitattributes` in any directory. Other files inside `.tackbox` and names
+that merely contain a gate name (`backup.gitattributes`,
+`.tackbox/approvals.bak`) are not gate files. In text the core and the JS
+prefilters share one pattern, which takes any character but a name character
+as a component's end; the core then reads a static word's value by the
+characters that end a path, a glob, an option value, or a program token, so
+`file@.gitattributes` is one file name. Eval code that names a gate file is
+refused. Shell text that names one is parsed as Bash with
 `mvdan.cc/sh/v3/syntax`, linked into erclint (`erclint -shell-syntax`), and
 passes only under a positive grammar: every command that names a gate file is
 a reader on a fixed list or a read-only git subcommand, names it in static
 words, has no executable expansion in its redirections, no redirection that
 writes the file and no here-document or here-string carrying its name, sets
-only locale-like variables before its name, and sits in text that declares no
-function or alias. Anything outside the grammar is refused, text that does not
-parse included; a parser that cannot run blocks the call as unverified. The
-check reads text, not a repository, so it holds in every directory. The
-refusal names the host's remedy: the file's full new text through the write
-tool, or for Codex the owner by hand. Removing a gate line stays free through
-the write tool only; a shell removal is refused, since the text does not show
-that a command only removes. OMP, Codex, and Claude Code start the core only
-for text that names a gate file; on Claude Code `tackbox-claude-hook` decodes
-the event before Python starts and refuses a matched event it cannot decode.
+only locale-like variables before its name, and sits in text that cannot give
+a reader another meaning - no function declaration, no `alias`, `eval`,
+`source`, `.`, `trap`, or `hash`, no command named by an expansion. A word
+with an expansion names every gate file written anywhere in it, a parameter
+expansion's alternative and an ANSI-C quote included: the parser reports such
+a word with its source, nested commands cut out since they are classified on
+their own, and tackbox never computes an expansion, so no name in executable
+syntax is dropped for having no static value. Anything outside the grammar is
+refused, text that does not parse included; a parser that cannot run blocks
+the call as unverified. The check reads text, not a repository, so it holds
+in every directory. The refusal names the host's remedy: the file's full new
+text through the write tool, or for Codex the owner by hand. Removing a gate
+line stays free through the write tool only; a shell removal is refused, since
+the text does not show that a command only removes. OMP, Codex, and Claude
+Code start the core only for text that names a gate file; on Claude Code
+`tackbox-claude-hook` decodes the event before Python starts, and before a
+call it denies a matched event it cannot decode and one the started core does
+not answer.
 
 What it guarantees: a guardrail against an agent writing an exception itself,
 not a security boundary (D011 A1). Owner approval exists only as the pre-edit
@@ -1049,16 +1061,19 @@ Named gaps: (T1) a write that reaches a gate file without naming it - a glob,
 a recursive search-and-replace, checkout, merge, apply, a script file, a name
 built at run time, a path piped out of a read - is not seen; the tree gates own
 its consistency. (T2) a name split by quotes or escapes inside it
-(`.git''attributes`) is not seen. (T3) false refusals: a gate name carried by
-a here-document (a commit message on stdin included), a read through a command
-off the list (`sed -n`, `find`, `echo`, a `for` loop, `while read` from the
-file), an expansion in the naming word (`"$root/.gitattributes"`), any eval
-read, and a `.gitattributes` write in a repository without tackbox. (T4) shell
-writes into excluded files and a root `dev.py` removal through the shell stay
-unguarded: generators run in the shell, and every check run names `dev.py`.
-(T5) the reader list trusts its commands: programs a reader or git runs from
-configuration (a pager, an external diff, hooks, an rg config file) and a
-reader the same text redirects through `PATH` or `hash` are not inspected;
+(`.git''attributes`), and a path through `..` inside `.tackbox`
+(`.tackbox/x/../approvals`), are not seen. (T3) false refusals: a gate name
+carried by a here-document (a commit message on stdin included), a read
+through a command off the list (`sed -n`, `find`, `echo`, a `for` loop,
+`while read` from the file), an expansion in the naming word
+(`"$root/.gitattributes"`, `${f:-.gitattributes}`), a gate read in text that
+also runs `eval`, `source`, or `$cmd`, an eval mention of `a-.gitattributes`,
+any eval read, and a `.gitattributes` write in a repository without tackbox.
+(T4) shell writes into excluded files and a root `dev.py` removal through the
+shell stay unguarded: generators run in the shell, and every check run names
+`dev.py`. (T5) the reader list trusts its commands: programs a reader or git
+runs from configuration (a pager, an external diff, hooks, an rg config file)
+and a reader the same text redirects through `PATH` are not inspected;
 `rg --pre` in the text is refused. (T6) the text is read as Bash; another
 shell may read the same text differently.
 

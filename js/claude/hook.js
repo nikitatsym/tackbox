@@ -12,6 +12,9 @@ const SUBCOMMAND = 'hook'
 // Claude Code enforces each hook's own timeout, so the core gets no shorter one.
 const NO_TIMEOUT = { set: () => null, clear: () => {} }
 const ALLOWED = { code: 0, stdout: '', stderr: '' }
+const PRE_DECISIONS = new Set(['ask', 'deny'])
+const DECISION_FIELDS = ['hookEventName', 'permissionDecision', 'permissionDecisionReason']
+const OUTPUT_CLIP = 120
 
 // Whether an event needs the Python core: every file-tool event, and a Bash
 // call before it runs whose command names a gate file.
@@ -40,7 +43,32 @@ async function handle(event, options = {}) {
   const run = await protocol.execute(argv.value, event, NO_TIMEOUT)
   if (run.failure !== null) return refusal(routed.phase, run.failure)
   if (run.code === null) return refusal(routed.phase, `${argv.value[0]} was killed before it decided`)
+  if (routed.phase === PRE) return preAnswer(argv.value[0], run)
   return { code: run.code, stdout: run.stdout, stderr: run.stderr }
+}
+
+// Before a call the core answers by silence (allow) or by one ask or deny
+// decision; any other exit or output is no answer, and the call is denied.
+function preAnswer(command, run) {
+  if (run.code !== 0) {
+    return refusal(PRE, protocol.stderrSummary(run.stderr) || `${command} exited with ${run.code}`)
+  }
+  const text = run.stdout.trim()
+  if (text === '') return { code: 0, stdout: '', stderr: run.stderr }
+  const body = protocol.parseJson(text).value
+  const decision = isObject(body) && Object.keys(body).length === 1 ? body.hookSpecificOutput : undefined
+  const answered =
+    isObject(decision) &&
+    Object.keys(decision).every(key => DECISION_FIELDS.includes(key)) &&
+    decision.hookEventName === PRE &&
+    PRE_DECISIONS.has(decision.permissionDecision) &&
+    typeof decision.permissionDecisionReason === 'string' &&
+    decision.permissionDecisionReason.trim() !== ''
+  if (!answered) {
+    const shown = text.length > OUTPUT_CLIP ? `${text.slice(0, OUTPUT_CLIP)}...` : text
+    return refusal(PRE, `${command} answered with unexpected output: ${shown}`)
+  }
+  return { code: 0, stdout: run.stdout, stderr: run.stderr }
 }
 
 // Before a call a denial; after it, the unverified warning `tackbox hook` gives;

@@ -7,7 +7,7 @@ const MOVE_SENTINEL = /^\*\*\* Move to:\s*(.+?)\s*$/
 const CONTAINER_TARGET = /\.(?:tar|tar\.gz|tgz|zip|jar|war|ear|apk|sqlite|sqlite3|db|db3):/i
 const MESSAGE_CLIP = 120
 // A gate file's name as a whole path component, in any letter case: _GATE_NAME in py/tackbox/textgate.py.
-const GATE_NAME = /(?<![0-9A-Za-z_.~+-])(?:\.gitattributes|\.tackbox(?:[/\\]+\.(?=[/\\]))*[/\\]+(?:approvals|reporters)|\.tackbox(?=(?:[/\\]+\.(?=[/\\]))*[/\\]*(?![0-9A-Za-z_.~+\-/\\])))(?![0-9A-Za-z_.~+-])/i
+const GATE_NAME = /(?<![0-9A-Za-z_.])(?:\.gitattributes|\.tackbox(?:[/\\]+\.(?![0-9A-Za-z_.~+-]))*[/\\]+(?:approvals|reporters)|\.tackbox(?=(?:[/\\]+\.(?![0-9A-Za-z_.~+-]))*[/\\]*(?![0-9A-Za-z_.~+\-/\\])))(?![0-9A-Za-z_.~+-])/i
 
 function normalize(tool, input, cwd, host, mode) {
   const root = checkedRoot(cwd)

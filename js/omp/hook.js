@@ -223,6 +223,7 @@ module.exports = {
   resolveArgv,
   asDecision,
   parseJson,
+  stderrSummary,
   unverified,
   unverifiedPostMessage,
 }

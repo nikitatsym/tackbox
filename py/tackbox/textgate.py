@@ -4,16 +4,22 @@ The edit path sees a gate file's full new text before it lands; a shell command
 or eval code writes unseen. The hook reads the call's text instead, a guardrail
 on literal names, not a security boundary. A name counts as a whole path
 component in any letter case: the approval manifest, the reporters file, the
-`.tackbox` directory that holds them (as the last component, or before a glob),
-and any `.gitattributes`. Other files inside `.tackbox` are not gate files.
+`.tackbox` directory that holds them (as the last component, before a glob, or
+followed by `.` components), and any `.gitattributes`. Other files inside
+`.tackbox` are not gate files.
 
 Eval code that names one is refused whatever it does. Shell text that names one
 is parsed as Bash by erclint (mvdan.cc/sh) and passes only when every command
 naming one is a plain read: a reader or a read-only git subcommand whose
 arguments name it as static words, with no executable expansion in its
 redirections, no output redirection, here-document, or here-string naming it,
-and no function or alias declared in the same text. Text that does not parse
+in text that cannot give a reader another meaning. Text that does not parse
 is refused.
+
+A static word names a gate file by its value's components. A word with an
+expansion names every gate file written in it, a parameter expansion's
+alternative or an ANSI-C quote included: its value is not computed, so a name
+it may expand to is never dropped.
 """
 
 from __future__ import annotations
@@ -42,15 +48,33 @@ _GIT_FLAGS = frozenset({
 # Variables a plain read may set before its command name.
 _ENVIRONMENT = re.compile(r"LANG|LANGUAGE|LC_[A-Z]+|TZ|NO_COLOR|TERM|COLUMNS")
 
-# A path component continues through these; any other character ends it; a
-# `.` component between two is skipped. The same pattern, flags included, is
-# GATE_NAME in js/omp/payload.js.
-_NAME = r"0-9A-Za-z_.~+\-"
-_GATE_NAME = re.compile(
-    rf"(?<![{_NAME}])(?:(\.gitattributes)|\.tackbox(?:[/\\]+\.(?=[/\\]))*[/\\]+(?:(approvals)|(reporters))"
-    rf"|(\.tackbox)(?=(?:[/\\]+\.(?=[/\\]))*[/\\]*(?![{_NAME}/\\])))(?![{_NAME}])",
-    re.IGNORECASE | re.ASCII,
-)
+# Commands that can give a reader name another meaning for the rest of the text.
+_REDEFINERS = frozenset({"alias", "eval", "source", ".", "trap", "hash"})
+
+
+def _gate_pattern(before: str, after: str) -> re.Pattern[str]:
+    """Gate names as whole path components, where `before` and `after` are the
+    character classes a component continues through on each side; a `.`
+    component after `.tackbox` is skipped."""
+    dot = rf"[/\\]+\.(?![{after}])"
+    return re.compile(
+        rf"(?<![{before}])(?:(\.gitattributes)|\.tackbox(?:{dot})*[/\\]+(?:(approvals)|(reporters))"
+        rf"|(\.tackbox)(?=(?:{dot})*[/\\]*(?![{after}]|[/\\])))(?![{after}])",
+        re.IGNORECASE | re.ASCII,
+    )
+
+
+# In free text a component continues through name characters only, and leftward
+# not through `-`, `+`, or `~`, which end a parameter expansion's operator
+# (`${x:-.gitattributes}`). The same pattern, flags included, is GATE_NAME in
+# js/omp/payload.js: that prefilter and this one agree on which text names a
+# gate file.
+_GATE_NAME = _gate_pattern(r"0-9A-Za-z_.", r"0-9A-Za-z_.~+\-")
+# In a static word's value only what ends a path, a glob, a brace list, an
+# option value, or a token of program text ends a component: `file@.gitattributes`
+# is one file name. Every such character ends a free-text component too.
+_SEPARATED = r"^\s/\\:=,;|&<>()\[\]{}*?'\"`$"
+_STATIC_NAME = _gate_pattern(_SEPARATED, _SEPARATED)
 _GROUP_GATES = (
     frozenset({ATTRIBUTES_FILENAME}),
     frozenset({approvals.FILENAME}),
@@ -75,9 +99,20 @@ class Verdict:
 
 def named_gates(text: str) -> frozenset[str]:
     """Every gate file the text names."""
-    return frozenset().union(*(
-        _GROUP_GATES[match.lastindex - 1] for match in _GATE_NAME.finditer(text)
-    ))
+    return _names(_GATE_NAME, text)
+
+
+def _names(pattern: re.Pattern[str], text: str) -> frozenset[str]:
+    return frozenset().union(*(_GROUP_GATES[match.lastindex - 1] for match in pattern.finditer(text)))
+
+
+def _word_names(word: dict) -> frozenset[str]:
+    """The gate files a word names: a static word by its value; any other by
+    every name in its value, each expansion there cut to `/`, or written in its
+    source."""
+    if word["static"]:
+        return _names(_STATIC_NAME, word["text"])
+    return named_gates(word["text"]) | named_gates(word["source"])
 
 
 def check(text: str, *, shell: bool) -> Verdict:
@@ -89,24 +124,28 @@ def check(text: str, *, shell: bool) -> Verdict:
     reply = _parse(text)
     if "error" in reply:
         return Verdict(tuple(sorted(named)), reply["error"])
-    declares = _declares(reply)
+    redefines = _redefines(reply)
     unread: set[str] = set()
     for command in reply["commands"]:
         gates = _command_gates(command)
-        if gates and (declares or not _plain_read(command)):
+        if gates and (redefines or not _plain_read(command)):
             unread |= gates
     return Verdict(tuple(sorted(unread)))
 
 
-def _declares(reply: dict) -> bool:
-    """Whether the text declares a function or an alias, either of which can redefine a reader."""
+def _redefines(reply: dict) -> bool:
+    """Whether the text can give a reader another meaning: it declares a
+    function, runs a command that can define one or an alias, or runs a
+    command whose name is not static."""
     if reply["functions"]:
         return True
     for command in reply["commands"]:
-        words = [word["text"] for word in command["words"]] if command["kind"] == "call" else []
-        while words[:1] in (["command"], ["builtin"]):
+        words = command["words"] if command["kind"] == "call" else []
+        while words and words[0]["static"] and words[0]["text"] in ("command", "builtin"):
             words = words[1:]
-        if words[:1] == ["alias"]:
+            while words and words[0]["static"] and words[0]["text"].startswith("-"):
+                words = words[1:]
+        if words and (not words[0]["static"] or words[0]["text"] in _REDEFINERS):
             return True
     return False
 
@@ -153,7 +192,7 @@ def _command_gates(command: dict) -> frozenset[str]:
     words = [*command["words"], *(word for assign in command["assigns"] for word in assign["words"])]
     # A here-document's delimiter is no path; its body is.
     words.extend(redirect.get("body") or redirect["word"] for redirect in command["redirs"])
-    return frozenset().union(*(named_gates(word["text"]) for word in words))
+    return frozenset().union(*map(_word_names, words))
 
 
 def _plain_read(command: dict) -> bool:
@@ -162,7 +201,7 @@ def _plain_read(command: dict) -> bool:
         return False
     words = command["words"]
     if command["kind"] == "test":
-        return all(word["static"] for word in words if named_gates(word["text"]))
+        return all(word["static"] for word in words if _word_names(word))
     if not words or not words[0]["static"] or not all(_plain_assignment(a) for a in command["assigns"]):
         return False
     name, args = words[0]["text"], words[1:]
@@ -174,7 +213,7 @@ def _plain_read(command: dict) -> bool:
         word["static"] and word["text"] != "--pre" and not word["text"].startswith("--pre=") for word in args
     ):
         return False
-    return all(word["static"] for word in args if named_gates(word["text"]))
+    return all(word["static"] for word in args if _word_names(word))
 
 
 def _plain_redirections(redirects: list[dict]) -> bool:
@@ -185,9 +224,9 @@ def _plain_redirections(redirects: list[dict]) -> bool:
         if word["exec"] or (body is not None and body["exec"]):
             return False
         if redirect["op"] == "<":
-            if not word["static"] and named_gates(word["text"]):
+            if not word["static"] and _word_names(word):
                 return False
-        elif named_gates((body or word)["text"]):
+        elif _word_names(body or word):
             return False
     return True
 
@@ -196,7 +235,7 @@ def _plain_assignment(assign: dict) -> bool:
     return (
         assign["plain"]
         and _ENVIRONMENT.fullmatch(assign["name"]) is not None
-        and all(word["static"] and not named_gates(word["text"]) for word in assign["words"])
+        and all(word["static"] and not _word_names(word) for word in assign["words"])
     )
 
 
@@ -213,7 +252,7 @@ def _git_reads(args: list[dict]) -> bool:
         if not valued and option not in _GIT_FLAGS and option.split("=", 1)[0] not in _GIT_VALUED[2:]:
             return False
         end = index + 2 if valued else index + 1
-        if end > len(texts) or any(named_gates(text) for text in texts[index:end]):
+        if end > len(texts) or any(_word_names(word) for word in args[index:end]):
             return False
         index = end
     return (

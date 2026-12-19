@@ -81,6 +81,38 @@ test('a core that cannot start denies before a call and warns after it', async (
   assert.match(post.stderr, /Do not repeat the mutation/)
 })
 
+let cores = 0
+
+// A core that reads the whole event, then runs `body`.
+function core(body) {
+  const file = path.join(DIR, `core-${cores++}.cjs`)
+  writeFileSync(file, `process.stdin.resume(); process.stdin.on('end', () => { ${body} })`)
+  return { env: { ...process.env, [protocol.COMMAND_ENV]: JSON.stringify([process.execPath, file]) } }
+}
+
+test('before a call, a started core that fails or answers off the hook wire is a denial', async () => {
+  const append = event('PreToolUse', 'Bash', { command: 'echo x >> .tackbox/approvals' })
+  assert.match(denial(await handle(append, core('process.exitCode = 1'))), /exited with 1/)
+  const crashed = core("process.stderr.write('Traceback (most recent call last):\\nKeyError: x\\n'); process.exitCode = 1")
+  assert.match(denial(await handle(append, crashed)), /Traceback \(most recent call last\): \.\.\. KeyError: x/)
+  const allowing = { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'fine' }
+  for (const output of ['not json', '{}', '[]', JSON.stringify({ hookSpecificOutput: allowing })]) {
+    const reason = denial(await handle(append, core(`process.stdout.write(${JSON.stringify(output)})`)))
+    assert.match(reason, /unexpected output/, output)
+  }
+})
+
+test('before a call, the core answers by silence or one ask or deny decision, which pass through', async () => {
+  const append = event('PreToolUse', 'Bash', { command: 'echo x >> .tackbox/approvals' })
+  const silent = core("process.stderr.write('Installed 14 packages')")
+  assert.deepEqual(await handle(append, silent), { code: 0, stdout: '', stderr: 'Installed 14 packages' })
+  for (const permissionDecision of ['ask', 'deny']) {
+    const answer = `${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason: 'why' } })}\n`
+    const result = await handle(append, core(`process.stdout.write(${JSON.stringify(answer)})`))
+    assert.deepEqual(result, { code: 0, stdout: answer, stderr: '' })
+  }
+})
+
 test('each review reproducer for Bash gets its decision through the prefilter and the real core', async () => {
   const cases = REPRODUCERS.filter(item => item.tool === 'bash')
   const found = await mismatches(cases, async item => {

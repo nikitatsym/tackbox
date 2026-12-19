@@ -49,8 +49,9 @@ import to silence the finding.
   run: a guardrail on literal names, not a security boundary. A gate name
   counts as a whole path component in any letter case: `.tackbox/approvals`,
   `.tackbox/reporters`, the `.tackbox` directory itself (as the last
-  component, or before a glob such as `.tackbox/*`), and `.gitattributes` in
-  any directory. `backup.gitattributes`, `.gitattributes.orig`,
+  component, before a glob such as `.tackbox/*`, or followed by `.`
+  components such as `.tackbox/.`), and `.gitattributes` in any directory.
+  `backup.gitattributes`, `file@.gitattributes`, `.gitattributes.orig`,
   `.tackbox/approvals.bak`, and other files inside `.tackbox` are not gate
   files. A call that names one is refused as a whole, unless it is shell text
   in which every command naming one is a plain read. Eval code is refused on
@@ -59,7 +60,11 @@ import to silence the finding.
   that does not parse is refused, and a parser that cannot run blocks the call
   as unverified. Every command is checked, those nested in substitutions,
   subshells, pipelines, lists, loops, and here-documents included; a comment
-  is not a command. A plain read:
+  is not a command. A word without expansions names a gate file by its value;
+  a word with one names every gate file written in it, in a parameter
+  expansion's alternative (`${dest:-.gitattributes}`) or an ANSI-C quote
+  (`$'...\n.gitattributes'`) included, since tackbox does not compute
+  expansions. A plain read:
   - is `cat`, `head`, `tail`, `grep`, `rg` (without `--pre`), `wc`, `diff`,
     `cmp`, `ls`, `stat`, `test`, `[`, or `[[ ]]`; or git `diff`, `log`,
     `show`, `blame`, `status`, `ls-files`, `add`, or `commit` without
@@ -74,8 +79,9 @@ import to silence the finding.
     name; reading it with `<` is fine;
   - sets no variable before its name but `LANG`, `LANGUAGE`, `LC_*`, `TZ`,
     `NO_COLOR`, `TERM`, or `COLUMNS`;
-  - sits in text that declares no function or alias, which could redefine
-    a reader.
+  - sits in text that cannot give a reader another meaning: it declares no
+    function, runs no `alias`, `eval`, `source`, `.`, `trap`, or `hash`, and
+    runs no command whose name is an expansion.
 
   The reason names the host's remedy, the file's full new text through the
   write tool. The text names no repository, so the check applies in every
@@ -88,12 +94,12 @@ import to silence the finding.
   piped out of a read), a name split by quotes or escapes inside it
   (`.git''attributes`), programs a reader or git runs from configuration (a
   pager, an external diff, hooks), a reader the same text redirects through
-  `PATH` or `hash`, shell writes into excluded files
-  (generators run there), removing the root `dev.py` through the shell, and
-  files written by tools a host adapter does not enumerate. `dev.py check` and
-  CI judge the resulting tree: they check that markers and manifest lines
-  agree, not that the owner approved them. Only the ask before a file-tool
-  edit shows the owner a gate change.
+  `PATH`, a path through `..` inside `.tackbox` (`.tackbox/x/../approvals`),
+  shell writes into excluded files (generators run there), removing the root
+  `dev.py` through the shell, and files written by tools a host adapter does
+  not enumerate. `dev.py check` and CI judge the resulting tree: they check
+  that markers and manifest lines agree, not that the owner approved them.
+  Only the ask before a file-tool edit shows the owner a gate change.
 - An unclassifiable file mutation or a failed policy dependency blocks
   before it can run; it is never weakened into an approval prompt.
   Session approvals debt also blocks an edit if any target in that repository
@@ -155,11 +161,14 @@ before `tackbox hook`. Wire it once, globally, in `~/.claude/settings.json`:
 The filter decodes each event and runs `tackbox hook` through the pinned wheel
 ([README](../README.md#agent-hook)) for every `Edit`, `Write`, and
 `MultiEdit` event, and for a `Bash` call before it runs whose command names a
-gate file; the core's answer comes back unchanged. Every other event, a Bash
-command that names none included, is allowed without starting Python. A
-matched event it cannot decode is denied before a call and reported after it
-(exit `1`); input that is not a JSON object exits `2`, which blocks a call. A
-core that cannot start denies before a call and warns after it.
+gate file. Every other event, a Bash command that names none included, is
+allowed without starting Python. A matched event it cannot decode is denied
+before a call and reported after it (exit `1`); input that is not a JSON
+object exits `2`, which blocks a call. Before a call, the core's answer passes
+through when it is silence with exit `0` (allow) or one `ask` or `deny`
+decision; a core that cannot start, exits otherwise, or prints anything else
+denies the call. After a call, the core's answer comes back unchanged, and a
+core that cannot start warns.
 
 ## Codex
 

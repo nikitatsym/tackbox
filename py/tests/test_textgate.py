@@ -36,6 +36,13 @@ def test_each_review_reproducer_gets_its_expected_decision(case):
         ("rm .tackbox/*", {APPROVALS, REPORTERS}),
         ("cat .tackbox/./approvals", {APPROVALS}),
         ("rm -r .tackbox/./", {APPROVALS, REPORTERS}),
+        ("cd .tackbox/.", {APPROVALS, REPORTERS}),
+        ("cd .TACKBOX/./.", {APPROVALS, REPORTERS}),
+        (r"cd .tackbox\.\.", {APPROVALS, REPORTERS}),
+        ("ls .tackbox/..", set()),
+        ("cat .tackbox/.x", set()),
+        ("echo x >> ${x:-.gitattributes}", {ATTRIBUTES}),
+        ("echo x >> ${x+.tackbox/approvals}", {APPROVALS}),
         ("cp x .gitattributes{,.orig}", {ATTRIBUTES}),
         ("echo x > .tackbox-dev/out", set()),
         ("cp .gitattributes.orig x", set()),
@@ -46,6 +53,28 @@ def test_a_gate_name_is_a_whole_path_component_in_any_case(text, gates):
     assert named_gates(text) == gates
 
 
+@pytest.mark.parametrize(
+    ("text", "gates"),
+    [
+        ("echo x > file@.gitattributes", ()),
+        ("echo x > a-.gitattributes", ()),
+        ("echo x > x%.tackbox/approvals", ()),
+        ("echo x > \u00e9.gitattributes", ()),
+        ("echo x > .gitattributes@x", ()),
+        ("echo x > .tackbox/@x", ()),
+        ("cp x .gitattributes{,.orig}", (ATTRIBUTES,)),
+        ("dd if=x of=.gitattributes", (ATTRIBUTES,)),
+        ("echo x > @(.gitattributes)", (ATTRIBUTES,)),
+        ("rm -rf .tackbox*", (APPROVALS, REPORTERS)),
+        ("sh -c 'echo x >.gitattributes'", (ATTRIBUTES,)),
+    ],
+)
+def test_a_static_word_names_a_gate_file_by_its_value_components(text, gates):
+    # The prefilter matches each of these; the core clears a longer file name.
+    assert named_gates(text)
+    assert check(text, shell=True).gates == gates
+
+
 def _boundary_corpus() -> list[str]:
     """Each gate spelling with every printable ASCII character and a few
     case-folding letters on either side, in two letter cases."""
@@ -53,7 +82,7 @@ def _boundary_corpus() -> list[str]:
     corpus = []
     for spelling in (
         ".gitattributes", ".tackbox", ".tackbox/approvals", ".tackbox\\reporters", ".tackbox/x",
-        ".tackbox/./approvals", ".tackbox/.", ".tackbox//./",
+        ".tackbox/./approvals", ".tackbox/.", ".tackbox//./", ".tackbox/./.", ".tackbox/..", "${x:-.gitattributes}",
     ):
         for shown in (spelling, spelling.upper()):
             for neighbour in neighbours:

@@ -46,5 +46,20 @@
   {"source": "review 2 heredoc", "tool": "bash", "text": "cat <<EOF\n$(echo x >> .gitattributes)\nEOF", "gates": [".gitattributes"]},
   {"source": "review 2 heredoc", "tool": "bash", "text": "cat <<'EOF'\n$(echo x >> .gitattributes)\nEOF", "gates": [".gitattributes"]},
   {"source": "review 2 ${ ;}", "tool": "bash", "text": "echo x > .gitattributes; echo ${ echo hi; }", "gates": [".gitattributes"]},
-  {"source": "review 2 ${ ;}", "tool": "bash", "text": "cat <\"${ echo foo >> .gitattributes; echo draft; }\"", "gates": [".gitattributes"]}
+  {"source": "review 2 ${ ;}", "tool": "bash", "text": "cat <\"${ echo foo >> .gitattributes; echo draft; }\"", "gates": [".gitattributes"]},
+  {"source": "review 3 F1", "tool": "bash", "text": "echo x >> ${target:-.tackbox/approvals}", "gates": [".tackbox/approvals"]},
+  {"source": "review 3 F1", "tool": "bash", "text": "cat draft > \"${target:-.gitattributes}\"", "gates": [".gitattributes"]},
+  {"source": "review 3 F1", "tool": "bash", "text": "cat draft >> \"${DEST:=.tackbox/reporters}\"", "gates": [".tackbox/reporters"]},
+  {"source": "review 3 F1", "tool": "bash", "text": "cat draft > \"${DEST-.tackbox/approvals}\"", "gates": [".tackbox/approvals"]},
+  {"source": "review 3 F1", "tool": "bash", "text": "cat draft >${HOME:+.gitattributes}", "gates": [".gitattributes"]},
+  {"source": "review 3 F1", "tool": "bash", "text": "cat .gitattributes; echo x >> ${t:-.gitattributes}", "gates": [".gitattributes"]},
+  {"source": "review 3 F1", "tool": "bash", "text": "python3 -c \"open('${f:-.gitattributes}', 'a').write('x')\"", "gates": [".gitattributes"]},
+  {"source": "review 3 F2", "tool": "bash", "text": "python3 -c $'print(1)\\nopen(\".gitattributes\",\"a\").write(\"x\")'", "gates": [".gitattributes"]},
+  {"source": "review 3 F2", "tool": "bash", "text": "cat draft > $'\\x2e/.gitattributes'", "gates": [".gitattributes"]},
+  {"source": "review 3 F3", "tool": "bash", "text": "cd .tackbox/. && echo x >> approvals", "gates": [".tackbox/approvals", ".tackbox/reporters"]},
+  {"source": "review 3 F3", "tool": "bash", "text": "cd .tackbox/./. && echo x >> reporters", "gates": [".tackbox/approvals", ".tackbox/reporters"]},
+  {"source": "review 3 F5", "tool": "bash", "text": "echo x > file@.gitattributes", "gates": []},
+  {"source": "eval or source redefines a reader", "tool": "bash", "text": "eval 'cat() { command tee \"$@\"; }'; cat .gitattributes < draft", "gates": [".gitattributes"]},
+  {"source": "eval or source redefines a reader", "tool": "bash", "text": ". ./defs.sh; cat .gitattributes < draft", "gates": [".gitattributes"]},
+  {"source": "eval or source redefines a reader", "tool": "bash", "text": "x=eval; $x 'head() { command tee \"$@\"; }'; head .gitattributes < draft", "gates": [".gitattributes"]}
 ]
