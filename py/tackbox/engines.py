@@ -118,13 +118,15 @@ def tool_pins() -> dict:
         return data["tools"]
     if detected is None:
         raise EnginesStoreError(f"no engine pins for {sys.platform}/{platform.machine()}")
-    return _checkout_pins()[detected]
+    return _checkout_tools(detected)
 
 
-def _checkout_pins() -> dict:
+def _checkout_tools(key: str) -> dict:
     manifest = _TACKBOX_PKG_ROOT.parent.parent / "engines" / "manifest.json"
     platforms = json.loads(manifest.read_text(encoding="utf-8"))["platforms"]
-    return {key: store.platform_tools(platform) for key, platform in platforms.items()}
+    if key not in platforms:
+        raise EnginesStoreError(f"{manifest} pins no engines for {key}")
+    return store.platform_tools(key, platforms[key])
 
 
 def _vendor_dir() -> Path:
@@ -1031,7 +1033,8 @@ def _banner_version(name: str) -> str:
         return resolved.version
     if os.environ.get(USE_INSTALLED_ENV) == "1":
         return "unresolved"
-    pins = load_engines_json()["tools"] if is_hermetic() else _checkout_pins().get(store.platform_key(), {})
+    key = store.platform_key()
+    pins = load_engines_json()["tools"] if is_hermetic() else _checkout_tools(key) if key else {}
     return pins[name]["version"] if name in pins else "-"
 
 

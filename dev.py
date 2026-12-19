@@ -91,7 +91,7 @@ def _opengrep_pin() -> dict:
     manifest = json.loads((_ROOT / "engines" / "manifest.json").read_text())
     if key not in manifest["platforms"]:
         raise SystemExit(f"dev.py: engines/manifest.json pins no opengrep for {key or sys.platform}")
-    return store.platform_tools(manifest["platforms"][key])["opengrep"]
+    return store.platform_tools(key, manifest["platforms"][key])["opengrep"]
 
 
 def _provision_opengrep() -> int:

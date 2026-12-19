@@ -110,7 +110,7 @@ def _reset_generated_dir(path: Path) -> None:
 
 def prepare_thin(key: str, manifest: dict, jar: Path, version: str) -> Path:
     pins = manifest["platforms"][key]
-    tools = store.platform_tools(pins)
+    tools = store.platform_tools(key, pins)
     thin_root = PY_DIR / "tackbox"
     for sub in ("bin", "rules", "third_party", "vendor"):
         _reset_generated_dir(thin_root / sub)

@@ -1375,8 +1375,8 @@ def _text_outcome(tool: str, text: str) -> hookproto.Outcome:
         )
         reads = (
             f"Shell text naming it passes only as plain reads: {textgate.PLAIN_READS}, in lists and"
-            " pipes, with no `$x`, `$( )`, backquotes, `$(( ))`, or `<( )`, no here-document, and no"
-            " redirection into it."
+            " pipes, with no `$x`, `$( )`, backquotes, `$(( ))`, `<( )`, or `@( )`, no here-document,"
+            " and no redirection into it."
         )
     head += " A gate file changes only by a full new text, so the owner can approve the exact lines it adds."
     writer = _GATE_WRITERS[tool]
