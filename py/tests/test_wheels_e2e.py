@@ -160,25 +160,36 @@ def _tackbox(venv: Path) -> Path:
     return _venv_bin(venv, "tackbox")
 
 
-def _hermetic_env(engines_payload: Path, opengrep_payload: Path) -> dict:
-    """os.environ with every PATH dir carrying an `ast-grep` or `opengrep`
-    removed: the venv is driven by entrypoint path, unactivated, exactly as
-    launchers and CI drive it, and must be self-sufficient - an ast-grep from
-    the dev venv or a system opengrep would mask executable-resolution bugs and
-    let lint pass without the bundled scanner."""
-    def _carries_shadow(d: str) -> bool:
-        return any(
-            (Path(d) / name).is_file()
-            for name in ("ast-grep", "ast-grep.exe", "opengrep", "opengrep.exe")
-        )
+_SHADOWS = ("ast-grep", "ast-grep.exe", "opengrep", "opengrep.exe")
 
-    path = os.pathsep.join(
-        p for p in os.environ.get("PATH", "").split(os.pathsep)
-        if p and not _carries_shadow(p)
-    )
+
+@pytest.fixture(scope="session")
+def hermetic_env(tmp_path_factory, engines_payload, opengrep_payload) -> dict:
+    """os.environ with every `ast-grep` and `opengrep` hidden from PATH: the
+    venv is driven by entrypoint path, unactivated, exactly as launchers and CI
+    drive it, and must be self-sufficient - an ast-grep from the dev venv or a
+    system opengrep would mask executable-resolution bugs and let lint pass
+    without the bundled scanner. A PATH dir holding one is replaced by links to
+    its other entries: it may also hold the go, java or git the run needs, as
+    NixOS's single system bin dir does."""
+    views = tmp_path_factory.mktemp("path-views")
+    path = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        directory = Path(entry)
+        if not any((directory / name).is_file() for name in _SHADOWS):
+            path.append(entry)
+            continue
+        view = views / str(len(path))
+        view.mkdir()
+        for item in directory.iterdir():
+            if os.path.normcase(item.name) not in _SHADOWS:
+                (view / item.name).symlink_to(item, target_is_directory=item.is_dir())
+        path.append(str(view))
     env = {key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "PYTHONHOME"}}
     return {
-        **env, "PATH": path,
+        **env, "PATH": os.pathsep.join(path),
         "TACKBOX_ENGINES_DIR": str(engines_payload),
         "TACKBOX_OPENGREP_DIR": str(opengrep_payload),
     }
@@ -347,10 +358,10 @@ def test_engines_json_carries_store_pins(engines_payload, opengrep_payload, whee
     }
 
 
-def test_hermetic_doctor_exits_zero(hermetic_venv, fixture_repo, engines_payload, opengrep_payload):
+def test_hermetic_doctor_exits_zero(hermetic_venv, fixture_repo, hermetic_env):
     result = _run(
         [str(_tackbox(hermetic_venv)), "doctor"],
-        cwd=fixture_repo, env=_hermetic_env(engines_payload, opengrep_payload),
+        cwd=fixture_repo, env=hermetic_env,
     )
     assert result.returncode == 0, (
         f"doctor failed: {result.returncode}\n"
@@ -370,11 +381,10 @@ def test_hermetic_doctor_exits_zero(hermetic_venv, fixture_repo, engines_payload
     assert "ok ast-grep:" in result.stdout
 
 
-def test_hermetic_lint_finds_all_engine_violations(hermetic_venv, fixture_repo, engines_payload, opengrep_payload):
-    env = _hermetic_env(engines_payload, opengrep_payload)
+def test_hermetic_lint_finds_all_engine_violations(hermetic_venv, fixture_repo, hermetic_env):
     result = _run(
         [str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache"],
-        cwd=fixture_repo, env=env,
+        cwd=fixture_repo, env=hermetic_env,
     )
     assert result.returncode == 1, (
         f"expected exit 1, got {result.returncode}\n"
@@ -408,7 +418,7 @@ def test_hermetic_lint_finds_all_engine_violations(hermetic_venv, fixture_repo, 
     report_path = fixture_repo / "quality.json"
     quality = _run(
         [str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache", "--codequality", str(report_path)],
-        cwd=fixture_repo, env=env,
+        cwd=fixture_repo, env=hermetic_env,
     )
     assert quality.returncode == 1, quality.stdout + quality.stderr
     issues = json.loads(report_path.read_text(encoding="utf-8"))
@@ -429,13 +439,12 @@ def test_hermetic_lint_finds_all_engine_violations(hermetic_venv, fixture_repo, 
     assert not any(i['location']['path'] == 'clean.py' for i in issues)
 
 
-def test_doctor_fails_on_patched_vendored_transitive_dep(hermetic_venv, fixture_repo, engines_payload, opengrep_payload):
+def test_doctor_fails_on_patched_vendored_transitive_dep(hermetic_venv, fixture_repo, engines_payload, hermetic_env):
     """A byte flipped anywhere in the store payload must turn doctor red.
 
     Targets a transitive dep specifically: only the vendor-tree entry and the
     whole-tree store_sha256 cover those."""
     tackbox = _tackbox(hermetic_venv)
-    env = _hermetic_env(engines_payload, opengrep_payload)
     engines_json = json.loads((_site_packages(hermetic_venv) / "tackbox" / "engines.json").read_text())
     top_level = {
         e["path"].split("node_modules/")[-1].split("/")[0]
@@ -450,7 +459,7 @@ def test_doctor_fails_on_patched_vendored_transitive_dep(hermetic_venv, fixture_
     original = victim.read_bytes()
     try:
         victim.write_bytes(original + b"\n// locally patched\n")
-        result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=env)
+        result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
         assert result.returncode == 1, (
             f"patched vendored dep must fail doctor\nSTDOUT:\n{result.stdout}"
         )
@@ -458,33 +467,32 @@ def test_doctor_fails_on_patched_vendored_transitive_dep(hermetic_venv, fixture_
         assert "fail payload-checksums:" in result.stdout
     finally:
         victim.write_bytes(original)
-    result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=env)
+    result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
     assert result.returncode == 0, "doctor must recover after restore"
 
 
-def test_doctor_fails_on_patched_opengrep_payload(hermetic_venv, fixture_repo, engines_payload, opengrep_payload):
+def test_doctor_fails_on_patched_opengrep_payload(hermetic_venv, fixture_repo, opengrep_payload, hermetic_env):
     """The opengrep store is pinned by its own tree sha: a changed file in it
     fails opengrep-store and nothing else, and doctor recovers on restore."""
     tackbox = _tackbox(hermetic_venv)
-    env = _hermetic_env(engines_payload, opengrep_payload)
     notice = opengrep_payload / "third_party" / "licenses" / "opengrep.LICENSE.txt"
     original = notice.read_bytes()
     try:
         notice.write_bytes(original + b"locally patched\n")
-        result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=env)
+        result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
         assert result.returncode == 1, result.stdout
         assert "fail opengrep-store:" in result.stdout
         assert "ok engines-store:" in result.stdout
     finally:
         notice.write_bytes(original)
-    result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=env)
+    result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
     assert result.returncode == 0, "doctor must recover after restore"
 
 
-def test_hermetic_banner_carries_engines_sha_and_versions(hermetic_venv, fixture_repo, engines_payload, opengrep_payload):
+def test_hermetic_banner_carries_engines_sha_and_versions(hermetic_venv, fixture_repo, hermetic_env):
     result = _run(
         [str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache"],
-        cwd=fixture_repo, env=_hermetic_env(engines_payload, opengrep_payload),
+        cwd=fixture_repo, env=hermetic_env,
     )
     banner = None
     for line in result.stderr.splitlines():
@@ -493,7 +501,7 @@ def test_hermetic_banner_carries_engines_sha_and_versions(hermetic_venv, fixture
             break
     assert banner is not None, f"no banner on stderr:\n{result.stderr}"
     assert "engines=sha256:" in banner
-    assert "opengrep=2.1.0" in banner
+    assert "opengrep=2.2.0" in banner
     assert "node=22.18.0" in banner
     assert "eslint=" in banner
     assert "markdownlint=" in banner

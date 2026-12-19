@@ -1,6 +1,6 @@
 {
   "binaries": {
-    "opengrep_osx_arm64": "0beb60121c3f1702c0aee34c0a7ca02599902f16676f54e4a95f317838f19bdd"
+    "opengrep_osx_arm64": "d7883ca87e3f6370cf3c86719ac478c688bbc91a6a959b52ed513b4e55f26618"
   },
   "components": [
     {
@@ -29,11 +29,11 @@
       "id": "zstd",
       "package": "zstd",
       "archives": ["libzstd.a"],
-      "version": "1.5.7_1",
+      "version": "1.6.0",
       "license": "(BSD-3-Clause OR GPL-2.0-only) AND BSD-2-Clause",
       "license_path": "zstd.LICENSE.txt",
       "additional_license_paths": ["zstd.COPYING.txt", "zstd.NOTICES.txt"],
-      "source": "https://github.com/Homebrew/homebrew-core/blob/e66142c8e25c701965a3d14e567a770d94bab268/Formula/z/zstd.rb"
+      "source": "https://github.com/Homebrew/homebrew-core/blob/b1e7f1e73b18d0bf20d637a067e78d78a99049c2/Formula/z/zstd.rb"
     },
     {
       "id": "libev",
@@ -51,19 +51,19 @@
     "gmp.COPYINGv2.txt": "gmp-6.3.0.tar.xz: gmp-6.3.0/COPYINGv2",
     "pcre2.LICENCE.md.txt": "pcre2-10.49.tar.bz2: pcre2-10.49/LICENCE.md",
     "sljit.LICENSE.txt": "pcre2-10.49.tar.bz2: pcre2-10.49/deps/sljit/LICENSE",
-    "zstd.LICENSE.txt": "zstd v1.5.7 tag archive: zstd-1.5.7/LICENSE",
-    "zstd.COPYING.txt": "zstd v1.5.7 tag archive: zstd-1.5.7/COPYING",
+    "zstd.LICENSE.txt": "zstd v1.6.0 tag archive: zstd-1.6.0/LICENSE",
+    "zstd.COPYING.txt": "zstd v1.6.0 tag archive: zstd-1.6.0/COPYING",
     "zstd.NOTICES.txt": [
-      "zstd v1.5.7 tag archive: zstd-1.5.7/lib/common/threading.h lines 1-12",
-      "zstd v1.5.7 tag archive: zstd-1.5.7/lib/common/xxhash.c lines 1-9",
-      "zstd v1.5.7 tag archive: zstd-1.5.7/lib/legacy/zstd_v05.c lines 1-9",
-      "zstd v1.5.7 tag archive: zstd-1.5.7/lib/legacy/zstd_v05.c lines 17-50",
-      "zstd v1.5.7 tag archive: zstd-1.5.7/lib/legacy/zstd_v05.c lines 208-238",
-      "zstd v1.5.7 tag archive: zstd-1.5.7/lib/legacy/zstd_v05.c lines 617-650",
-      "zstd v1.5.7 tag archive: zstd-1.5.7/lib/legacy/zstd_v05.c lines 847-880",
-      "zstd v1.5.7 tag archive: zstd-1.5.7/lib/legacy/zstd_v05.c lines 1556-1588",
-      "zstd v1.5.7 tag archive: zstd-1.5.7/lib/legacy/zstd_v05.c lines 3700-3730",
-      "zstd v1.5.7 tag archive: zstd-1.5.7/lib/legacy/zstd_v06.c lines 1153-1185"
+      "zstd v1.6.0 tag archive: zstd-1.6.0/lib/common/threading.h lines 1-12",
+      "zstd v1.6.0 tag archive: zstd-1.6.0/lib/common/xxhash.c lines 1-9",
+      "zstd v1.6.0 tag archive: zstd-1.6.0/lib/legacy/zstd_v05.c lines 1-9",
+      "zstd v1.6.0 tag archive: zstd-1.6.0/lib/legacy/zstd_v05.c lines 17-50",
+      "zstd v1.6.0 tag archive: zstd-1.6.0/lib/legacy/zstd_v05.c lines 208-238",
+      "zstd v1.6.0 tag archive: zstd-1.6.0/lib/legacy/zstd_v05.c lines 617-650",
+      "zstd v1.6.0 tag archive: zstd-1.6.0/lib/legacy/zstd_v05.c lines 847-880",
+      "zstd v1.6.0 tag archive: zstd-1.6.0/lib/legacy/zstd_v05.c lines 1556-1588",
+      "zstd v1.6.0 tag archive: zstd-1.6.0/lib/legacy/zstd_v05.c lines 3700-3730",
+      "zstd v1.6.0 tag archive: zstd-1.6.0/lib/legacy/zstd_v06.c lines 1153-1185"
     ],
     "libev.LICENSE.txt": "libev-4.33.tar.gz: libev-4.33/LICENSE"
   }
