@@ -81,12 +81,14 @@ def test_dev_erclint_argv_uses_paths_from_not_positional(monkeypatch, tmp_path):
 
 def test_dev_opengrep_argv_uses_paths_from_not_positional(monkeypatch, tmp_path):
     _stub_go_binary(monkeypatch)
+    _resolve_to(monkeypatch, tmp_path / "store" / "opengrep")
     argv = _dev("erclint-opengrep").build_argv(
         Path("/repo"), Path("/tb"), ["x.go", "y.go"], (), tmp_path
     )
     assert "--paths-from" in argv
     assert "x.go" not in argv and "y.go" not in argv
     assert _lines(_after(argv, "--paths-from")) == ["x.go", "y.go"]
+    assert _after(argv, "--opengrep") == str(tmp_path / "store" / "opengrep")
 
 
 @pytest.mark.skipif(
@@ -109,13 +111,15 @@ def test_dev_jscpd_argv_uses_paths_from_not_positional(monkeypatch, tmp_path):
     assert _lines(_after(argv, "--paths-from")) == ["x.go", "z.java"]
 
 
-def test_hermetic_opengrep_argv_uses_paths_from(tmp_path):
+def test_hermetic_opengrep_argv_uses_paths_from(monkeypatch, tmp_path):
+    _resolve_to(monkeypatch, tmp_path / "store" / "opengrep")
     argv = _herm("erclint-opengrep").build_argv(
         Path("/repo"), Path("/tb"), ["x.go"], (), tmp_path
     )
     assert "--paths-from" in argv
     assert "x.go" not in argv
     assert _lines(_after(argv, "--paths-from")) == ["x.go"]
+    assert _after(argv, "--opengrep") == str(tmp_path / "store" / "opengrep")
 
 
 @pytest.mark.skipif(
@@ -583,6 +587,7 @@ def test_listfile_spawn_survives_a_path_list_larger_than_product_argv_budget(
 
     stub = _stub_exit0(tmp_path / "stub-engine")
     monkeypatch.setattr(engines, "_built_go_binary", lambda root, name: stub)
+    _resolve_to(monkeypatch, tmp_path / "opengrep")
 
     argv = _dev("erclint-opengrep").build_argv(
         Path("/repo"), Path("/tb"), paths, (), tmp_path

@@ -260,19 +260,31 @@ def _check_platform() -> CheckResult:
 
 def _check_store(name: str) -> CheckResult:
     """Where one engine comes from, and that its store entry still holds the tree
-    it was installed with. Resolving fetches an absent entry, so a fresh install
-    (and the fresh-runner canary) heals instead of failing on a cold store."""
+    it was installed with; for the npm packages, that the selected Node.js
+    resolves the modules the wrappers load. Resolving fetches an absent entry, so
+    a fresh install (and the fresh-runner canary) heals instead of failing on a
+    cold store."""
     if not engines_mod.is_hermetic():
         return CheckResult(name, True, "skipped (dev mode)")
     try:
         tool = engines_mod.tool(name)
         problem = store.verify(tool.entry) if tool.entry is not None else None
+        if problem is None and name == "npm-packages":
+            problem = _unresolved_modules(tool)
+        detail = problem or _provenance(tool)
     except engines_mod.EnginesStoreError as e:
         # no-report: doctor reports the store error via CheckResult (no short-circuit)
         return CheckResult(name, False, str(e))
-    if problem is not None:
-        return CheckResult(name, False, problem)
-    return CheckResult(name, True, _provenance(tool))
+    return CheckResult(name, problem is None, detail)
+
+
+def _unresolved_modules(packages: engines_mod.Tool) -> str | None:
+    missing = engines_mod.unresolvable_npm_modules()
+    if not missing:
+        return None
+    node = engines_mod.tool("node")
+    return (f"node {node.version} at {node.path} cannot resolve {', '.join(missing)} from {packages.path}; "
+            f"remove {packages.entry} to install them again")
 
 
 def _provenance(tool: engines_mod.Tool) -> str:
@@ -354,15 +366,11 @@ def _check_binaries_start() -> CheckResult:
     for name in names:
         try:
             if name.startswith("erclint"):
-                argv = [str(tackbox_bin / engines_mod.exe_name(name)), "--version"]
-                env = None
+                exe = tackbox_bin / engines_mod.exe_name(name)
             else:
-                argv = [str(engines_mod.tool(name).path), "--version"]
-                env = engines_mod.tool_env((name,))
+                exe = engines_mod.tool(name).path
             # Newly unpacked binaries can wait behind Windows antivirus scanning.
-            completed = proc.run_bytes(
-                argv, capture_output=True, timeout=120, env=env
-            )
+            completed = proc.run_bytes([str(exe), "--version"], capture_output=True, timeout=120)
         except (OSError, subprocess.TimeoutExpired, engines_mod.EnginesStoreError) as e:
             # no-report: doctor collects every failure to report them all (no short-circuit)
             failures.append(f"{name}({e})")
@@ -392,9 +400,12 @@ def _check_ast_grep() -> CheckResult:
     try:
         tool = engines_mod.tool("ast-grep")
         version = engines_mod.probe_version(tool.path)
+        problem = store.verify(tool.entry) if tool.entry is not None else None
     except engines_mod.EnginesStoreError as e:
         # no-report: doctor reports the ast-grep probe failure via CheckResult (no short-circuit)
         return CheckResult("ast-grep", False, f"cannot run ast-grep: {e}")
+    if problem is not None:
+        return CheckResult("ast-grep", False, problem)
     if tool.origin == "installed":
         return CheckResult("ast-grep", True, _provenance(tool))
     if version != engines_mod.AST_GREP_VERSION:

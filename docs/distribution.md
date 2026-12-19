@@ -21,12 +21,13 @@ Android, where it has no wheel.
 | opengrep | its GitHub release; on Windows the zip, with its DLLs | the static Linux arm64 release binary |
 | jscpd | its npm platform package from the npm registry | the crates.io crate, built with the system Rust toolchain |
 | Node.js | the `node` on PATH if it fits; else the nodejs.org build | the `node` on PATH (Termux `nodejs-lts`) |
-| ESLint, markdownlint and their parsers | `npm ci --ignore-scripts` of the pinned lockfile from the npm registry, run by the chosen Node.js's npm | the same, with Termux's npm |
+| ESLint, markdownlint and their parsers | `npm ci --ignore-scripts` of the pinned lockfile from the npm registry, run by the npm beside the chosen Node.js or on PATH, else by the nodejs.org build's npm | the same, with Termux's `npm` package |
 | ast-grep | the `ast-grep-cli` wheel from PyPI, installed with tackbox | the crates.io crate, built with the system Rust toolchain |
 
 A Node.js fits when its version is in `^20.19.0 || ^22.13.0 || >=24.0.0`, the
-range every pinned npm package supports. Go and Java stay host toolchains:
-tackbox compiles nothing for them.
+range every pinned npm package supports. A fitting Node.js without npm still
+runs the packages; only their first install fetches the nodejs.org build for
+its npm. Go and Java stay host toolchains: tackbox compiles nothing for them.
 
 ## The store
 
@@ -45,10 +46,25 @@ concurrent first runs fetch once; the others wait, and a run killed mid-fetch
 leaves nothing that a later run trusts. A failure names the artifact, its
 URL and the remedy.
 
-Each entry records the tree it was installed with. `tackbox doctor` resolves
-every engine, fetching what is absent, and reports where each came from; it
-fails an entry whose files changed since install. Removing an entry's
-directory makes the next run fetch it again.
+Each entry records its pin and the tree it was installed with. A run uses an
+entry only when that record names the pin and the entry holds the files the
+pin promises; any other directory under the entry's name, such as one from a
+copy cut short, is an error that names it. tackbox runs every engine by the
+absolute path it resolved, so a store entry never falls back to a tool of the
+same name on PATH, and a relative `TACKBOX_STORE` is taken relative to the
+directory tackbox starts in.
+
+`npm ci` runs with the npm settings that change what it installs held at
+their defaults: dry run, lock-only, omitted dependency types, peer
+dependency handling and install layout. Network, proxy, registry and
+credential settings stay yours. The entry is kept only when every package of
+the lockfile is installed at its locked version.
+
+`tackbox doctor` resolves every engine, fetching what is absent, and reports
+where each came from. It fails an entry whose files changed since install,
+and npm packages from which the Node.js tackbox runs cannot resolve a module
+tackbox loads. Removing an entry's directory makes the next run fetch it
+again.
 
 ## Installed tools
 
@@ -61,23 +77,42 @@ matches the pin, for example:
 tackbox: TACKBOX_USE_INSTALLED: opengrep 1.9.0 at /usr/bin/opengrep differs from the pinned 2.2.0
 ```
 
-The npm packages still come from the pinned lockfile, installed by the PATH
-Node.js's npm. Findings then depend on the installed versions.
+The npm packages still come from the pinned lockfile, installed as without
+the opt-in. Findings then depend on the installed versions.
 
 ## Offline
 
-A store is portable. Run `tackbox doctor` once on a machine with network
-access, copy its store, and point `TACKBOX_STORE` at the copy; entries are
-found by their pins, so nothing is fetched. `TACKBOX_USE_INSTALLED=1` covers
-tools installed by other means, but the npm packages still need a store that
-holds them.
+A store serves machines of the platform it was filled on (the same OS and
+architecture, such as `linux-x86_64`), for the pins of the tackbox versions
+that filled it. To fill one for an offline machine, run `tackbox fetch` with
+the tackbox version that machine runs, on a networked machine of its
+platform. It fetches every engine the platform pins, the nodejs.org Node.js
+build included, and installs the npm packages. Ordinary runs and
+`tackbox doctor` fetch that Node.js build only where no fitting Node.js is on
+PATH, so their store serves only machines that have one. Copy the store
+directory and point `TACKBOX_STORE` at the copy; entries are found by their
+pins, so nothing is fetched.
+
+The store holds the third-party engines only. The offline machine still
+needs:
+
+- tackbox and its Python dependencies (flake8, pyflakes, and `ast-grep-cli`
+  outside Android) where `uvx` finds them without network, such as a uv cache
+  that a networked run of the same `uvx tackbox@<version>` filled;
+- Git, and Go or Java for repos with `.go` or `.java` files;
+- on Android, Termux's Node.js; npm and Rust only to install npm packages
+  or build crates the store lacks.
+
+`TACKBOX_USE_INSTALLED=1` covers tools installed by other means, but the npm
+packages still need a store that holds them.
 
 ## Android
 
 Upstream publishes no Android build of Node.js, jscpd or ast-grep. tackbox
-uses Termux's Node.js and npm, and builds the pinned jscpd and ast-grep crates
-with Termux's Rust once per pin (`pkg install rust`); the build takes minutes
-on a phone. opengrep's static Linux arm64 binary runs as is.
+uses Termux's Node.js and npm (`pkg install nodejs-lts npm`; `nodejs-lts`
+does not install npm itself), and builds the pinned jscpd and ast-grep
+crates with Termux's Rust once per pin (`pkg install rust`); the build takes
+minutes on a phone. opengrep's static Linux arm64 binary runs as is.
 
 ## Bumping an engine
 

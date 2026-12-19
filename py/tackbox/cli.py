@@ -38,6 +38,7 @@ from .engines import (
     engines_hash_hermetic,
     erclint_base_import_path,
     erclint_compile_broken_pkgs,
+    fetch_all,
     is_hermetic,
     iter_json_objects,
     lintable,
@@ -204,8 +205,12 @@ def _dispatch(argv: list[str] | None) -> int:
             # no-report: CLI boundary: a resolution failure is loud (exit 1), never a traceback
             print(f"tackbox: {e}", file=sys.stderr)
             return 1
-    if args.command == "doctor":
+    if args.command in ("doctor", "fetch"):
         try:
+            if args.command == "fetch":
+                for fetched in fetch_all():
+                    print(f"{fetched.name}: {fetched.entry}")
+                return 0
             _print_banner(_tackbox_root())
             return doctor.run(sys.stdout)
         except (AttributeResolutionError, subprocess.CalledProcessError, EnginesStoreError) as e:
@@ -273,6 +278,11 @@ def _parse_argv(argv: list[str]) -> argparse.Namespace:
         help="emit draft manifest lines for uncovered markers (generator, not a gate)",
     )
     sub.add_parser("doctor", help="verify the hermetic install is functional")
+    sub.add_parser(
+        "fetch",
+        help="fetch every engine this platform pins into the store, the Node.js build "
+        "included, to copy the store to an offline machine",
+    )
     sub.add_parser(
         "hook",
         help="Claude Code hook: PostToolUse lint + approvals consistency, "

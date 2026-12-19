@@ -29,6 +29,7 @@ from build_wheels import compute_payload_sha, load_manifest, python_rule_entries
 REPO = Path(__file__).resolve().parents[2]
 BUILD_SCRIPT = REPO / "scripts" / "build_wheels.py"
 MATERIALIZE_SCRIPT = REPO / "scripts" / "materialize_fixture.py"
+VERIFY_SCRIPT = REPO / "scripts" / "verify_fixture.py"
 HOST = store.platform_key()
 
 
@@ -134,13 +135,13 @@ def _tackbox(venv: Path) -> Path:
     return _venv_bin(venv, "tackbox")
 
 
-_DECOYS = {"opengrep": "opengrep 9.9.9", "node": "v18.0.0", "ast-grep": "ast-grep 9.9.9"}
+_DECOYS = {"opengrep": "opengrep 9.9.9", "jscpd": "jscpd 9.9.9", "node": "v18.0.0", "ast-grep": "ast-grep 9.9.9"}
 
 
 @pytest.fixture(scope="session")
 def decoys(fixture_repo) -> dict:
-    """An opengrep, an out-of-range node and an ast-grep that log every call,
-    beside the repo (outside its source set) and first on PATH as a path
+    """An opengrep, a jscpd, an out-of-range node and an ast-grep that log every
+    call, beside the repo (outside its source set) and first on PATH as a path
     relative to the repo, which is the child's working directory."""
     directory = fixture_repo.parent / "decoys"
     log = fixture_repo.parent / "decoys.log"
@@ -219,6 +220,39 @@ def test_engines_run_from_the_store_never_the_path_tools(hermetic_venv, fixture_
     # Only the real opengrep runs the go-exit-in-recover rule.
     assert any(i["check_name"] == "go-exit-in-recover" for i in issues)
     assert not [i for i in issues if i["check_name"] == "tackbox-engine-error"]
+
+
+def test_an_incomplete_store_entry_is_refused_and_no_path_tool_runs(tmp_path, hermetic_venv, fixture_repo,
+                                                                   hermetic_env, decoys, session_store,
+                                                                   first_doctor):
+    """A store copy cut short leaves the opengrep entry's directory without its
+    contents; the decoy opengrep first on PATH must still never run."""
+    copied = tmp_path / "copied-store"
+    incomplete = copied / _store_entry(session_store, "opengrep-").name
+    incomplete.mkdir(parents=True)
+    decoys["log"].unlink(missing_ok=True)
+    result = _run([str(_tackbox(hermetic_venv)), "lint", "pkgb", "--no-cache"], cwd=fixture_repo,
+                  env={**hermetic_env, store.STORE_ENV: str(copied)})
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert f"tackbox: {incomplete} is incomplete: it has no install record" in result.stderr
+    assert not decoys["log"].exists(), decoys["log"].read_text()
+
+
+def test_the_shared_verifier_accepts_the_installed_wheel(hermetic_venv, fixture_repo, hermetic_env, first_doctor):
+    for check in ("hook", "lint"):
+        result = _run([sys.executable, str(VERIFY_SCRIPT), check, str(fixture_repo), str(_tackbox(hermetic_venv))],
+                      env=hermetic_env)
+        assert result.returncode == 0, f"{check}:\n{result.stdout}\n{result.stderr}"
+
+
+def test_fetch_lists_every_entry_a_run_can_need(hermetic_venv, fixture_repo, hermetic_env, session_store,
+                                                first_doctor):
+    result = _run([str(_tackbox(hermetic_venv)), "fetch"], cwd=fixture_repo, env=hermetic_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    listed = dict(line.split(": ", 1) for line in result.stdout.splitlines())
+    assert sorted(listed) == ["jscpd", "node", "npm-packages", "opengrep"]
+    assert all(Path(entry).parent == session_store for entry in listed.values())
+    assert "tackbox: fetching" not in result.stderr
 
 
 def test_hermetic_lint_finds_all_engine_violations(hermetic_venv, fixture_repo, hermetic_env, first_doctor):

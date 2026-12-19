@@ -8,7 +8,9 @@ public surface of tackbox.engines.
 from __future__ import annotations
 
 import io
+import json
 import os
+import shutil
 import tarfile
 from pathlib import Path
 
@@ -25,6 +27,8 @@ from tackbox.engines import (
     normalize_exit_code,
     parse_erclint_findings,
 )
+
+REPO = Path(__file__).resolve().parents[2]
 
 
 def _spec(id_: str, exts, package_mode=False) -> EngineSpec:
@@ -475,14 +479,76 @@ def test_ast_grep_comes_from_beside_the_interpreter_never_from_path(isolated, mo
     assert not log.exists()
 
 
-def test_tool_env_puts_resolved_tools_first_on_path(isolated, monkeypatch):
-    data = b"opengrep"
-    with serve({"opengrep": data}) as upstream:
-        _pins(monkeypatch, {"opengrep": {"version": "2.2.0", "source_url": upstream.url("opengrep"),
-                                         "archive_sha256": sha256(data), "bin_name": "opengrep"}})
-        env = engines.tool_env(("opengrep",))
-    assert env["PATH"].split(os.pathsep)[0] == str(engines.tool("opengrep").path.parent)
-    assert engines.tool_env(()) is None
+def test_an_installed_tool_found_through_a_relative_path_entry_is_absolute(isolated, monkeypatch):
+    monkeypatch.setenv(engines.USE_INSTALLED_ENV, "1")
+    exe = fake_tool(isolated / "fakes", "opengrep", "2.2.0", isolated / "ran.log")
+    monkeypatch.chdir(isolated)
+    monkeypatch.setenv("PATH", "fakes")
+    _pins(monkeypatch, {"opengrep": {"version": "2.2.0"}})
+    tool = engines.tool("opengrep")
+    monkeypatch.chdir(isolated / "fakes")
+    assert tool.path.is_absolute() and tool.path.samefile(exe)
+
+
+def _node_pin(url: str, archive: bytes) -> dict:
+    return {"version": "22.18.0", "source_url": url, "archive_sha256": sha256(archive),
+            "archive_root": "node-v9", "bin_name": "bin/node", "npm_cli": "lib/npm-cli.js"}
+
+
+def test_a_fitting_node_without_npm_installs_with_the_pinned_builds_npm(isolated, monkeypatch):
+    fake_tool(isolated / "fakes", "node", "v24.1.0", isolated / "ran.log")
+    archive = _node_archive(b"node")
+    with serve({"node.tar.gz": archive}) as upstream:
+        pin = _node_pin(upstream.url("node.tar.gz"), archive)
+        _pins(monkeypatch, {"node": pin})
+        node = engines.tool("node")
+        assert upstream.hits == {}
+        argv, _env = engines._npm_command(node)
+    entry = store.entry_dir("node", "22.18.0", pin)
+    assert node.origin == "system"
+    assert argv == [str(entry / "bin" / "node"), str(entry / "lib" / "npm-cli.js")]
+
+
+def test_without_a_pinned_node_build_a_missing_npm_names_the_package(isolated, monkeypatch):
+    fake_tool(isolated / "fakes", "node", "v24.1.0", isolated / "ran.log")
+    _pins(monkeypatch, {})
+    with pytest.raises(engines.EnginesStoreError, match=r"has no npm beside it or on PATH.*pkg install npm"):
+        engines._npm_command(engines.tool("node"))
+
+
+def test_fetch_all_stores_the_pinned_node_even_where_a_path_node_fits(isolated, monkeypatch):
+    fake_tool(isolated / "fakes", "node", "v24.1.0", isolated / "ran.log")
+    archive, opengrep = _node_archive(b"node"), b"opengrep"
+    with serve({"node.tar.gz": archive, "opengrep": opengrep}) as upstream:
+        _pins(monkeypatch, {"node": _node_pin(upstream.url("node.tar.gz"), archive),
+                            "opengrep": {"version": "2.2.0", "source_url": upstream.url("opengrep"),
+                                         "archive_sha256": sha256(opengrep), "bin_name": "opengrep"}})
+        packages = engines.Tool("npm-packages", isolated / "node_modules", "9.0.0", "store")
+        monkeypatch.setitem(engines._tools, "npm-packages", packages)
+        fetched = engines.fetch_all()
+    assert [tool.name for tool in fetched] == ["node", "opengrep", "npm-packages"]
+    assert upstream.hits == {"node.tar.gz": 1, "opengrep": 1}
+    assert fetched[0].path.read_bytes() == b"node"
+
+
+def test_the_banner_resolves_and_probes_only_what_the_run_used(isolated, monkeypatch):
+    pkg = isolated / "pkg"
+    (pkg / "vendor").mkdir(parents=True)
+    shutil.copyfile(REPO / "engines" / "vendor" / "package-lock.json", pkg / "vendor" / "package-lock.json")
+    (pkg / "engines.json").write_text(json.dumps({"platform": store.platform_key(), "engines": [], "tools": {
+        "opengrep": {"version": "2.2.0"}, "node": {"version": "22.18.0"}}}))
+    monkeypatch.setattr(engines, "_TACKBOX_PKG_ROOT", pkg)
+    monkeypatch.setattr(engines, "is_hermetic", lambda: True)
+    log = isolated / "ran.log"
+    fake_tool(isolated / "fakes", "node", "v24.1.0", log)
+    versions = engines.resolve_hermetic_versions()
+    assert (versions["opengrep"], versions["node"]) == ("2.2.0", "22.18.0")
+    monkeypatch.setenv(engines.USE_INSTALLED_ENV, "1")
+    versions = engines.resolve_hermetic_versions()
+    assert (versions["opengrep"], versions["node"]) == ("unresolved", "unresolved")
+    assert not log.exists()
+    engines.tool("node")
+    assert engines.resolve_hermetic_versions()["node"] == "24.1.0"
 
 
 

@@ -10,9 +10,11 @@ from unittest import mock
 import pytest
 from conftest import count_calls
 
-from tackbox import doctor
+from tackbox import cli, doctor
 from tackbox import engines as engines_mod
 from tackbox import gitfiles, store
+
+REPO = Path(__file__).resolve().parents[2]
 
 
 def _needs_git():
@@ -68,7 +70,7 @@ def _store_entry(name: str, recipe: dict) -> Path:
     def build(tree, _work):
         (tree / engines_mod.exe_name(name)).write_bytes(f"{name}\n".encode())
         (tree / "node_modules").mkdir()
-    return store.ensure(name, "1.0.0", recipe, build)
+    return store.ensure(name, "1.0.0", recipe, build, (engines_mod.exe_name(name),))
 
 
 def _setup_hermetic(tmp_path, monkeypatch, pkg, engines_json) -> dict[str, engines_mod.Tool]:
@@ -386,6 +388,72 @@ def test_engine_check_reports_a_resolution_failure(monkeypatch):
     r = doctor._check_store("node")
     assert not r.ok
     assert "https://nodejs.org" in r.detail
+
+
+def _npm_entry(modules: tuple[str, ...]) -> Path:
+    """An npm-packages entry whose node_modules resolves exactly `modules`."""
+    def build(tree, _work):
+        for module in modules:
+            package, _, sub = module.partition("/") if not module.startswith("@") else (module, "", "")
+            target = tree / "node_modules" / package / (f"{sub}.js" if sub else "index.js")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("module.exports = {}\n")
+        (tree / "node_modules").mkdir(exist_ok=True)
+    return store.ensure("npm-packages", "", {"modules": list(modules)}, build, ())
+
+
+@pytest.mark.parametrize("present,ok", [(engines_mod.NPM_MODULES, True), (("eslint",), False)])
+def test_npm_packages_need_every_module_the_wrappers_load_through_the_selected_node(
+        tmp_path, monkeypatch, present, ok):
+    node = shutil.which("node")
+    if node is None:
+        pytest.fail("`node` toolchain not found on PATH; install it, do not skip")
+    pkg = tmp_path / "tackbox"
+    pkg.mkdir()
+    tools = _setup_hermetic(tmp_path, monkeypatch, pkg, {})
+    entry = _npm_entry(present)
+    tools["npm-packages"] = engines_mod.Tool("npm-packages", entry / "node_modules", "1.0.0", "store", entry)
+    tools["node"] = engines_mod.Tool("node", Path(node), "24.0.0", "system")
+    r = doctor._check_store("npm-packages")
+    assert r.ok is ok, r.detail
+    if not ok:
+        missing = ", ".join(m for m in engines_mod.NPM_MODULES if m != "eslint")
+        assert r.detail.startswith(f"node 24.0.0 at {node} cannot resolve {missing} from {entry / 'node_modules'}")
+
+
+def test_a_stored_ast_grep_changed_after_install_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv(store.STORE_ENV, str(tmp_path / "store"))
+    entry = _store_entry("ast-grep", {"source_url": "https://example.invalid/ast-grep"})
+    exe = entry / engines_mod.exe_name("ast-grep")
+    monkeypatch.setattr(engines_mod, "tool", lambda name: engines_mod.Tool(
+        name, exe, engines_mod.AST_GREP_VERSION, "store", entry))
+    monkeypatch.setattr(engines_mod, "probe_version", lambda path: engines_mod.AST_GREP_VERSION)
+    assert doctor._check_ast_grep().ok
+    exe.write_bytes(b"patched\n")
+    r = doctor._check_ast_grep()
+    assert not r.ok and "changed after install" in r.detail
+
+
+def test_doctor_runs_every_check_when_an_opted_in_tool_is_missing(tmp_path, monkeypatch, capsys):
+    pkg = tmp_path / "tackbox"
+    (pkg / "vendor").mkdir(parents=True)
+    shutil.copyfile(REPO / "engines" / "vendor" / "package-lock.json", pkg / "vendor" / "package-lock.json")
+    tools = _setup_hermetic(tmp_path, monkeypatch, pkg, {"tools": {"opengrep": {"version": "2.2.0"}}})
+    monkeypatch.setenv(engines_mod.USE_INSTALLED_ENV, "1")
+    missing = "TACKBOX_USE_INSTALLED=1 but opengrep is not on PATH"
+
+    def resolve(name):
+        if name not in tools or name == "opengrep":
+            raise engines_mod.EnginesStoreError(missing if name == "opengrep" else f"no {name} here")
+        return tools[name]
+
+    monkeypatch.setattr(engines_mod, "tool", resolve)
+    rc = cli._dispatch(["doctor"])
+    out, err = capsys.readouterr()
+    assert rc == 1
+    assert " opengrep=unresolved " in err
+    assert f"fail opengrep: {missing}" in out
+    assert "doctor: 11 checks, " in out
 
 
 @pytest.mark.parametrize("origin,version,detail", [

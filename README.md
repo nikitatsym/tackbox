@@ -85,18 +85,20 @@ against the sha256 its wheel pins, and keeps it in a per-user store under
 `TACKBOX_STORE` moves it), so later runs and later tackbox versions that pin
 the same artifact reuse it. A Node.js on PATH that fits
 `^20.19.0 || ^22.13.0 || >=24.0.0` runs the npm packages; otherwise tackbox
-fetches the pinned build from nodejs.org. `TACKBOX_USE_INSTALLED=1` runs the
-tools already on PATH instead and prints each one's version against its pin.
+fetches the pinned build from nodejs.org, whose npm also installs the packages
+when the fitting Node.js has none. `TACKBOX_USE_INSTALLED=1` runs the tools
+already on PATH instead and prints each one's version against its pin.
 Sources, verification and offline use: [docs/distribution.md](docs/distribution.md).
 
 Wheels cover Linux x86_64/arm64 (manylinux), macOS 15 or newer on arm64,
 Windows x86_64, and Android arm64 (`android_24_arm64_v8a`, Termux). Android
 also needs Termux Python 3.13+, a system Node.js matching
-`^20.19.0 || ^22.13.0 || >=24.0.0`, and Rust, which builds the pinned jscpd and
-ast-grep once, since upstream ships no Android build of them:
+`^20.19.0 || ^22.13.0 || >=24.0.0` with npm (Termux packages npm apart from
+Node.js), and Rust, which builds the pinned jscpd and ast-grep once, since
+upstream ships no Android build of them:
 
 ```bash
-pkg install python uv git nodejs-lts rust   # plus golang / openjdk-17 for .go / .java
+pkg install python uv git nodejs-lts npm rust   # plus golang / openjdk-17 for .go / .java
 ```
 
 The license texts and dependency inventories of the libraries compiled into
@@ -165,6 +167,10 @@ lint:
   resolved, a bad `--since` rev, or git older than 2.40 on the `--since` path.
 - `tackbox doctor` - verify the install: `0` all checks pass, `1` at least
   one failed.
+- `tackbox fetch` - fetch every engine this platform pins into the store,
+  the Node.js build included, for a copy to an
+  [offline machine](docs/distribution.md#offline): `0` all present, `1` a
+  failure.
 - `tackbox hook`, `tackbox hook-protocol` - the [agent hook](#agent-hook);
   exit codes in [docs/agent-hook.md](docs/agent-hook.md#exit-codes).
 

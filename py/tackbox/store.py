@@ -7,6 +7,8 @@ Rust toolchain. It lives in `<store>/<name>-<version>-<recipe digest>`, is
 built in a private temp dir under a per-entry OS lock, and appears by one
 rename: concurrent first runs fetch once and no reader sees a partial tree. A
 record inside each entry keeps its recipe and tree digest for `tackbox doctor`.
+An entry is used only when its record names the requested recipe and its
+expected files exist; any other directory under that name is refused.
 
 Standard library only: dev.py runs this module on the plain system Python, and
 the runtime and the wheel builder import it too.
@@ -59,6 +61,19 @@ _PLATFORM_KEYS = {
     ("android", "arm64"): "android-aarch64",
 }
 
+_RECORD_STRINGS = ("name", "version", "tree_sha256")
+_REINSTALL = "remove it to fetch it again, or copy it again from a complete store"
+# npm settings that change what `npm ci` installs, held at their defaults over
+# any npmrc or npm_config_* value. Network, proxy, registry and credential
+# settings stay the user's.
+_NPM_INSTALL_FLAGS = (
+    "--ignore-scripts", "--omit=dev", "--dry-run=false", "--package-lock-only=false",
+    "--package-lock=true", "--legacy-peer-deps=false", "--install-strategy=hoisted",
+    "--global=false", "--workspaces=false",
+)
+# Lockfile package flags of entries `npm ci --omit=dev` may leave out.
+_NPM_SKIPPABLE = ("dev", "optional", "devOptional")
+
 _DOWNLOAD_KEYS = ("version", "source_url", "archive_sha256", "bin_name")
 _CARGO_KEYS = (*_DOWNLOAD_KEYS, "cargo_bin")
 _NODE_KEYS = (*_DOWNLOAD_KEYS, "archive_root", "npm_cli")
@@ -94,12 +109,20 @@ def platform_key() -> str | None:
 
 
 def store_root() -> Path:
-    """`$TACKBOX_STORE`, else `$XDG_DATA_HOME/tackbox/store` (default `~/.local/share/...`)."""
+    """`$TACKBOX_STORE`, else `$XDG_DATA_HOME/tackbox/store` (default `~/.local/share/...`),
+    absolute against the directory it is selected in, since engines run elsewhere."""
     override = os.environ.get(STORE_ENV)
     if override:
-        return Path(override)
+        return Path(override).absolute()
     xdg = os.environ.get("XDG_DATA_HOME")
-    return (Path(xdg) if xdg else Path.home() / ".local" / "share") / "tackbox" / "store"
+    return ((Path(xdg) if xdg else Path.home() / ".local" / "share") / "tackbox" / "store").absolute()
+
+
+def which(name: str, path: str | None = None) -> Path | None:
+    """`shutil.which`, made absolute: a relative PATH entry names a directory
+    relative to this process, not to a child that runs in another one."""
+    found = shutil.which(name, path=path)
+    return Path(found).absolute() if found else None
 
 
 def entry_dir(name: str, version: str, recipe: dict) -> Path:
@@ -121,52 +144,95 @@ def tree_sha256(root: Path) -> str:
     return h.hexdigest()
 
 
-def ensure(name: str, version: str, recipe: dict, build: Callable[[Path, Path], None]) -> Path:
+def ensure(name: str, version: str, recipe: dict, build: Callable[[Path, Path], None],
+           artifacts: tuple[str, ...]) -> Path:
     """The entry for `recipe`, built by `build(tree, scratch)` when absent.
 
-    The lock makes the build exactly-once across processes; the kernel drops it
-    when its holder dies, and the next holder removes that holder's leftovers.
+    `artifacts` are the entry-relative files the entry must hold. The lock makes
+    the build exactly-once across processes; the kernel drops it when its holder
+    dies, and the next holder removes that holder's leftovers.
     """
     final = entry_dir(name, version, recipe)
-    if final.is_dir():
-        return final
     root = final.parent
-    with _locked(root / ".locks" / f"{final.name}.lock", f"{name} {version}".strip()):
+    what = f"{name} {version}".strip()
+    try:
         if final.is_dir():
+            _check_complete(final, name, version, recipe, artifacts)
             return final
-        scratch = root / ".tmp"
-        scratch.mkdir(parents=True, exist_ok=True)
-        for stale in scratch.glob(f"{final.name}.*"):
-            shutil.rmtree(stale)
-        work = Path(tempfile.mkdtemp(prefix=f"{final.name}.", dir=scratch))
-        try:
-            tree = work / "tree"
-            tree.mkdir()
-            build(tree, work)
-            record = {"name": name, "version": version, "recipe": recipe, "tree_sha256": tree_sha256(tree)}
-            (tree / RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            os.rename(tree, final)
-        finally:
-            # A leftover is removed by the next install of this entry.
-            shutil.rmtree(work, ignore_errors=True)
+        with _locked(root / ".locks" / f"{final.name}.lock", what):
+            if final.is_dir():
+                _check_complete(final, name, version, recipe, artifacts)
+                return final
+            scratch = root / ".tmp"
+            scratch.mkdir(parents=True, exist_ok=True)
+            for stale in scratch.glob(f"{final.name}.*"):
+                shutil.rmtree(stale)
+            work = Path(tempfile.mkdtemp(prefix=f"{final.name}.", dir=scratch))
+            try:
+                tree = work / "tree"
+                tree.mkdir()
+                build(tree, work)
+                missing = [rel for rel in artifacts if not (tree / rel).is_file()]
+                if missing:
+                    raise EnginesStoreError(f"installing {what} produced no {_some(missing)}")
+                record = {"name": name, "version": version, "recipe": recipe, "tree_sha256": tree_sha256(tree)}
+                (tree / RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                os.rename(tree, final)
+            finally:
+                # A leftover is removed by the next install of this entry.
+                shutil.rmtree(work, ignore_errors=True)
+    except (OSError, tarfile.TarError, zipfile.BadZipFile) as error:
+        raise EnginesStoreError(f"cannot install {what} as {final}: {error}") from error
     return final
 
 
+def _check_complete(entry: Path, name: str, version: str, recipe: dict, artifacts: tuple[str, ...]) -> None:
+    """Refuse an entry that is not a complete install of `recipe`: a copy cut
+    short, or a directory put there by hand."""
+    recorded = record(entry)
+    if (recorded["name"], recorded["version"], recorded["recipe"]) != (name, version, recipe):
+        raise EnginesStoreError(
+            f"{entry} records {recorded['name']} {recorded['version']} with another recipe than "
+            f"the pinned {name} {version}; {_REINSTALL}"
+        )
+    missing = [rel for rel in artifacts if not (entry / rel).is_file()]
+    if missing:
+        raise EnginesStoreError(f"{entry} is incomplete: it lacks {_some(missing)}; {_REINSTALL}")
+
+
+def _some(items: list[str], shown: int = 3) -> str:
+    more = len(items) - shown
+    return ", ".join(items[:shown]) + (f" and {more} more" if more > 0 else "")
+
+
 def record(entry: Path) -> dict:
+    """The entry's install record: its name, version, recipe and tree digest."""
     path = entry / RECORD
+    if not path.is_file():
+        raise EnginesStoreError(f"{entry} is incomplete: it has no install record {RECORD}; {_REINSTALL}")
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise EnginesStoreError(f"cannot read {path}: {error}; remove {entry} to fetch it again") from error
+        raise EnginesStoreError(f"cannot read {path}: {error}; {_REINSTALL}") from error
+    if not (isinstance(data, dict) and all(isinstance(data.get(key), str) for key in _RECORD_STRINGS)
+            and isinstance(data.get("recipe"), dict)):
+        raise EnginesStoreError(
+            f"{path} is not an install record: it needs the strings {', '.join(_RECORD_STRINGS)} "
+            f"and the object recipe; {_REINSTALL}"
+        )
+    return data
 
 
 def verify(entry: Path) -> str | None:
     """None when the entry holds the tree it was installed with, else what differs."""
     recorded = record(entry)["tree_sha256"]
-    got = tree_sha256(entry)
+    try:
+        got = tree_sha256(entry)
+    except OSError as error:
+        raise EnginesStoreError(f"cannot read {entry}: {error}; {_REINSTALL}") from error
     if got == recorded:
         return None
-    return f"{entry} changed after install (tree sha256 {got}, recorded {recorded}); remove it to fetch it again"
+    return f"{entry} changed after install (tree sha256 {got}, recorded {recorded}); {_REINSTALL}"
 
 
 def validate_pin(name: str, pin: dict) -> None:
@@ -182,16 +248,20 @@ def ensure_tool(name: str, pin: dict) -> Path:
     validate_pin(name, pin)
     what = f"{name} {pin['version']}"
     build = _cargo_build if "cargo_bin" in pin else _download_build
-    return ensure(name, pin["version"], pin, lambda tree, work: build(what, pin, tree, work))
+    artifacts = (pin["bin_name"], *(Path(library).name for library in pin.get("archive_libraries", ())),
+                 *((pin["npm_cli"],) if "npm_cli" in pin else ()))
+    return ensure(name, pin["version"], pin, lambda tree, work: build(what, pin, tree, work), artifacts)
 
 
 def ensure_npm(lock_dir: Path, npm: Callable[[], tuple[list[str], dict[str, str]]]) -> Path:
     """The packages of the lockfile in `lock_dir`, installed by `npm ci --ignore-scripts`.
 
-    `npm()` gives the npm argv prefix and environment of the chosen Node.js; it
-    is called only when the entry has to be built.
+    `npm()` gives the npm argv prefix and environment that install them; it is
+    called only when the entry has to be built. The entry is published only when
+    every package the lockfile requires is installed at its locked version.
     """
     files = {name: sha256_file(lock_dir / name) for name in ("package.json", "package-lock.json")}
+    packages = _npm_packages(lock_dir / "package-lock.json")
 
     def build(tree: Path, _work: Path) -> None:
         for name in files:
@@ -200,8 +270,8 @@ def ensure_npm(lock_dir: Path, npm: Callable[[], tuple[list[str], dict[str, str]
         print(f"tackbox: installing the pinned npm packages with {argv[-1]}", file=sys.stderr, flush=True)
         try:
             completed = proc.run(
-                [*argv, "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund",
-                 "--no-update-notifier", "--loglevel=error"],
+                [*argv, "ci", *_NPM_INSTALL_FLAGS, "--no-audit", "--no-fund", "--no-update-notifier",
+                 "--loglevel=error"],
                 cwd=tree, env=env, capture_output=True,
             )
         except OSError as error:
@@ -212,8 +282,36 @@ def ensure_npm(lock_dir: Path, npm: Callable[[], tuple[list[str], dict[str, str]
                 f"{_tail(completed.stderr or completed.stdout)}; check access to the npm registry, "
                 f"or point TACKBOX_STORE at a copy of a store that holds them"
             )
+        wrong = [f"{rel.removeprefix('node_modules/')}@{version}" for rel, version in packages.items()
+                 if _installed_version(tree / rel / "package.json") != version]
+        if wrong:
+            raise EnginesStoreError(
+                f"npm ci of tackbox's pinned packages exited 0 without installing {_some(wrong)}; "
+                f"an npm setting tackbox does not hold may have changed the install (npm config ls -l)"
+            )
 
-    return ensure("npm-packages", "", {"npm-ci": files}, build)
+    artifacts = tuple(f"{rel}/package.json" for rel in packages)
+    return ensure("npm-packages", "", {"npm-ci": files}, build, artifacts)
+
+
+def _npm_packages(lock: Path) -> dict[str, str]:
+    """`node_modules/...` path -> locked version, for every package `npm ci --omit=dev` installs."""
+    try:
+        entries = json.loads(lock.read_text(encoding="utf-8"))["packages"]
+        return {rel: entry["version"] for rel, entry in entries.items()
+                if rel.startswith("node_modules/") and not any(entry.get(flag) for flag in _NPM_SKIPPABLE)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise EnginesStoreError(f"cannot read the npm lockfile {lock}: {error}; reinstall tackbox") from error
+
+
+def _installed_version(manifest: Path) -> str | None:
+    if not manifest.is_file():
+        return None
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise EnginesStoreError(f"npm ci wrote an unreadable {manifest}: {error}") from error
+    return data.get("version") if isinstance(data, dict) else None
 
 
 def download(url: str, sha256: str, dest: Path, what: str) -> None:
@@ -255,7 +353,7 @@ def _download_build(what: str, pin: dict, tree: Path, work: Path) -> None:
 
 
 def _cargo_build(what: str, pin: dict, tree: Path, work: Path) -> None:
-    cargo = shutil.which("cargo")
+    cargo = which("cargo")
     if cargo is None:
         raise EnginesStoreError(
             f"{what} has no upstream binary for this platform and builds from its crates.io "
@@ -266,7 +364,10 @@ def _cargo_build(what: str, pin: dict, tree: Path, work: Path) -> None:
     download(pin["source_url"], pin["archive_sha256"], crate, f"{what} source")
     with tarfile.open(crate) as tf:
         tf.extractall(work / "src", filter="data")
-    (source,) = (work / "src").iterdir()
+    roots = list((work / "src").iterdir())
+    if len(roots) != 1:
+        raise EnginesStoreError(f"{what}: {pin['source_url']} unpacks to {len(roots)} top-level entries, not one crate")
+    (source,) = roots
     print(f"tackbox: building {what} with {cargo}; this happens once", file=sys.stderr, flush=True)
     try:
         completed = proc.run(

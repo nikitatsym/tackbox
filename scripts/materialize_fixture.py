@@ -3,8 +3,8 @@
 Writes a tiny git repo with one planted violation per engine into the target
 directory (created if missing, must be empty). Inline constants mirror
 steps 3-4 style so tackbox self-lint never encounters real files on disk.
-Called by py/tests/test_wheels_e2e.py and the wheels CI matrix; keep it
-dependency-free so any Python 3.11+ runner can invoke it.
+Called by py/tests/test_wheels_e2e.py, scripts/verify_fixture.py and the CI
+workflows; keep it dependency-free so any Python 3.11+ runner can invoke it.
 """
 
 from __future__ import annotations
@@ -82,6 +82,21 @@ JAVA_SWALLOW_NESTED = """class Deep {
 # chars=ascii declares the check; the em-dash then trips declared-chars (MD-CHARS).
 MD_NON_ASCII = "<!-- tackbox: chars=ascii -->\n# Title \u2014 dash goes here\n"
 
+# The agent hook acts only on a repo with a root dev.py.
+DEV_PY = '"""Fixture dev script."""\n'
+
+# (check_name, path) of each planted violation in a `tackbox lint --codequality`
+# report: ERC001 from erclint, the opengrep rule, JV001 from javalint, the ESLint
+# rule and the Markdown rule.
+EXPECTED_FINDINGS = frozenset({
+    ("errcheck", "pkga/violate.go"),
+    ("go-exit-in-recover", "pkgb/recover.go"),
+    ("JV001", "Handler.java"),
+    ("JV001", "javasub/Deep.java"),
+    ("tackbox/no-swallow-catch", "swallow.js"),
+    ("MD-CHARS", "notes.md"),
+})
+
 
 def materialize(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
@@ -98,6 +113,7 @@ def materialize(root: Path) -> None:
     (root / "javasub").mkdir()
     (root / "javasub" / "Deep.java").write_text(JAVA_SWALLOW_NESTED)
     (root / "notes.md").write_text(MD_NON_ASCII)
+    (root / "dev.py").write_text(DEV_PY)
 
     _git(root, "init", "-q", "-b", "main")
     _git(root, "config", "user.email", "fixture@tackbox")

@@ -129,34 +129,23 @@ jobs:
           echo "$out" >&2
           exit 1
 
-      # No --refresh: reuses the tool env doctor resolved in this job, so
-      # there is no second resolution to race the index.
-      - name: uvx lint (expect exit 1)
+      # No --refresh below: they reuse the tool env doctor resolved in this job,
+      # so there is no second resolution to race the index.
+      - name: uvx hook-protocol canary
         shell: bash
-        working-directory: fixture-repo
         env:
           UVX_SPEC: ${{ needs.target.outputs.uvx }}
         run: |
-          set -eo pipefail
-          set +e
-          uvx "${UVX_SPEC}" lint . --no-cache --codequality ../quality.json
-          rc=$?
-          set -e
-          echo "lint exit=$rc"
-          if [ "$rc" != "1" ]; then
-            echo "expected exit 1 on fixture violations, got $rc" >&2
-            exit 1
-          fi
-          python -c '
-          import json
-          import sys
-          report = json.load(open(sys.argv[1]))
-          errors = [issue for issue in report if issue["check_name"] == "tackbox-engine-error"]
-          if errors:
-              raise SystemExit(f"engine errors: {errors!r}")
-          if not any(issue["check_name"] == "go-exit-in-recover" for issue in report):
-              raise SystemExit("no go-exit-in-recover finding from opengrep")
-          ' ../quality.json
+          set -euo pipefail
+          python scripts/verify_fixture.py hook fixture-repo uvx "${UVX_SPEC}"
+
+      - name: uvx lint (planted findings, no engine error)
+        shell: bash
+        env:
+          UVX_SPEC: ${{ needs.target.outputs.uvx }}
+        run: |
+          set -euo pipefail
+          python scripts/verify_fixture.py lint fixture-repo uvx "${UVX_SPEC}"
 
   # Termux supplies Android's libc and Python wheel tags on the arm64 runner.
   canary-android:
