@@ -29,20 +29,8 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
-      # opengrep must be on PATH: dev.py lint (erclint-opengrep) and the go
-      # hardening tests both shell out to it. Pin version + sha256 from
-      # engines/manifest.json (single source of truth), verify before chmod;
-      # never run an unverified releases/latest binary.
-      - name: Install opengrep
-        run: |
-          set -euo pipefail
-          url=$(jq -r '.platforms."linux-x86_64".opengrep.source_url' engines/manifest.json)
-          sha=$(jq -r '.platforms."linux-x86_64".opengrep.archive_sha256' engines/manifest.json)
-          curl -fsSL "$url" -o /usr/local/bin/opengrep
-          echo "${sha}  /usr/local/bin/opengrep" | sha256sum -c -
-          chmod +x /usr/local/bin/opengrep
-          opengrep --version
-      # dev.py runs npm ci itself; CI only provisions Node and caches npm downloads.
+      # dev.py runs npm ci and fetches the pinned opengrep itself; CI only
+      # provisions Node and caches npm downloads.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
@@ -67,20 +55,8 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
-      # Git-Bash /usr/local/bin is invisible to Windows child processes;
-      # dev.py spawns opengrep from Python, so it must land on GITHUB_PATH.
-      - name: Install opengrep
-        shell: bash
-        run: |
-          set -euo pipefail
-          url=$(jq -r '.platforms."windows-x86_64".opengrep.source_url' engines/manifest.json)
-          sha=$(jq -r '.platforms."windows-x86_64".opengrep.archive_sha256' engines/manifest.json)
-          curl -fsSL "$url" -o "$RUNNER_TEMP/opengrep.zip"
-          echo "${sha}  $RUNNER_TEMP/opengrep.zip" | sha256sum -c -
-          python -m zipfile -e "$RUNNER_TEMP/opengrep.zip" "$RUNNER_TEMP/opengrep-bin"
-          echo "$RUNNER_TEMP/opengrep-bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/opengrep-bin/opengrep.exe" --version
-      # dev.py runs npm ci itself; CI only provisions Node and caches npm downloads.
+      # dev.py runs npm ci and fetches the pinned opengrep itself; CI only
+      # provisions Node and caches npm downloads.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'

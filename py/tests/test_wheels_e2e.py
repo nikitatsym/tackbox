@@ -1,11 +1,7 @@
-"""Session-scoped e2e: build the thin and both payload wheels, install the
-thin wheel alone into a fresh venv, and drive tackbox against the fixture repo
-with the payloads supplied via TACKBOX_ENGINES_DIR / TACKBOX_OPENGREP_DIR.
-
-F6: the engine binaries come from the machine store, fetched from PyPI at
-runtime. A CI/e2e run can't fetch an unpublished version, so each override
-points at the unpacked payload wheel - the store's override path - which also
-keeps the run offline.
+"""Session-scoped e2e: build the tackbox wheel for every platform, install the
+host one alone into a fresh venv, and drive it against the fixture repo with a
+fresh engine store, so every third-party engine comes from its upstream source
+during the session.
 
 Fixture materialization lives in scripts/materialize_fixture.py so the same
 seeded violations drive both this session and the wheels CI matrix.
@@ -23,16 +19,17 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from _upstream import fake_tool
 
-from tackbox import engines
-from tackbox.hashing import sha256_tree
+from tackbox import engines, store
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from build_wheels import compute_payload_sha, detect_platform_key, load_manifest, python_rule_entries
+from build_wheels import compute_payload_sha, load_manifest, python_rule_entries  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD_SCRIPT = REPO / "scripts" / "build_wheels.py"
 MATERIALIZE_SCRIPT = REPO / "scripts" / "materialize_fixture.py"
+HOST = store.platform_key()
 
 
 def test_hermetic_hash_changes_with_only_python_rule_or_dependency_pin(tmp_path):
@@ -60,37 +57,30 @@ def _run(argv: list[str], **kw) -> subprocess.CompletedProcess:
 
 
 @pytest.fixture(scope="session")
-def wheels(tmp_path_factory) -> dict:
-    _needs("npm")
+def wheels(tmp_path_factory) -> dict[str, Path]:
+    """One wheel per platform: none carries a third-party binary, so this host builds them all."""
     _needs("go")
     _needs("uv")
     _needs("mvn")
     outdir = tmp_path_factory.mktemp("dist-wheels")
-    env = {**os.environ, "TACKBOX_VERSION": "0.0.0", "TACKBOX_ENGINES_VERSION": "0.0.0"}
+    platforms = sorted(load_manifest()["platforms"])
     result = subprocess.run(
-        [sys.executable, str(BUILD_SCRIPT), "--outdir", str(outdir), "--version", "0.0.0"],
-        env=env, capture_output=True, text=True,
+        [sys.executable, str(BUILD_SCRIPT), "--outdir", str(outdir), "--version", "0.0.0",
+         "--platform", *platforms],
+        env={**os.environ, "TACKBOX_VERSION": "0.0.0"}, capture_output=True, text=True,
     )
     assert result.returncode == 0, (
         f"build_wheels.py exited {result.returncode}\n"
         f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
     )
-    payload = json.loads(result.stdout)
-    return {
-        "outdir": outdir,
-        "fat": Path(payload["fat"]),
-        "opengrep": Path(payload["opengrep"]),
-        "thin": Path(payload["thin"]),
-    }
+    built = {key: Path(path) for key, path in json.loads(result.stdout)["wheels"].items()}
+    assert sorted(built) == platforms
+    return built
 
 
 @pytest.fixture(scope="session")
 def hermetic_venv(tmp_path_factory, wheels) -> Path:
-    """A fresh venv with ONLY the thin wheel installed.
-
-    Installing thin alone is itself the F6 contract check: if thin still pinned
-    tackbox-engines, uv would fail to resolve.
-    """
+    """A fresh venv with only the host wheel installed."""
     v = tmp_path_factory.mktemp("hermetic-venv")
     # uv venv, not python -m venv: off a uv-managed interpreter, libpython is
     # unresolvable via dyld @rpath on macOS.
@@ -100,31 +90,15 @@ def hermetic_venv(tmp_path_factory, wheels) -> Path:
         check=True, capture_output=True, text=True, env=env,
     )
     result = subprocess.run(
-        ["uv", "pip", "install", "--python", str(_venv_bin(v, "python")), str(wheels["thin"])],
+        ["uv", "pip", "install", "--python", str(_venv_bin(v, "python")), str(wheels[HOST])],
         capture_output=True, text=True, env=env,
     )
     if result.returncode != 0:
         raise AssertionError(
-            f"installing the thin wheel alone failed with exit {result.returncode}\n"
+            f"installing the wheel failed with exit {result.returncode}\n"
             f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
         )
     return v
-
-
-@pytest.fixture(scope="session")
-def engines_payload(tmp_path_factory, wheels) -> Path:
-    """The fat wheel's payload unpacked into a store-override directory, using
-    the same unpack the runtime uses (exec bits restored)."""
-    d = tmp_path_factory.mktemp("engines-payload") / "tackbox_engines"
-    engines._unpack_payload(wheels["fat"], d, "tackbox_engines")
-    return d
-
-
-@pytest.fixture(scope="session")
-def opengrep_payload(tmp_path_factory, wheels) -> Path:
-    d = tmp_path_factory.mktemp("opengrep-payload") / "tackbox_opengrep"
-    engines._unpack_payload(wheels["opengrep"], d, "tackbox_opengrep")
-    return d
 
 
 @pytest.fixture(scope="session")
@@ -160,88 +134,301 @@ def _tackbox(venv: Path) -> Path:
     return _venv_bin(venv, "tackbox")
 
 
-_SHADOWS = ("ast-grep", "ast-grep.exe", "opengrep", "opengrep.exe")
+_DECOYS = {"opengrep": "opengrep 9.9.9", "node": "v18.0.0", "ast-grep": "ast-grep 9.9.9"}
 
 
 @pytest.fixture(scope="session")
-def hermetic_env(tmp_path_factory, engines_payload, opengrep_payload) -> dict:
-    """os.environ with every `ast-grep` and `opengrep` hidden from PATH: the
-    venv is driven by entrypoint path, unactivated, exactly as launchers and CI
-    drive it, and must be self-sufficient - an ast-grep from the dev venv or a
-    system opengrep would mask executable-resolution bugs and let lint pass
-    without the bundled scanner. A PATH dir holding one is replaced by links to
-    its other entries: it may also hold the go, java or git the run needs, as
-    NixOS's single system bin dir does."""
-    views = tmp_path_factory.mktemp("path-views")
-    path = []
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if not entry:
-            continue
-        directory = Path(entry)
-        if not any((directory / name).is_file() for name in _SHADOWS):
-            path.append(entry)
-            continue
-        view = views / str(len(path))
-        view.mkdir()
-        for item in directory.iterdir():
-            if os.path.normcase(item.name) not in _SHADOWS:
-                (view / item.name).symlink_to(item, target_is_directory=item.is_dir())
-        path.append(str(view))
+def decoys(fixture_repo) -> dict:
+    """An opengrep, an out-of-range node and an ast-grep that log every call,
+    beside the repo (outside its source set) and first on PATH as a path
+    relative to the repo, which is the child's working directory."""
+    directory = fixture_repo.parent / "decoys"
+    log = fixture_repo.parent / "decoys.log"
+    for name, version in _DECOYS.items():
+        fake_tool(directory, name, version, log)
+    return {"dir": directory, "relative": os.path.relpath(directory, fixture_repo), "log": log}
+
+
+@pytest.fixture(scope="session")
+def session_store(tmp_path_factory) -> Path:
+    return tmp_path_factory.mktemp("engine-store")
+
+
+@pytest.fixture(scope="session")
+def hermetic_env(decoys, session_store) -> dict:
+    """The venv is driven by entrypoint path, unactivated, as launchers and CI
+    drive it; go, java and git stay on PATH behind the decoys."""
+    drop = {"PYTHONPATH", "PYTHONHOME", engines.USE_INSTALLED_ENV}
+    env = {key: value for key, value in os.environ.items() if key not in drop}
+    env["PATH"] = os.pathsep.join([decoys["relative"], env.get("PATH", "")])
+    env[store.STORE_ENV] = str(session_store)
+    return env
+
+
+@pytest.fixture(scope="session")
+def first_doctor(hermetic_venv, fixture_repo, hermetic_env) -> subprocess.CompletedProcess:
+    """The session's first run: it fetches every engine into the empty store."""
+    return _run([str(_tackbox(hermetic_venv)), "doctor"], cwd=fixture_repo, env=hermetic_env)
+
+
+def _child_which(name: str, env: dict, cwd: Path) -> str | None:
+    """The executable the child resolves: relative PATH entries against its
+    working directory, extensions by the host's PATHEXT."""
+    entries = [entry if os.path.isabs(entry) else str(cwd / entry)
+               for entry in env["PATH"].split(os.pathsep) if entry]
+    return shutil.which(name, path=os.pathsep.join(entries))
+
+
+def _doctor_line(stdout: str, check: str) -> str:
+    return next(line for line in stdout.splitlines() if line.split(" ", 2)[1:2] == [f"{check}:"])
+
+
+def test_first_run_fetches_every_engine_upstream_into_the_store(first_doctor, session_store):
+    assert first_doctor.returncode == 0, first_doctor.stdout + first_doctor.stderr
+    assert "doctor: 11 checks, 0 failed" in first_doctor.stdout
+    pins = load_manifest()["platforms"][HOST]
+    fetched = [line for line in first_doctor.stderr.splitlines() if line.startswith("tackbox: fetching ")]
+    assert fetched == [f"tackbox: fetching {name} {pins[name]['version']} from {pins[name]['source_url']}"
+                       for name in ("opengrep", "jscpd", "node")]
+    entries = sorted(p.name.rsplit("-", 1)[0] for p in session_store.iterdir() if not p.name.startswith("."))
+    assert entries == ["jscpd-5.0.12", "node-22.18.0", "npm-packages", "opengrep-2.2.0"]
+    for name in ("opengrep", "jscpd", "node"):
+        line = _doctor_line(first_doctor.stdout, name)
+        assert line.startswith(f"ok {name}: {pins[name]['version']} at {session_store}")
+        assert line.endswith(f"(from {pins[name]['source_url']})")
+
+
+def test_engines_run_from_the_store_never_the_path_tools(hermetic_venv, fixture_repo, hermetic_env,
+                                                        decoys, session_store, first_doctor):
+    for name in _DECOYS:
+        found = _child_which(name, hermetic_env, fixture_repo)
+        assert found and Path(found).parent.samefile(decoys["dir"]), f"{name} decoy not first for the child"
+    decoys["log"].unlink(missing_ok=True)
+    report = fixture_repo.parent / "provenance.json"
+    lint = _run([str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache", "--codequality", str(report)],
+                cwd=fixture_repo, env=hermetic_env)
+    doctor = _run([str(_tackbox(hermetic_venv)), "doctor"], cwd=fixture_repo, env=hermetic_env)
+    assert lint.returncode == 1 and doctor.returncode == 0, lint.stderr + doctor.stdout
+    # Only the system-node probe may touch a decoy; it is out of range, so it is never used.
+    calls = decoys["log"].read_text().splitlines() if decoys["log"].exists() else []
+    assert set(calls) <= {"node --version"}, calls
+    for name in ("opengrep", "jscpd", "node", "npm-packages"):
+        assert f" at {session_store}" in _doctor_line(doctor.stdout, name)
+    assert f"{_venv_bin(hermetic_venv, 'ast-grep')} ({engines.AST_GREP_VERSION})" in _doctor_line(doctor.stdout, "ast-grep")
+    issues = json.loads(report.read_text(encoding="utf-8"))
+    # Only the real opengrep runs the go-exit-in-recover rule.
+    assert any(i["check_name"] == "go-exit-in-recover" for i in issues)
+    assert not [i for i in issues if i["check_name"] == "tackbox-engine-error"]
+
+
+def test_hermetic_lint_finds_all_engine_violations(hermetic_venv, fixture_repo, hermetic_env, first_doctor):
+    result = _run(
+        [str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache"],
+        cwd=fixture_repo, env=hermetic_env,
+    )
+    assert result.returncode == 1, (
+        f"expected exit 1, got {result.returncode}\n"
+        f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    )
+    assert "== erclint ==" in result.stdout
+    assert "== erclint-opengrep ==" in result.stdout
+    assert "== javalint ==" in result.stdout
+    assert "== tackbox-eslint ==" in result.stdout
+    assert "== tackbox-mdlint ==" in result.stdout
+    # erclint ERC001 on pkga/violate.go
+    assert "ERC001" in result.stdout
+    assert "pkga" in result.stdout
+    # javalint JV001 (swallowed catch) on Handler.java - the hermetic `java -jar`
+    # path end to end, from the jar packed into the wheel.
+    assert "JV001" in result.stdout
+    assert "Handler.java" in result.stdout
+    # same JV001, one directory deep: the repo-relative key must use "/" even
+    # on a Windows runner (javasub/Deep.java, not javasub\Deep.java).
+    assert "javasub/Deep.java" in result.stdout
+    assert "javasub\\Deep.java" not in result.stdout
+    # eslint no-swallow-catch on swallow.js
+    assert "no-swallow-catch" in result.stdout
+    # markdownlint declared-chars (MD-CHARS) on notes.md, under its chars=ascii carrier
+    assert "MD-CHARS" in result.stdout or "declared-chars" in result.stdout
+    for rule in ("python-unused-import", "python-unused-variable", "python-unused-private",
+                 "ERC010", "ERC011", "JV011", "JV012", "JV013", "JV014",
+                 "@typescript-eslint/no-unused-vars"):
+        assert rule in result.stdout, result.stdout + result.stderr
+
+    report_path = fixture_repo.parent / "quality.json"
+    quality = _run(
+        [str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache", "--codequality", str(report_path)],
+        cwd=fixture_repo, env=hermetic_env,
+    )
+    assert quality.returncode == 1, quality.stdout + quality.stderr
+    issues = json.loads(report_path.read_text(encoding="utf-8"))
+    locations = {(i['check_name'], i['location']['path'], i['location']['lines']['begin']) for i in issues}
+    assert {
+        ('python-unused-import', 'unused.py', 1),
+        ('python-unused-variable', 'unused.py', 3),
+        ('python-unused-private', 'unused.py', 5),
+        ('unused', 'pkga/unused.go', 2), ('unusedparams', 'pkga/unused.go', 3),
+        ('go-exit-in-recover', 'pkgb/recover.go', 7),
+        ('JV011', 'Unused.java', 5), ('JV012', 'Unused.java', 3),
+        ('JV013', 'Unused.java', 4), ('JV014', 'Unused.java', 1),
+        ('@typescript-eslint/no-unused-vars', 'unused.js', 1),
+        ('@typescript-eslint/no-unused-vars', 'unused.ts', 1),
+        ('@typescript-eslint/no-unused-vars', 'Unused.svelte', 1),
+    } <= locations
+    assert not any(i['location']['path'] == 'clean.py' for i in issues)
+
+
+def _store_entry(session_store: Path, prefix: str) -> Path:
+    (entry,) = [p for p in session_store.iterdir() if p.name.startswith(prefix)]
+    return entry
+
+
+def test_doctor_fails_on_a_patched_transitive_npm_package(hermetic_venv, fixture_repo, hermetic_env,
+                                                          session_store, first_doctor):
+    """A byte flipped anywhere in an entry turns doctor red; this one targets a
+    dependency of a dependency, which no top-level pin covers."""
+    modules = _store_entry(session_store, "npm-packages-") / "node_modules"
+    lock = json.loads((REPO / "engines" / "vendor" / "package.json").read_text())
+    victim = next(p for p in sorted(modules.rglob("*.js"))
+                  if p.is_file() and p.relative_to(modules).parts[0] not in lock["dependencies"]
+                  and not p.relative_to(modules).parts[0].startswith(("@typescript-eslint", ".")))
+    original = victim.read_bytes()
+    tackbox = _tackbox(hermetic_venv)
+    try:
+        victim.write_bytes(original + b"\n// locally patched\n")
+        result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
+        assert result.returncode == 1, result.stdout
+        assert _doctor_line(result.stdout, "npm-packages").startswith("fail npm-packages: ")
+        assert "changed after install" in result.stdout
+        assert _doctor_line(result.stdout, "opengrep").startswith("ok opengrep: ")
+    finally:
+        victim.write_bytes(original)
+    result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
+    assert result.returncode == 0, "doctor must recover after restore"
+
+
+def test_doctor_fails_on_a_patched_opengrep(hermetic_venv, fixture_repo, hermetic_env, session_store, first_doctor):
+    binary = _store_entry(session_store, "opengrep-") / engines.exe_name("opengrep")
+    original = binary.read_bytes()
+    tackbox = _tackbox(hermetic_venv)
+    try:
+        binary.write_bytes(original + b"locally patched\n")
+        result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
+        assert result.returncode == 1, result.stdout
+        assert _doctor_line(result.stdout, "opengrep").startswith("fail opengrep: ")
+        assert _doctor_line(result.stdout, "npm-packages").startswith("ok npm-packages: ")
+    finally:
+        binary.write_bytes(original)
+    result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
+    assert result.returncode == 0, "doctor must recover after restore"
+
+
+def test_hermetic_banner_carries_engines_sha_and_versions(hermetic_venv, fixture_repo, hermetic_env, first_doctor):
+    result = _run(
+        [str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache"],
+        cwd=fixture_repo, env=hermetic_env,
+    )
+    banner = next((line for line in result.stderr.splitlines() if line.startswith("tackbox ")), None)
+    assert banner is not None, f"no banner on stderr:\n{result.stderr}"
+    assert "engines=sha256:" in banner
+    assert "opengrep=2.2.0" in banner
+    assert "node=22.18.0" in banner
+    assert "eslint=" in banner and "eslint=?" not in banner
+    assert "markdownlint=" in banner and "markdownlint=?" not in banner
+
+
+@pytest.fixture
+def installed_tools(tmp_path, hermetic_venv, session_store, first_doctor) -> Path:
+    """Copies, not links, of the pinned opengrep and jscpd and of the venv's
+    ast-grep, as a user would install them."""
+    directory = tmp_path / "installed"
+    directory.mkdir()
+    for prefix in ("opengrep-", "jscpd-"):
+        for item in _store_entry(session_store, prefix).iterdir():
+            if item.name != store.RECORD:
+                shutil.copy2(item, directory / item.name)
+    shutil.copy2(_venv_bin(hermetic_venv, "ast-grep"), directory / engines.exe_name("ast-grep"))
+    return directory
+
+
+def _opted_in_env(tmp_path: Path, first_on_path: list[Path]) -> dict:
     env = {key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "PYTHONHOME"}}
-    return {
-        **env, "PATH": os.pathsep.join(path),
-        "TACKBOX_ENGINES_DIR": str(engines_payload),
-        "TACKBOX_OPENGREP_DIR": str(opengrep_payload),
-    }
+    env["PATH"] = os.pathsep.join([*map(str, first_on_path), env.get("PATH", "")])
+    env[store.STORE_ENV] = str(tmp_path / "opt-in-store")
+    env[engines.USE_INSTALLED_ENV] = "1"
+    return env
 
 
-def test_all_three_wheels_built_under_the_pypi_limit(wheels):
-    for key in ("fat", "opengrep", "thin"):
-        assert wheels[key].is_file() and wheels[key].name.endswith(".whl")
-        assert wheels[key].stat().st_size <= 100 * 1024 * 1024, (
-            f"{wheels[key].name} exceeds PyPI's 100 MiB per-file limit"
-        )
+def test_the_opt_in_lints_with_installed_tools_and_names_each_version(
+        tmp_path, hermetic_venv, fixture_repo, installed_tools):
+    _needs("node")
+    _needs("npm")
+    env = _opted_in_env(tmp_path, [installed_tools])
+    report = tmp_path / "quality.json"
+    result = _run([str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache", "--codequality", str(report)],
+                  cwd=fixture_repo, env=env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    # The fixture has no suppression marker, so lint never needs ast-grep; doctor does.
+    doctor = _run([str(_tackbox(hermetic_venv)), "doctor"], cwd=fixture_repo, env=env)
+    for name, version, output in (("opengrep", "2.2.0", result.stderr), ("jscpd", "5.0.12", result.stderr),
+                                  ("ast-grep", engines.AST_GREP_VERSION, doctor.stderr)):
+        found = _child_which(name, env, fixture_repo)
+        assert f"tackbox: TACKBOX_USE_INSTALLED: {name} {version} at {found} matches the pin" in output
+    node = engines.probe_version(Path(_child_which("node", env, fixture_repo)))
+    note = "matches the pin" if node == "22.18.0" else "differs from the pinned 22.18.0"
+    assert f"tackbox: TACKBOX_USE_INSTALLED: node {node} at {_child_which('node', env, fixture_repo)} {note}" \
+        in result.stderr
+    issues = json.loads(report.read_text(encoding="utf-8"))
+    assert any(i["check_name"] == "go-exit-in-recover" for i in issues)
+    assert not [i for i in issues if i["check_name"] == "tackbox-engine-error"]
+    fetched = sorted(p.name for p in (tmp_path / "opt-in-store").iterdir() if not p.name.startswith("."))
+    assert [name.rsplit("-", 1)[0] for name in fetched] == ["npm-packages"]
 
 
-def test_opengrep_lives_only_in_the_opengrep_wheel(wheels):
-    opengrep = load_manifest()["platforms"][detect_platform_key()]["opengrep"]
-    libraries = opengrep.get("archive_libraries", [])
-    inventory = opengrep["license_inventory"]
-    with zipfile.ZipFile(wheels["opengrep"]) as zf:
-        payload = {n for n in zf.namelist() if n.startswith("tackbox_opengrep/")}
-    assert payload == {
-        "tackbox_opengrep/__init__.py",
-        f"tackbox_opengrep/bin/{engines.exe_name('opengrep')}",
-        *(f"tackbox_opengrep/bin/{name}" for name in libraries),
-        *(f"tackbox_opengrep/third_party/licenses/{inventory}/{text.name}"
-          for text in (REPO / "engines" / "licenses" / inventory).iterdir()),
-        "tackbox_opengrep/third_party/licenses/opengrep.LICENSE.txt",
-    }
-    with zipfile.ZipFile(wheels["fat"]) as zf:
-        assert not [n for n in zf.namelist() if "opengrep" in n]
+def test_the_opt_in_reports_an_installed_version_that_differs_from_the_pin(
+        tmp_path, hermetic_venv, fixture_repo, installed_tools):
+    older = tmp_path / "older"
+    fake_tool(older, "opengrep", "opengrep 1.0.0", tmp_path / "older.log")
+    env = _opted_in_env(tmp_path, [older, installed_tools])
+    result = _run([str(_tackbox(hermetic_venv)), "doctor"], cwd=fixture_repo, env=env)
+    found = _child_which("opengrep", env, fixture_repo)
+    assert f"tackbox: TACKBOX_USE_INSTALLED: opengrep 1.0.0 at {found} differs from the pinned 2.2.0" in result.stderr
+    assert _doctor_line(result.stdout, "opengrep") == (
+        f"ok opengrep: 1.0.0 at {found} (TACKBOX_USE_INSTALLED; differs from the pinned 2.2.0)"
+    )
 
 
 def test_build_restores_source_tree(wheels):
-    """Leftover fat artifacts in py/tackbox would ride into every dev
-    `uv run --directory py` rebuild - gigabytes of uv cache over a day."""
+    """Leftover staged files in py/tackbox would ride into every dev
+    `uv run --directory py` rebuild."""
     pkg = REPO / "py" / "tackbox"
-    leftover_bins = list((pkg / "bin").glob("*")) if (pkg / "bin").exists() else []
-    assert leftover_bins == [], f"bin not restored: {leftover_bins}"
-    assert not (pkg / "third_party").exists(), "third_party not restored"
-    assert not (pkg / "rules").exists(), "materialized rules not restored"
+    for sub in ("bin", "rules", "third_party", "vendor"):
+        assert not (pkg / sub).exists(), f"{sub} not restored"
     assert not (pkg / "engines.json").exists(), "engines.json not restored"
 
 
+def test_every_wheel_pins_its_platform_engines_and_ships_none(wheels):
+    manifest = load_manifest()
+    for key, wheel in wheels.items():
+        with zipfile.ZipFile(wheel) as zf:
+            names = set(zf.namelist())
+            ej = json.loads(zf.read("tackbox/engines.json"))
+            assert zf.read("tackbox/vendor/package-lock.json") == (REPO / "engines" / "vendor" / "package-lock.json").read_bytes()
+        suffix = ".exe" if key == "windows-x86_64" else ""
+        assert {n for n in names if n.startswith("tackbox/bin/")} == {
+            *(f"tackbox/bin/{cmd}{suffix}" for cmd in ("erclint", "erclint-opengrep", "tackbox-jscpd")),
+            "tackbox/bin/javalint.jar",
+        }, key
+        assert ej["platform"] == key
+        assert ej["tools"] == {k: v for k, v in manifest["platforms"][key].items() if k != "wheel_plat"}
+
+
 def test_thin_wheel_carries_javalint_jar(wheels):
-    """F8a: the thin wheel ships the platform-independent javalint.jar and pins
-    it in engines.json, so doctor checksums it and F8d can dispatch it. A
-    dropped jar must fail the build here, not the consumer."""
-    with zipfile.ZipFile(wheels["thin"]) as zf:
-        names = set(zf.namelist())
+    """F8a: the wheel ships the platform-independent javalint.jar and pins it in
+    engines.json, so doctor checksums it. A dropped jar must fail the build
+    here, not the consumer."""
+    with zipfile.ZipFile(wheels[HOST]) as zf:
         ej = json.loads(zf.read("tackbox/engines.json"))
-    assert "tackbox/bin/javalint.jar" in names, sorted(
-        n for n in names if n.startswith("tackbox/bin/")
-    )
     entry = next((e for e in ej["engines"] if e.get("id") == "javalint"), None)
     assert entry is not None, "engines.json is missing the javalint entry"
     assert entry["path"] == "tackbox/bin/javalint.jar"
@@ -250,8 +437,51 @@ def test_thin_wheel_carries_javalint_jar(wheels):
     by_id = {component['id']: component for component in ej['engines']}
     for component in python_entries:
         assert by_id[component['id']]['sha256'] == component['sha256']
-        if component.get('path'):
-            assert component['path'] in names
+
+
+# Defining clauses of each license an inventory names; a short notice holds none.
+_LICENSE_CLAUSES = {
+    "MIT": ("Permission is hereby granted, free of charge, to any person obtaining a copy",
+            "THE SOFTWARE IS PROVIDED"),
+    "BSD-3-Clause": ("Redistribution and use in source and binary forms",
+                     "may be used to endorse or promote products", "IN NO EVENT SHALL"),
+    "Apache-2.0": ("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+                   "Grant of Patent License", "END OF TERMS AND CONDITIONS"),
+    "LicenseRef-PMD": ("Redistribution and use in source and binary forms",
+                       "may be used to endorse or promote products",
+                       "Defense Advanced Research Project Agency (DARPA)"),
+}
+
+
+def _incomplete_licenses(read, prefix: str) -> list[str]:
+    """Inventory components whose license text lacks a defining clause of the
+    license they name, read through `read(name)` under `prefix`."""
+    problems = []
+    for component in json.loads(read(prefix + "inventory.json"))["components"]:
+        text = " ".join(read(prefix + component["license_path"]).decode("utf-8").split())
+        clauses = _LICENSE_CLAUSES[component["license"]]
+        missing = [clause for clause in clauses if clause not in text]
+        if missing:
+            problems.append(f"{prefix}{component['license_path']} ({component['id']}, {component['license']}): "
+                            f"missing {missing}")
+    return problems
+
+
+def test_every_wheel_and_jar_ships_complete_license_texts(wheels):
+    for key, wheel in wheels.items():
+        with zipfile.ZipFile(wheel) as zf:
+            licenses = sorted(n for n in zf.namelist() if n.startswith("tackbox/third_party/licenses/"))
+            assert {n.split("/")[3] for n in licenses} == {"go", "javalint", "tackbox.LICENSE.txt"}, key
+            problems = [problem for engine in ("go", "javalint")
+                        for problem in _incomplete_licenses(zf.read, f"tackbox/third_party/licenses/{engine}/")]
+            own = " ".join(zf.read("tackbox/third_party/licenses/tackbox.LICENSE.txt").decode().split())
+            problems += [f"tackbox.LICENSE.txt missing {c!r}" for c in _LICENSE_CLAUSES["MIT"] if c not in own]
+            with zipfile.ZipFile(io.BytesIO(zf.read("tackbox/bin/javalint.jar"))) as jar:
+                problems += _incomplete_licenses(jar.read, "META-INF/third-party/")
+                jar_own = " ".join(jar.read("META-INF/LICENSE").decode().split())
+                problems += [f"jar META-INF/LICENSE missing {c!r}" for c in _LICENSE_CLAUSES["MIT"]
+                             if c not in jar_own]
+        assert not problems, f"{wheel.name}:\n" + "\n".join(problems)
 
 
 def test_thin_wheel_preserves_engine_dependency_licenses(wheels, tmp_path):
@@ -270,7 +500,7 @@ def test_thin_wheel_preserves_engine_dependency_licenses(wheels, tmp_path):
             maven_dependencies.add((fields[0] + ":" + fields[1], fields[-2]))
     assert maven_dependencies
     assert not any("Saxon" in name or "xmlresolver" in name for name, _ in maven_dependencies)
-    with zipfile.ZipFile(wheels["thin"]) as wheel:
+    with zipfile.ZipFile(wheels[HOST]) as wheel:
         names = set(wheel.namelist())
         metadata = json.loads(wheel.read("tackbox/engines.json"))
         inventories = {}
@@ -322,192 +552,3 @@ def test_thin_wheel_preserves_engine_dependency_licenses(wheels, tmp_path):
             assert "META-INF/LICENSE.txt" not in jar.namelist()
             assert "META-INF/NOTICE.txt" not in jar.namelist()
             assert "META-INF/LICENSE" in jar.namelist()
-
-
-def test_thin_wheel_does_not_depend_on_payloads(wheels):
-    """F6: thin must not carry a Requires-Dist on tackbox-engines or
-    tackbox-opengrep - the payloads are machine-store fetches, not pip
-    dependencies."""
-    with zipfile.ZipFile(wheels["thin"]) as zf:
-        meta_name = next(n for n in zf.namelist() if n.endswith(".dist-info/METADATA"))
-        metadata = zf.read(meta_name).decode("utf-8")
-    requires = [ln for ln in metadata.splitlines() if ln.startswith("Requires-Dist:")]
-    assert not any(
-        p in r for r in requires
-        for p in ("tackbox-engines", "tackbox_engines", "tackbox-opengrep", "tackbox_opengrep")
-    ), f"thin wheel still pins a payload: {requires}"
-
-
-def test_engines_json_carries_store_pins(engines_payload, opengrep_payload, wheels):
-    """The thin wheel's engines.json must pin each payload wheel (project,
-    version, exact file name) and its unpacked tree, the pins must match the
-    real payloads, and both share the host platform."""
-    with zipfile.ZipFile(wheels["thin"]) as zf:
-        ej = json.loads(zf.read("tackbox/engines.json"))
-    assert ej["platform"] == engines.detect_platform_key()
-    assert ej["node"] == "bundled"
-    assert ej["payloads"] == {
-        "engines": {
-            "project": "tackbox-engines", "version": "0.0.0",
-            "wheel": wheels["fat"].name, "store_sha256": sha256_tree(engines_payload),
-        },
-        "opengrep": {
-            "project": "tackbox-opengrep", "version": "0.0.0",
-            "wheel": wheels["opengrep"].name, "store_sha256": sha256_tree(opengrep_payload),
-        },
-    }
-
-
-def test_hermetic_doctor_exits_zero(hermetic_venv, fixture_repo, hermetic_env):
-    result = _run(
-        [str(_tackbox(hermetic_venv)), "doctor"],
-        cwd=fixture_repo, env=hermetic_env,
-    )
-    assert result.returncode == 0, (
-        f"doctor failed: {result.returncode}\n"
-        f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
-    )
-    assert "doctor: 9 checks, 0 failed" in result.stdout
-    assert "ok platform:" in result.stdout
-    assert "ok engines-store: tackbox-engines 0.0.0 at" in result.stdout
-    assert "ok opengrep-store: tackbox-opengrep 0.0.0 at" in result.stdout
-    assert "ok payload-checksums:" in result.stdout
-    assert "ok binaries-start:" in result.stdout
-    assert "ok git-in-path:" in result.stdout
-    assert "ok go-toolchain:" in result.stdout
-    assert "ok java-toolchain:" in result.stdout
-    # The outline engine ships as a thin runtime pip dep, so the pinned ast-grep
-    # resolves into the same env as the wheel.
-    assert "ok ast-grep:" in result.stdout
-
-
-def test_hermetic_lint_finds_all_engine_violations(hermetic_venv, fixture_repo, hermetic_env):
-    result = _run(
-        [str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache"],
-        cwd=fixture_repo, env=hermetic_env,
-    )
-    assert result.returncode == 1, (
-        f"expected exit 1, got {result.returncode}\n"
-        f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
-    )
-    assert "== erclint ==" in result.stdout
-    assert "== erclint-opengrep ==" in result.stdout
-    assert "== javalint ==" in result.stdout
-    assert "== tackbox-eslint ==" in result.stdout
-    assert "== tackbox-mdlint ==" in result.stdout
-    # erclint ERC001 on pkga/violate.go
-    assert "ERC001" in result.stdout
-    assert "pkga" in result.stdout
-    # javalint JV001 (swallowed catch) on Handler.java - the hermetic `java -jar`
-    # path end to end, from the jar packed into the thin wheel.
-    assert "JV001" in result.stdout
-    assert "Handler.java" in result.stdout
-    # same JV001, one directory deep: the repo-relative key must use "/" even
-    # on a Windows runner (javasub/Deep.java, not javasub\Deep.java).
-    assert "javasub/Deep.java" in result.stdout
-    assert "javasub\\Deep.java" not in result.stdout
-    # eslint no-swallow-catch on swallow.js
-    assert "no-swallow-catch" in result.stdout
-    # markdownlint declared-chars (MD-CHARS) on notes.md, under its chars=ascii carrier
-    assert "MD-CHARS" in result.stdout or "declared-chars" in result.stdout
-    for rule in ("python-unused-import", "python-unused-variable", "python-unused-private",
-                 "ERC010", "ERC011", "JV011", "JV012", "JV013", "JV014",
-                 "@typescript-eslint/no-unused-vars"):
-        assert rule in result.stdout, result.stdout + result.stderr
-
-    report_path = fixture_repo / "quality.json"
-    quality = _run(
-        [str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache", "--codequality", str(report_path)],
-        cwd=fixture_repo, env=hermetic_env,
-    )
-    assert quality.returncode == 1, quality.stdout + quality.stderr
-    issues = json.loads(report_path.read_text(encoding="utf-8"))
-    locations = {(i['check_name'], i['location']['path'], i['location']['lines']['begin']) for i in issues}
-    assert {
-        ('python-unused-import', 'unused.py', 1),
-        ('python-unused-variable', 'unused.py', 3),
-        ('python-unused-private', 'unused.py', 5),
-        ('unused', 'pkga/unused.go', 2), ('unusedparams', 'pkga/unused.go', 3),
-        # Only the opengrep binary from the opengrep store can produce this one.
-        ('go-exit-in-recover', 'pkgb/recover.go', 7),
-        ('JV011', 'Unused.java', 5), ('JV012', 'Unused.java', 3),
-        ('JV013', 'Unused.java', 4), ('JV014', 'Unused.java', 1),
-        ('@typescript-eslint/no-unused-vars', 'unused.js', 1),
-        ('@typescript-eslint/no-unused-vars', 'unused.ts', 1),
-        ('@typescript-eslint/no-unused-vars', 'Unused.svelte', 1),
-    } <= locations
-    assert not any(i['location']['path'] == 'clean.py' for i in issues)
-
-
-def test_doctor_fails_on_patched_vendored_transitive_dep(hermetic_venv, fixture_repo, engines_payload, hermetic_env):
-    """A byte flipped anywhere in the store payload must turn doctor red.
-
-    Targets a transitive dep specifically: only the vendor-tree entry and the
-    whole-tree store_sha256 cover those."""
-    tackbox = _tackbox(hermetic_venv)
-    engines_json = json.loads((_site_packages(hermetic_venv) / "tackbox" / "engines.json").read_text())
-    top_level = {
-        e["path"].split("node_modules/")[-1].split("/")[0]
-        for e in engines_json["engines"]
-        if e.get("kind") == "npm"
-    }
-    vendor = engines_payload / "vendor" / "node_modules"
-    victim = next(
-        p for p in sorted(vendor.rglob("*.js"))
-        if p.is_file() and p.relative_to(vendor).parts[0] not in top_level
-    )
-    original = victim.read_bytes()
-    try:
-        victim.write_bytes(original + b"\n// locally patched\n")
-        result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
-        assert result.returncode == 1, (
-            f"patched vendored dep must fail doctor\nSTDOUT:\n{result.stdout}"
-        )
-        assert "fail engines-store:" in result.stdout
-        assert "fail payload-checksums:" in result.stdout
-    finally:
-        victim.write_bytes(original)
-    result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
-    assert result.returncode == 0, "doctor must recover after restore"
-
-
-def test_doctor_fails_on_patched_opengrep_payload(hermetic_venv, fixture_repo, opengrep_payload, hermetic_env):
-    """The opengrep store is pinned by its own tree sha: a changed file in it
-    fails opengrep-store and nothing else, and doctor recovers on restore."""
-    tackbox = _tackbox(hermetic_venv)
-    notice = opengrep_payload / "third_party" / "licenses" / "opengrep.LICENSE.txt"
-    original = notice.read_bytes()
-    try:
-        notice.write_bytes(original + b"locally patched\n")
-        result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
-        assert result.returncode == 1, result.stdout
-        assert "fail opengrep-store:" in result.stdout
-        assert "ok engines-store:" in result.stdout
-    finally:
-        notice.write_bytes(original)
-    result = _run([str(tackbox), "doctor"], cwd=fixture_repo, env=hermetic_env)
-    assert result.returncode == 0, "doctor must recover after restore"
-
-
-def test_hermetic_banner_carries_engines_sha_and_versions(hermetic_venv, fixture_repo, hermetic_env):
-    result = _run(
-        [str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache"],
-        cwd=fixture_repo, env=hermetic_env,
-    )
-    banner = None
-    for line in result.stderr.splitlines():
-        if line.startswith("tackbox "):
-            banner = line
-            break
-    assert banner is not None, f"no banner on stderr:\n{result.stderr}"
-    assert "engines=sha256:" in banner
-    assert "opengrep=2.2.0" in banner
-    assert "node=22.18.0" in banner
-    assert "eslint=" in banner
-    assert "markdownlint=" in banner
-
-
-def _site_packages(venv: Path) -> Path:
-    if os.name == "nt":
-        return venv / "Lib" / "site-packages"
-    return next((venv / "lib").glob("python*/site-packages"))

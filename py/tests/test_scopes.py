@@ -11,7 +11,6 @@ Java signatures), the plan wins and these assertions encode it.
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 
 import pytest
 from tackbox import scopes
@@ -34,24 +33,12 @@ def hexhash(body: str) -> str:
 
 # -- ast-grep executable resolution ----------------------------------------
 
-def _executable(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"")
-    path.chmod(0o755)
-    return str(path)
-
-
-def test_ast_grep_exe_order_interpreter_dir_then_bundled_then_path(tmp_path, monkeypatch):
-    name = "ast-grep.exe" if scopes.os.name == "nt" else "ast-grep"
-    monkeypatch.setattr(scopes.sys, "executable", str(tmp_path / "venv" / "bin" / "python"))
-    monkeypatch.setattr(scopes, "_PKG_BIN", tmp_path / "tackbox" / "bin")
-    monkeypatch.setenv("PATH", str(tmp_path / "path"))
-    on_path = _executable(tmp_path / "path" / name)
-    assert Path(scopes.ast_grep_exe()).samefile(on_path)
-    bundled = _executable(tmp_path / "tackbox" / "bin" / name)
-    assert Path(scopes.ast_grep_exe()).samefile(bundled)
-    interpreter_dir = _executable(tmp_path / "venv" / "bin" / name)
-    assert Path(scopes.ast_grep_exe()).samefile(interpreter_dir)
+def test_an_unresolvable_ast_grep_is_a_scopes_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(scopes.engines.sys, "executable", str(tmp_path / "venv" / "bin" / "python"))
+    monkeypatch.setattr(scopes.engines, "tool_pins", lambda: {})
+    monkeypatch.delenv(scopes.engines.USE_INSTALLED_ENV, raising=False)
+    with pytest.raises(scopes.ScopesError, match="cannot resolve ast-grep"):
+        scopes.ast_grep_exe()
 
 
 # -- scope-position rule (trailing / in-body / above-declaration) ----------

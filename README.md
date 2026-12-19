@@ -72,30 +72,37 @@ uvx tackbox@latest lint .
 ## Requirements
 
 tackbox runs through `uvx` (part of [uv](https://docs.astral.sh/uv/)) inside a
-Git checkout. The wheel is hermetic: beyond that, a consumer needs only `git`
-on PATH (plus a Go toolchain if the repo has `.go` files, and a Java 17+
-runtime if it has `.java` files). Rules roll out via `@latest` - a new safety
-rule reaches every repo on its next run.
+Git checkout. Beyond that, a consumer needs only `git` on PATH (plus a Go
+toolchain if the repo has `.go` files, and a Java 17+ runtime if it has
+`.java` files). Rules roll out via `@latest` - a new safety rule reaches every
+repo on its next run.
 
-The first run of each engine payload version downloads it once into a per-user
-store under `$XDG_DATA_HOME/tackbox/` (default `~/.local/share/tackbox/`);
-later runs reuse it without downloading again, including later tackbox
-versions that pin the same payload. To skip the download, point
-`TACKBOX_ENGINES_DIR` / `TACKBOX_OPENGREP_DIR` at an already-unpacked payload.
-How payloads are pinned and verified: [docs/distribution.md](docs/distribution.md).
+The third-party engines tackbox runs - opengrep, jscpd, and the npm packages
+behind its ESLint and Markdown rules - come from their upstream sources at
+exactly pinned versions. On first use tackbox fetches each one, verifies it
+against the sha256 its wheel pins, and keeps it in a per-user store under
+`$XDG_DATA_HOME/tackbox/store` (default `~/.local/share/tackbox/store`;
+`TACKBOX_STORE` moves it), so later runs and later tackbox versions that pin
+the same artifact reuse it. A Node.js on PATH that fits
+`^20.19.0 || ^22.13.0 || >=24.0.0` runs the npm packages; otherwise tackbox
+fetches the pinned build from nodejs.org. `TACKBOX_USE_INSTALLED=1` runs the
+tools already on PATH instead and prints each one's version against its pin.
+Sources, verification and offline use: [docs/distribution.md](docs/distribution.md).
 
 Wheels cover Linux x86_64/arm64 (manylinux), macOS 15 or newer on arm64,
 Windows x86_64, and Android arm64 (`android_24_arm64_v8a`, Termux). Android
-also needs Termux Python 3.13+ and a system Node.js matching
-`^20.19.0 || ^22.13.0 || >=24.0.0`:
+also needs Termux Python 3.13+, a system Node.js matching
+`^20.19.0 || ^22.13.0 || >=24.0.0`, and Rust, which builds the pinned jscpd and
+ast-grep once, since upstream ships no Android build of them:
 
 ```bash
-pkg install python uv git nodejs-lts   # plus golang / openjdk-17 for .go / .java
+pkg install python uv git nodejs-lts rust   # plus golang / openjdk-17 for .go / .java
 ```
 
-Third-party license texts and dependency inventories ship in the jar under
-`META-INF/third-party` and in the wheel under `tackbox/third_party/licenses`;
-see the [engine notices](engines/licenses/NOTICE.txt).
+The license texts and dependency inventories of the libraries compiled into
+tackbox's analyzers ship in the jar under `META-INF/third-party` and in the
+wheel under `tackbox/third_party/licenses`; see the
+[engine notices](engines/licenses/NOTICE.txt).
 PMD acknowledgment: This product includes software developed in part by
 support from the Defense Advanced Research Project Agency (DARPA).
 
@@ -296,5 +303,5 @@ limits: [docs/agent-hook.md](docs/agent-hook.md#oh-my-pi).
 
 ## Development
 
-Working on tackbox itself - toolchains, the `dev.py check` gate, releases:
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Working on tackbox itself - toolchains, the `dev.py check` gate and its
+pre-commit hook, releases: [CONTRIBUTING.md](CONTRIBUTING.md).

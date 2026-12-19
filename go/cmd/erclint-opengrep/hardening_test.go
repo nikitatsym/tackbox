@@ -166,7 +166,7 @@ func buildOpengrepWrapper(t *testing.T) string {
 func requireOpengrepOnPath(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("opengrep"); err != nil {
-		t.Fatalf("opengrep must be on PATH for wrapper tests (install: https://github.com/opengrep/opengrep/releases): %v", err)
+		t.Fatalf("opengrep must be on PATH for wrapper tests (python3 dev.py test puts the pinned one there): %v", err)
 	}
 }
 

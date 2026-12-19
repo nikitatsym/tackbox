@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from tackbox import cache, reporters
+from tackbox.engines import Tool
 
 
 # -- Layout
@@ -81,7 +82,6 @@ def test_engines_hash_dev_ignores_orchestrator_sources(tmp_path):
 
 
 @pytest.mark.parametrize("engine_id,argv,stderr", [
-    ("erclint-opengrep", ["opengrep", "--version"], False),
     ("tackbox-eslint", ["node", "--version"], False),
     ("javalint", ["java", "-version"], True),
 ])
@@ -118,19 +118,20 @@ def test_python_interpreter_version_invalidates_marker(monkeypatch, tmp_path):
     assert not cache.is_cached(cache.CacheKey("payload", cache.with_runtime_digest("source", changed), "pyrules"), tmp_path)
 
 
-@pytest.mark.parametrize("system_node,runtime", [(True, "v24.1.0"), (False, "")])
-def test_hermetic_eslint_salted_only_by_a_system_node(monkeypatch, tmp_path, system_node, runtime):
+@pytest.mark.parametrize("origin,runtime", [("system", "24.1.0"), ("installed", "24.1.0"), ("store", "")])
+def test_hermetic_eslint_salted_by_a_node_the_pins_do_not_cover(monkeypatch, tmp_path, origin, runtime):
     """System runtime upgrades must invalidate otherwise identical ESLint units."""
     monkeypatch.setattr(cache, "is_hermetic", lambda: True)
-    monkeypatch.setattr(cache, "uses_system_node", lambda: system_node)
-    monkeypatch.setattr(cache, "hermetic_env", lambda: {})
-
-    def probe(command, **kwargs):
-        assert command == ["node", "--version"]
-        return subprocess.CompletedProcess(command, 0, "v24.1.0", "")
-
-    monkeypatch.setattr(cache.proc, "run", probe)
+    monkeypatch.setattr(cache, "tool", lambda name: Tool(name, tmp_path / "node", "24.1.0", origin))
     assert cache.engine_runtime_version("tackbox-eslint", tmp_path, tmp_path) == runtime
+
+
+@pytest.mark.parametrize("hermetic", [True, False])
+@pytest.mark.parametrize("origin,runtime", [("installed", "1.9.0"), ("store", "")])
+def test_opengrep_salted_only_when_installed(monkeypatch, tmp_path, hermetic, origin, runtime):
+    monkeypatch.setattr(cache, "is_hermetic", lambda: hermetic)
+    monkeypatch.setattr(cache, "tool", lambda name: Tool(name, tmp_path / "opengrep", "1.9.0", origin))
+    assert cache.engine_runtime_version("erclint-opengrep", tmp_path, tmp_path) == runtime
 
 
 

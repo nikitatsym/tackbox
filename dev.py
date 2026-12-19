@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""tackbox dev script: lint / test / e2e / check (dev-script spec).
+"""tackbox dev script: lint / test / e2e / check / hook (dev-script spec).
 
 One entry point for the same checks locally and in CI. `check` = lint +
-test and is what the pre-commit hook and CI run. Host toolchains are assumed
-present; repo-local dependency state (`node_modules`) is reproduced from the
-lock on every run.
+test and is what the pre-commit hook (`hook` installs it) and CI run. Host
+toolchains are assumed present; repo-local dependency state (`node_modules`)
+is reproduced from the lock on every run, and the pinned opengrep comes from
+the tackbox store.
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ from __future__ import annotations
 import functools
 import json
 import os
-import platform
 import shlex
 import shutil
 import subprocess
@@ -21,10 +21,20 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(_ROOT / "py"))
+from tackbox import store  # noqa: E402
+
 _bootstrapped = False
+_opengrep_dir: Path | None = None
+
+# The gate runs the pinned engines, whatever the contributor's shell opts into.
+os.environ.pop("TACKBOX_USE_INSTALLED", None)
+# Children share the store dev.py provisions; the suite's XDG_DATA_HOME
+# redirect would otherwise refetch every engine on every run.
+os.environ.setdefault(store.STORE_ENV, str(store.store_root()))
 
 # Dirs never walked for suites: VCS, virtualenvs, vendored deps, build output,
-# and engines/ (bundled third-party runtimes, not our tests). egg-info is pruned
+# and engines/ (engine pins and license texts, not our tests). egg-info is pruned
 # by suffix in _discover.
 # .claude and .worktrees hold agent git worktrees (nested checkouts) that would
 # otherwise be discovered as bogus duplicate suites.
@@ -77,53 +87,36 @@ def _bootstrap() -> int:
 
 
 def _opengrep_pin() -> dict:
-    system = sys.platform
-    if system.startswith("linux"):
-        system = "linux"
-    elif system.startswith("win") or system == "cygwin":
-        system = "windows"
-    elif system == "darwin":
-        system = "macos"
-    machine = platform.machine().lower()
-    machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
-    key = f"{system}-{machine}"
+    key = store.platform_key()
     manifest = json.loads((_ROOT / "engines" / "manifest.json").read_text())
+    if key not in manifest["platforms"]:
+        raise SystemExit(f"dev.py: engines/manifest.json pins no opengrep for {key or sys.platform}")
     return manifest["platforms"][key]["opengrep"]
 
 
-def _check_opengrep() -> int:
-    pin = _opengrep_pin()
-    pinned, source_url = pin["version"], pin["source_url"]
-    executable = shutil.which("opengrep")
-    found = "missing"
-    if executable:
-        result = subprocess.run(
-            [executable, "--version"],
-            cwd=_ROOT,
-            capture_output=True,
-            text=True,
-            env=_fixture_env(),
-        )
-        if result.returncode != 0:
-            print(f"dev.py: {executable} --version exited {result.returncode}", flush=True)
-            if result.stderr.strip():
-                print(result.stderr.rstrip(), flush=True)
-            libraries = pin.get("archive_libraries", [])
-            missing = [name for name in libraries if not (Path(executable).parent / name).is_file()]
-            if missing:
-                print(f"dev.py: missing beside it: {', '.join(missing)}", flush=True)
-            repair = "extract the whole pinned ZIP" if libraries else "install"
-            print(f"dev.py: {repair} from {source_url}", flush=True)
-            return 2
-        found = result.stdout.strip()
-    if found == pinned:
+def _provision_opengrep() -> int:
+    """Put the pinned opengrep from the store first on PATH for every child:
+    lint's erclint-opengrep and the Go hardening tests both run it."""
+    global _opengrep_dir
+    if _opengrep_dir is not None:
         return 0
-    print(
-        f"dev.py: opengrep version mismatch: found {found}, pinned {pinned}; "
-        f"install from {source_url}",
-        flush=True,
-    )
-    return 2
+    pin = _opengrep_pin()
+    try:
+        entry = store.ensure_tool("opengrep", pin)
+    except store.EnginesStoreError as error:
+        raise SystemExit(f"dev.py: {error}") from error
+    exe = entry / pin["bin_name"]
+    result = subprocess.run([str(exe), "--version"], cwd=_ROOT, capture_output=True, text=True,
+                            env=_fixture_env())
+    if result.returncode != 0 or result.stdout.strip() != pin["version"]:
+        print(f"dev.py: {exe} --version exited {result.returncode}: "
+              f"{(result.stderr or result.stdout).strip() or 'no output'}; pinned {pin['version']}", flush=True)
+        return 2
+    os.environ["PATH"] = f"{entry}{os.pathsep}{os.environ.get('PATH', '')}"
+    _opengrep_dir = entry
+    print(f"dev.py: opengrep {pin['version']} from {entry}", flush=True)
+    return 0
+
 
 def _aggregate(codes: list[int]) -> int:
     return next((c for c in codes if c != 0), 0)
@@ -181,10 +174,7 @@ def _maven_runners(root: Path = _ROOT) -> list[list[str]]:
 
 
 def lint() -> int:
-    code = _bootstrap()
-    if code != 0:
-        return code
-    code = _check_opengrep()
+    code = _bootstrap() or _provision_opengrep()
     if code != 0:
         return code
     # tackbox self-lint runs in-tree (dev mode), not `uvx tackbox@latest`: a
@@ -204,7 +194,7 @@ def lint() -> int:
 
 
 def test() -> int:
-    code = _bootstrap()
+    code = _bootstrap() or _provision_opengrep()
     if code != 0:
         return code
     if sys.platform == "win32" and not shutil.which("gcc"):
@@ -243,7 +233,38 @@ def check() -> int:
     return _aggregate([lint(), test()])
 
 
-_COMMANDS = {"lint": lint, "test": test, "e2e": e2e, "check": check}
+def _git(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=_ROOT, capture_output=True, text=True)
+
+
+def hook() -> int:
+    """Run the tracked .githooks on commit: set the repo's core.hooksPath to the
+    relative `.githooks`, which each worktree resolves to its own checkout."""
+    current = _git("config", "--show-origin", "--get", "core.hooksPath")
+    if current.returncode == 0:
+        origin, _, value = current.stdout.rstrip("\n").partition("\t")
+        if value == ".githooks":
+            print("dev.py: core.hooksPath is already .githooks")
+            return 0
+        print(f"dev.py: core.hooksPath is already {value} ({origin}); unset it there to use .githooks",
+              file=sys.stderr)
+        return 2
+    hooks_dir = Path(_git("rev-parse", "--git-path", "hooks").stdout.strip())
+    hooks_dir = hooks_dir if hooks_dir.is_absolute() else _ROOT / hooks_dir
+    active = sorted(p.name for p in hooks_dir.glob("*") if p.is_file() and not p.name.endswith(".sample"))
+    if active:
+        print(f"dev.py: {hooks_dir} holds hooks that .githooks would replace: {', '.join(active)}; "
+              "remove them first (for the pre-commit framework: pre-commit uninstall)", file=sys.stderr)
+        return 2
+    written = _git("config", "--local", "core.hooksPath", ".githooks")
+    if written.returncode != 0:
+        print(f"dev.py: git config core.hooksPath failed: {written.stderr.strip()}", file=sys.stderr)
+        return written.returncode
+    print("dev.py: core.hooksPath set to .githooks")
+    return 0
+
+
+_COMMANDS = {"lint": lint, "test": test, "e2e": e2e, "check": check, "hook": hook}
 
 
 def main(argv: list[str] | None = None) -> int:

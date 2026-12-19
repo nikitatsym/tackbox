@@ -1,8 +1,9 @@
 """Engine registry, dispatch, and parallel subprocess runner.
 
-Two registries share the dispatch shape: DEV_ENGINES (source checkout)
-and HERMETIC_ENGINES (installed thin wheel; engine binaries come from the
-machine-versioned payload stores, see ensure_payload).
+Two registries share the dispatch shape: DEV_ENGINES (source checkout) and
+HERMETIC_ENGINES (installed thin wheel). Both run the third-party engines that
+tool() resolves: pinned upstream artifacts from the per-user store (store.py),
+a system Node.js that fits, or, with TACKBOX_USE_INSTALLED=1, the tools on PATH.
 
 Signal-killed subprocess exit code is normalized to `128 + sig`
 (Python maps signal-kill to `-sig`).
@@ -11,9 +12,7 @@ Signal-killed subprocess exit code is normalized to `128 + sig`
 from __future__ import annotations
 
 import concurrent.futures
-import ctypes
 import hashlib
-import importlib
 import json
 import os
 import platform
@@ -21,18 +20,13 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
-import time
-import zipfile
-from contextlib import contextmanager
-from ctypes import wintypes
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
-from urllib.request import urlopen
 
-from . import callable_zones, proc
+from . import callable_zones, proc, store
 from .hashing import sha256_file, sha256_tree
 from .pyrules.codes import CODE_TO_ID, PYFLAKES_CODES
 from .source_set import (
@@ -40,6 +34,7 @@ from .source_set import (
     group_go_packages_by_module,
     module_relative,
 )
+from .store import EnginesStoreError
 
 # (repo_root, tackbox_root, args, reporters, paths_dir) -> argv.
 # reporters = (repo-relative-file, function, kind) triples from .tackbox/reporters.
@@ -51,70 +46,30 @@ ArgvBuilder = Callable[
 
 _TACKBOX_PKG_ROOT = Path(__file__).parent
 
-# Runtime (system, machine) -> platform key. Mirrors doctor and build_wheels;
-# the store's platform assert and doctor name a host/wheel drift identically.
-_PLATFORM_KEYS = {
-    ("linux", "x86_64"): "linux-x86_64",
-    ("linux", "amd64"): "linux-x86_64",
-    ("linux", "aarch64"): "linux-aarch64",
-    ("linux", "arm64"): "linux-aarch64",
-    ("darwin", "arm64"): "macos-aarch64",
-    ("darwin", "aarch64"): "macos-aarch64",
-    ("windows", "x86_64"): "windows-x86_64",
-    ("windows", "amd64"): "windows-x86_64",
-    ("android", "aarch64"): "android-aarch64",
-    ("android", "arm64"): "android-aarch64",
-}
+USE_INSTALLED_ENV = "TACKBOX_USE_INSTALLED"
+# The Node.js releases all pinned npm packages support, as [first, end) bounds.
+NODE_RANGE = "^20.19.0 || ^22.13.0 || >=24.0.0"
+_NODE_BOUNDS = (((20, 19, 0), (21, 0, 0)), ((22, 13, 0), (23, 0, 0)), ((24, 0, 0), None))
+# Pinned by setup.py's ast-grep-cli dependency and the Android crate pin.
+AST_GREP_VERSION = "0.45.1"
 
 
 @dataclass(frozen=True)
-class Payload:
-    """One engine payload: a platform wheel on PyPI that the store fetches once
-    per version and unpacks into its own versioned store directory."""
+class Tool:
+    """The executable that runs one third-party engine, and where it came from."""
 
-    key: str  # engines.json `payloads` key and store subdirectory name
-    project: str  # PyPI project
-    package: str  # top-level wheel directory that holds the payload
-    dir_env: str  # env var naming an already-unpacked payload root
-
-
-# Split in two because one wheel carrying all engines exceeds PyPI's 100 MiB
-# per-file limit.
-ENGINES = Payload("engines", "tackbox-engines", "tackbox_engines", "TACKBOX_ENGINES_DIR")
-OPENGREP = Payload("opengrep", "tackbox-opengrep", "tackbox_opengrep", "TACKBOX_OPENGREP_DIR")
-PAYLOADS = (ENGINES, OPENGREP)
-
-_LOCKFILE_FAIL_IMMEDIATELY = 0x1
-_LOCKFILE_EXCLUSIVE_LOCK = 0x2
-_ERROR_LOCK_VIOLATION = 33
+    name: str
+    path: Path
+    version: str
+    # "store" (a pinned upstream artifact), "system" (a PATH Node.js that fits),
+    # "python" (ast-grep from tackbox's own Python dependency) or "installed"
+    # (from PATH under TACKBOX_USE_INSTALLED).
+    origin: str
+    entry: Path | None = None
 
 
-class _WindowsOverlapped(ctypes.Structure):
-    """Minimal OVERLAPPED layout used by blocking Win32 file locks."""
-    _fields_ = [
-        ("internal", ctypes.c_size_t),
-        ("internal_high", ctypes.c_size_t),
-        ("offset", wintypes.DWORD),
-        ("offset_high", wintypes.DWORD),
-        ("event", wintypes.HANDLE),
-    ]
-
-
-
-
-class EnginesStoreError(RuntimeError):
-    """The engine store could not be resolved, fetched, or verified."""
-
-
-
-
-def detect_platform_key() -> str | None:
-    system = sys.platform
-    if system.startswith("linux"):
-        system = "linux"
-    elif system.startswith("win") or system == "cygwin":
-        system = "windows"
-    return _PLATFORM_KEYS.get((system, platform.machine().lower()))
+_tools: dict[str, Tool] = {}
+_tools_lock = threading.RLock()
 
 
 def is_hermetic() -> bool:
@@ -134,352 +89,181 @@ def is_hermetic() -> bool:
     return True
 
 
-def store_base(payload: Payload) -> Path:
-    """`$XDG_DATA_HOME/tackbox/<payload key>` (default `~/.local/share/...`)."""
-    xdg = os.environ.get("XDG_DATA_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".local" / "share"
-    return base / "tackbox" / payload.key
+def use_installed() -> bool:
+    value = os.environ.get(USE_INSTALLED_ENV, "")
+    if value not in ("", "0", "1"):
+        raise EnginesStoreError(f"{USE_INSTALLED_ENV} must be 1 or unset, got {value!r}")
+    return value == "1"
 
 
-def payload_pin(payload: Payload) -> dict:
-    """The thin wheel's pin for one payload: project, version, wheel, store_sha256."""
-    return load_engines_json()["payloads"][payload.key]
-
-
-def payload_root(payload: Payload) -> Path:
-    """One payload's root (holds bin/ and third_party/; engines also vendor/).
-
-    The payload's dir_env overrides it with a directly-supplied payload (tests,
-    CI, pre-publish smoke); otherwise it is the versioned store directory. Pure
-    path resolver - ensure_payload() is what fetches on absence.
-    """
-    override = os.environ.get(payload.dir_env)
-    if override:
-        return Path(override)
-    return store_base(payload) / str(payload_pin(payload)["version"])
-
-
-# Fetcher seam: (payload pin, workdir) -> local path of the downloaded wheel.
-# Injected in tests; _download_wheel is the PyPI default.
-Fetcher = Callable[[dict, Path], Path]
-
-
-def ensure_payload(payload: Payload, fetcher: "Fetcher | None" = None) -> Path:
-    """Guarantee one payload exists locally; return its root.
-
-    Fetches the payload wheel from PyPI once per payload version, verifies it
-    against the engines.json pin, and installs it atomically into the store.
-    A machine-wide per-version lock makes the fetch exactly-once even when many
-    hooks discover an absent store concurrently. A present store (or a dir_env
-    override) short-circuits with no network. Every failure is loud - there is
-    no silent fallback.
-    """
-    override = os.environ.get(payload.dir_env)
-    if override:
-        return Path(override)
-    data = load_engines_json()
-    _assert_runtime_platform(data)
-    pin = data["payloads"][payload.key]
-    root = store_base(payload) / str(pin["version"])
-    if root.is_dir():
-        return root
-    with _engine_install_lock(root):
-        # Recheck under the lock: another process may have finished the install.
-        if root.is_dir():
-            return root
-        _fetch_and_install(payload, pin, root, fetcher or _download_wheel)
-    return root
-
-
-def ensure_payloads() -> None:
-    for payload in PAYLOADS:
-        ensure_payload(payload)
-
-
-@contextmanager
-def _engine_install_lock(root: Path):
-    """Hold the machine-wide install lock for one payload version.
-
-    Advisory OS locks are released by the kernel if the process exits or is
-    killed, so a crashed downloader cannot leave a stale lock that blocks every
-    later hook. The small lock file itself is deliberately persistent.
-    """
-    root.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = root.parent / f".{root.name}.install.lock"
-    with lock_path.open("a+b") as handle:
-        token = _lock_file(handle)
-        try:
-            yield
-        finally:
-            _unlock_file(handle, token)
-
-
-def _windows_file_lock_api():
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    lock = kernel32.LockFileEx
-    lock.argtypes = [
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        ctypes.POINTER(_WindowsOverlapped),
-    ]
-    lock.restype = wintypes.BOOL
-    unlock = kernel32.UnlockFileEx
-    unlock.argtypes = [
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        ctypes.POINTER(_WindowsOverlapped),
-    ]
-    unlock.restype = wintypes.BOOL
-    return lock, unlock
-
-
-def _lock_file(handle) -> _WindowsOverlapped | None:
-    if os.name == "nt":
-        msvcrt = importlib.import_module("msvcrt")
-        handle.seek(0, os.SEEK_END)
-        if handle.tell() == 0:
-            handle.write(b"\0")
-            handle.flush()
-        handle.seek(0)
-        raw_handle = msvcrt.get_osfhandle(handle.fileno())
-        lock = _windows_file_lock_api()[0]
-        token = _WindowsOverlapped()
-        # The nonblocking probe makes a long cold-start wait diagnosable.
-        if not lock(
-            raw_handle,
-            _LOCKFILE_EXCLUSIVE_LOCK | _LOCKFILE_FAIL_IMMEDIATELY,
-            0,
-            1,
-            0,
-            ctypes.byref(token),
-        ):
-            error = ctypes.get_last_error()
-            if error != _ERROR_LOCK_VIOLATION:
-                raise ctypes.WinError(error)
-            sys.stderr.write(
-                "waiting for engines lock (another tackbox is fetching)\n"
-            )
-            token = _WindowsOverlapped()
-            if not lock(
-                raw_handle,
-                _LOCKFILE_EXCLUSIVE_LOCK,
-                0,
-                1,
-                0,
-                ctypes.byref(token),
-            ):
-                raise ctypes.WinError(ctypes.get_last_error())
-        return token
-    fcntl = importlib.import_module("fcntl")
-    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-    return None
-
-
-def _unlock_file(handle, token: _WindowsOverlapped | None) -> None:
-    if os.name == "nt":
-        if token is None:
-            raise RuntimeError("Windows lock token missing")
-        msvcrt = importlib.import_module("msvcrt")
-        unlock = _windows_file_lock_api()[1]
-        raw_handle = msvcrt.get_osfhandle(handle.fileno())
-        if not unlock(raw_handle, 0, 1, 0, ctypes.byref(token)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        return
-    fcntl = importlib.import_module("fcntl")
-    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-
-def _assert_runtime_platform(data: dict) -> None:
-    """Refuse payload wheels pinned for a different platform than this host.
-
-    Catches a wrong-wheel install (manual, or an x86 interpreter under Rosetta
-    on arm64) before any download - both platforms named in the error.
-    """
-    pinned = data["platform"]
-    detected = detect_platform_key()
-    if detected and pinned != detected:
-        raise EnginesStoreError(
-            f"platform drift: engines.json pins the payload wheels for {pinned!r} "
-            f"but this host resolves to {detected!r} (wrong wheel installed, "
-            f"or an emulated interpreter?)"
-        )
-
-
-def _fetch_and_install(payload: Payload, pin: dict, root: Path, fetcher: "Fetcher") -> None:
-    base = root.parent
-    base.mkdir(parents=True, exist_ok=True)
-    # Dot-prefixed so an interrupted fetch is visibly non-version state.
-    work = Path(tempfile.mkdtemp(prefix=".ensure-", dir=base))
-    try:
-        wheel = fetcher(pin, work)
-        # Integrity is pinned on the payload TREE, not the wheel file: rebuilds
-        # of a published payload version are not zip-reproducible and PyPI
-        # keeps the first upload, so container bytes legitimately differ.
-        staged = work / "store"
-        _unpack_payload(wheel, staged, payload.package)
-        tree = sha256_tree(staged)
-        if tree != pin["store_sha256"]:
+def tool_pins() -> dict:
+    """This platform's engine pins: the wheel's copy, else the checkout manifest."""
+    detected = store.platform_key()
+    if is_hermetic():
+        data = load_engines_json()
+        if detected and data["platform"] != detected:
             raise EnginesStoreError(
-                f"{payload.project} payload tree sha256 mismatch after unpack: "
-                f"pinned {pin['store_sha256']}, got {tree}"
+                f"platform drift: this wheel pins engines for {data['platform']!r} but this "
+                f"host resolves to {detected!r} (wrong wheel installed, or an emulated interpreter?)"
             )
-        try:
-            os.rename(staged, root)
-        except OSError:
-            # no-report: lost the init race - the winner's store is committed
-            # and verified identical, so use it and drop ours
-            if not root.is_dir():
-                raise
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+        return data["tools"]
+    if detected is None:
+        raise EnginesStoreError(f"no engine pins for {sys.platform}/{platform.machine()}")
+    manifest = _TACKBOX_PKG_ROOT.parent.parent / "engines" / "manifest.json"
+    return json.loads(manifest.read_text(encoding="utf-8"))["platforms"][detected]
 
 
-def _contained_target(dest_root: Path, name: str, prefix: str, wheel: Path) -> Path:
-    """Resolve a payload member's dest path, refusing any that escapes dest_root.
-
-    Closes zip-slip: the manual zf.open + write below bypasses ZipFile.extract's
-    `..` sanitizing, and the store_sha256 tree pin runs only AFTER extraction
-    over what landed inside dest - a file planted outside is invisible to it. A
-    member whose stripped path is absolute, or whose `..` components resolve
-    outside dest_root, is rejected here, before its own write."""
-    rel = name[len(prefix):]
-    if os.path.isabs(rel):
-        raise EnginesStoreError(
-            f"wheel {wheel.name} member {name!r} has an absolute path "
-            f"(refused before write)"
-        )
-    target = (dest_root / rel).resolve()
-    try:
-        target.relative_to(dest_root)
-    except ValueError:
-        raise EnginesStoreError(
-            f"wheel {wheel.name} member {name!r} escapes the payload store "
-            f"(refused before write)"
-        ) from None
-    return target
+def tool(name: str) -> Tool:
+    """Resolve one engine once per process - opengrep, jscpd, node, ast-grep, or
+    the pinned npm-packages of a wheel - fetching its store entry on first use."""
+    with _tools_lock:
+        if name not in _tools:
+            _tools[name] = _resolve(name)
+        return _tools[name]
 
 
-def _unpack_payload(wheel: Path, dest: Path, package: str) -> None:
-    """Extract the wheel's `<package>/` subtree into dest, restoring the
-    executable bit the wheel recorded (node / opengrep must stay runnable).
-
-    Every member is containment-checked against dest before the first byte is
-    written, so a hostile wheel (absolute or `..`-escaping member) fails without
-    touching disk - see _contained_target for why an escaped file would slip
-    past the post-unpack tree-sha pin."""
-    prefix = f"{package}/"
-    dest.mkdir(parents=True, exist_ok=True)
-    dest_root = dest.resolve()
-    with zipfile.ZipFile(wheel) as zf:
-        members = [
-            n for n in zf.namelist() if n.startswith(prefix) and not n.endswith("/")
-        ]
-        if not members:
-            raise EnginesStoreError(f"wheel {wheel.name} has no {prefix} payload")
-        # Pre-scan: validate all members before any write.
-        planned = [
-            (zf.getinfo(name), _contained_target(dest_root, name, prefix, wheel))
-            for name in members
-        ]
-        for info, target in planned:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info) as src, target.open("wb") as out:
-                shutil.copyfileobj(src, out)
-            mode = (info.external_attr >> 16) & 0o777
-            if mode:
-                os.chmod(target, mode)
+def prepare_tools(plan: list[tuple["EngineSpec", list[str]]]) -> None:
+    """Resolve the dispatched engines' tools before the parallel run, so a
+    first-run fetch happens once and the worker threads find it in place."""
+    for engine, _args in plan:
+        for name in engine.tools:
+            tool(name)
 
 
-def payload_tree_sha256(wheel: Path, package: str) -> str:
-    """sha256_tree of a payload wheel's `<package>/` subtree, computed exactly as
-    the store verifies it at install time. The build stamps this into
-    engines.json (store_sha256); ensure/doctor recompute it against the store,
-    so both sides go through the same unpack + digest and can never drift."""
-    with tempfile.TemporaryDirectory() as td:
-        staged = Path(td) / "store"
-        _unpack_payload(wheel, staged, package)
-        return sha256_tree(staged)
-
-
-_PYPI_RELEASE_JSON = "https://pypi.org/pypi/{project}/{version}/json"
-
-_DOWNLOAD_ATTEMPTS = 3
-_DOWNLOAD_BACKOFF_SECONDS = 2.0
-
-
-def _download_wheel(pin: dict, workdir: Path) -> Path:
-    """Resolve the pinned payload wheel via the PyPI JSON API and download it
-    (stdlib only). Loud on any transport or lookup failure."""
-    want_name = pin["wheel"]
-    index_url = _PYPI_RELEASE_JSON.format(project=pin["project"], version=pin["version"])
-    try:
-        with urlopen(index_url, timeout=60) as r:
-            meta = json.loads(r.read().decode("utf-8"))
-    except (OSError, ValueError) as e:
-        raise EnginesStoreError(f"cannot fetch payload index {index_url}: {e}") from e
-    entry = next(
-        (u for u in meta.get("urls", []) if u.get("filename") == want_name), None
-    )
-    if entry is None or not entry.get("url"):
-        raise EnginesStoreError(f"payload wheel {want_name} not found in {index_url}")
-    dest = workdir / want_name
-    # A connection dropped mid-body is a SHORT read, not an exception, so a
-    # flaky edge on a tens-of-MB payload fetch surfaces only as a size/digest mismatch.
-    failures: list[str] = []
-    for attempt in range(1, _DOWNLOAD_ATTEMPTS + 1):
-        try:
-            _download_verified(entry, dest)
-            return dest
-        except EnginesStoreError as e:
-            # no-report: every attempt's error is aggregated into the raise below
-            failures.append(f"attempt {attempt}/{_DOWNLOAD_ATTEMPTS}: {e}")
-        if attempt < _DOWNLOAD_ATTEMPTS:
-            time.sleep(_DOWNLOAD_BACKOFF_SECONDS * attempt)
-    raise EnginesStoreError(
-        f"cannot obtain {want_name} from {entry['url']}: " + "; ".join(failures)
-    )
-
-
-def _download_verified(entry: dict, dest: Path) -> None:
-    """One download attempt, checked against the size and digest the index itself
-    claims. Size goes first so a truncated body reports as truncation instead of
-    as a digest mismatch, which reads like substitution."""
-    dl_url = entry["url"]
-    try:
-        with urlopen(dl_url, timeout=300) as r, dest.open("wb") as out:
-            shutil.copyfileobj(r, out)
-    except OSError as e:
-        raise EnginesStoreError(f"cannot download payload wheel {dl_url}: {e}") from e
-    want_size = entry.get("size")
-    got_size = dest.stat().st_size
-    if want_size and got_size != want_size:
-        raise EnginesStoreError(
-            f"truncated download of {dest.name}: index claims {want_size} bytes, "
-            f"got {got_size}"
-        )
-    # Transport integrity against the index's own digest (truncation, corrupt
-    # proxy); substitution is caught later by the store_sha256 tree pin.
-    claimed = (entry.get("digests") or {}).get("sha256")
-    if claimed:
-        got = sha256_file(dest)
-        if got != claimed:
-            raise EnginesStoreError(
-                f"downloaded {dest.name} does not match the index digest: "
-                f"index {claimed}, got {got}"
-            )
-
-
-def hermetic_env(base: dict[str, str] | None = None) -> dict[str, str]:
-    env = dict(base if base is not None else os.environ)
-    bin_dirs = os.pathsep.join(str(payload_root(payload) / "bin") for payload in PAYLOADS)
-    env["PATH"] = f"{bin_dirs}{os.pathsep}{env.get('PATH', '')}"
-    env["NODE_PATH"] = str(payload_root(ENGINES) / "vendor" / "node_modules")
+def tool_env(names: tuple[str, ...]) -> dict[str, str] | None:
+    """The child environment for an engine needing `names`: their directories
+    first on PATH (the opengrep wrapper runs `opengrep` from PATH, and Windows
+    loads opengrep's DLLs from beside it), the npm packages on NODE_PATH."""
+    if not names:
+        return None
+    env = dict(os.environ)
+    dirs = [str(tool(name).path.parent) for name in names if name != "npm-packages"]
+    env["PATH"] = os.pathsep.join([*dirs, env.get("PATH", "")])
+    if "npm-packages" in names:
+        env["NODE_PATH"] = str(tool("npm-packages").path)
     return env
+
+
+def probe_version(path: Path) -> str:
+    """The first `X.Y.Z` that `path --version` prints."""
+    try:
+        completed = proc.run([str(path), "--version"], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise EnginesStoreError(f"cannot run {path} --version: {error}") from error
+    match = re.search(r"\d+\.\d+\.\d+", completed.stdout + completed.stderr)
+    if completed.returncode != 0 or match is None:
+        detail = (completed.stderr or completed.stdout).strip() or "no output"
+        raise EnginesStoreError(
+            f"cannot determine the version of {path}: exit {completed.returncode}; {detail}"
+        )
+    return match.group()
+
+
+def node_fits(version: str) -> bool:
+    parts = tuple(int(part) for part in version.split("."))
+    return any(low <= parts and (high is None or parts < high) for low, high in _NODE_BOUNDS)
+
+
+def _resolve(name: str) -> Tool:
+    if name == "node":
+        return _resolve_node()
+    if name == "npm-packages":
+        return _resolve_npm_packages()
+    if name == "ast-grep":
+        return _resolve_ast_grep()
+    pin = tool_pins()[name]
+    if use_installed():
+        return _installed(name, pin["version"])
+    entry = store.ensure_tool(name, pin)
+    return Tool(name, entry / pin["bin_name"], pin["version"], "store", entry)
+
+
+def _installed(name: str, pinned: str | None) -> Tool:
+    found = shutil.which(name)
+    if found is None:
+        raise EnginesStoreError(
+            f"{USE_INSTALLED_ENV}=1 but {name} is not on PATH; install it, or unset "
+            f"{USE_INSTALLED_ENV} to fetch the pinned one"
+        )
+    version = probe_version(Path(found))
+    if pinned is None:
+        note = "(no build of it is pinned for this platform)"
+    elif version == pinned:
+        note = "matches the pin"
+    else:
+        note = f"differs from the pinned {pinned}"
+    sys.stderr.write(f"tackbox: {USE_INSTALLED_ENV}: {name} {version} at {found} {note}\n")
+    return Tool(name, Path(found), version, "installed")
+
+
+def _system_node() -> Tool | None:
+    """The PATH node when its version fits NODE_RANGE."""
+    found = shutil.which("node")
+    if found is None:
+        return None
+    version = probe_version(Path(found))
+    return Tool("node", Path(found), version, "system") if node_fits(version) else None
+
+
+def _resolve_node() -> Tool:
+    pin = tool_pins().get("node")
+    if use_installed():
+        return _installed("node", pin["version"] if pin else None)
+    system = _system_node()
+    if system is not None:
+        return system
+    if pin is None:
+        raise EnginesStoreError(
+            f"tackbox needs Node.js {NODE_RANGE} on PATH on this platform, and "
+            f"{shutil.which('node') or 'no node'} does not fit; install it (Termux: pkg install nodejs-lts)"
+        )
+    entry = store.ensure_tool("node", pin)
+    return Tool("node", entry / pin["bin_name"], pin["version"], "store", entry)
+
+
+def _npm_command(node: Tool) -> tuple[list[str], dict[str, str]]:
+    """The chosen Node.js's npm: the pinned build's, else the npm beside that node, else the PATH npm."""
+    path = f"{node.path.parent}{os.pathsep}{os.environ.get('PATH', '')}"
+    env = {**os.environ, "PATH": path}
+    if node.origin == "store":
+        return [str(node.path), str(node.entry / tool_pins()["node"]["npm_cli"])], env
+    found = shutil.which("npm", path=path)
+    if found is None:
+        raise EnginesStoreError(
+            f"node {node.version} at {node.path} has no npm on PATH to install tackbox's "
+            f"pinned npm packages; install npm"
+        )
+    return [found], env
+
+
+def _resolve_npm_packages() -> Tool:
+    node = tool("node")
+    lock_dir = _TACKBOX_PKG_ROOT / "vendor"
+    entry = store.ensure_npm(lock_dir, lambda: _npm_command(node))
+    return Tool("npm-packages", entry / "node_modules", _lock_version(lock_dir, "eslint"), "store", entry)
+
+
+def _lock_version(lock_dir: Path, package: str) -> str:
+    lock = json.loads((lock_dir / "package-lock.json").read_text(encoding="utf-8"))
+    return lock["packages"][f"node_modules/{package}"]["version"]
+
+
+def _resolve_ast_grep() -> Tool:
+    if use_installed():
+        return _installed("ast-grep", AST_GREP_VERSION)
+    # An unactivated venv keeps its console scripts off PATH, so look beside the interpreter.
+    beside = Path(sys.executable).with_name(exe_name("ast-grep"))
+    if beside.is_file():
+        return Tool("ast-grep", beside, AST_GREP_VERSION, "python")
+    # Android has no ast-grep-cli wheel; its pin builds the crate instead.
+    pin = tool_pins().get("ast_grep")
+    if pin is None:
+        raise EnginesStoreError(
+            f"ast-grep is not beside the Python interpreter ({beside}), where tackbox's "
+            f"ast-grep-cli dependency installs it; reinstall tackbox"
+        )
+    entry = store.ensure_tool("ast-grep", pin)
+    return Tool("ast-grep", entry / pin["bin_name"], pin["version"], "store", entry)
 
 
 def exe_name(name: str) -> str:
@@ -507,6 +291,8 @@ class EngineSpec:
     # `--link-targets-from` (the runner appends them post-build). tackbox-mdlint
     # only: its cross-file link rule needs targets outside the linted scope.
     wants_link_targets: bool = False
+    # The third-party tools it runs (see tool()), resolved before dispatch.
+    tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -633,7 +419,7 @@ def _link_target_argv(
 def _run_one(run: EngineRun) -> EngineResult:
     if run.engine.package_mode:
         return _run_per_module(run)
-    env = hermetic_env() if is_hermetic() else None
+    env = tool_env(run.engine.tools)
     # The temp dir holds the engine's list-file / @argfile; it must outlive the
     # subprocess and is torn down once the child has read it.
     with tempfile.TemporaryDirectory(prefix="tackbox-argv-") as paths_dir:
@@ -671,7 +457,7 @@ def _run_per_module(run: EngineRun) -> EngineResult:
     groups, orphans = group_go_packages_by_module(
         run.args, lambda d: (run.repo_root / d / "go.mod").is_file()
     )
-    env = hermetic_env() if is_hermetic() else None
+    env = tool_env(run.engine.tools)
     max_code = 0
     outs: list[str] = []
     errs: list[str] = []
@@ -1168,11 +954,16 @@ def resolve_dev_versions(tackbox_root: Path) -> dict[str, str]:
     """
     return {
         "erclint": _erclint_dev_version(tackbox_root),
-        "opengrep": _version_from_binary("opengrep", ("--version",)),
+        "opengrep": _banner_version("opengrep"),
         "node": _version_from_binary("node", ("--version",), strip_v=True),
         "eslint": _version_from_npm_manifest(tackbox_root, "eslint"),
         "markdownlint": _version_from_npm_manifest(tackbox_root, "markdownlint"),
     }
+
+
+def _banner_version(name: str) -> str:
+    """The version a run uses, without fetching: the pin, or the installed one under the opt-in."""
+    return tool(name).version if use_installed() else tool_pins()[name]["version"]
 
 
 def _erclint_dev_version(tackbox_root: Path) -> str:
@@ -1239,58 +1030,11 @@ def _erclint_opengrep_argv(
     return _paths_from_argv([str(bin_)], files, paths_dir)
 
 
-def _dev_jscpd_bin(tackbox_root: Path) -> Path:
-    """Host jscpd binary for dev mode, fetched + extracted per engines/manifest.json
-    into .tackbox-dev/bin, cached by the tarball sha256.
-
-    Dev checkouts have no engine store (opengrep rides the system PATH; jscpd has
-    no such install), so the wrapper is pointed at this copy. The archive sha is
-    verified on download - a mismatch fails loudly, never yields a stale binary.
-    """
-    key = detect_platform_key()
-    if key is None:
-        raise EnginesStoreError(
-            f"no jscpd manifest platform for host {sys.platform}/{platform.machine()}"
-        )
-    manifest = json.loads((tackbox_root / "engines" / "manifest.json").read_text())
-    entry = manifest["platforms"][key]["jscpd"]
-    archive_sha = entry["archive_sha256"]
-    bin_dir = tackbox_root / ".tackbox-dev" / "bin"
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    suffix = ".exe" if sys.platform.startswith("win") else ""
-    bin_path = bin_dir / f"jscpd-{archive_sha[:16]}{suffix}"
-    if bin_path.is_file():
-        return bin_path
-    with tempfile.TemporaryDirectory() as td:
-        tgz = Path(td) / "jscpd.tgz"
-        with urlopen(entry["source_url"], timeout=300) as r, tgz.open("wb") as out:
-            shutil.copyfileobj(r, out)
-        got = sha256_file(tgz)
-        if got != archive_sha:
-            raise EnginesStoreError(
-                f"jscpd tarball sha256 mismatch for {entry['source_url']}: "
-                f"expected {archive_sha}, got {got}"
-            )
-        with tarfile.open(tgz, "r:gz") as tf:
-            src = tf.extractfile(entry["archive_member"])
-            if src is None:
-                raise EnginesStoreError(
-                    f"member {entry['archive_member']} not in {entry['source_url']}"
-                )
-            tmp = bin_dir / f".jscpd-{os.getpid()}.tmp"
-            with tmp.open("wb") as out:
-                shutil.copyfileobj(src, out)
-    os.chmod(tmp, 0o755)
-    os.replace(tmp, bin_path)
-    return bin_path
-
-
 def _tackbox_jscpd_argv(
     repo_root: Path, tackbox_root: Path, files: list[str], reporters=(), paths_dir: Path | None = None
 ) -> list[str]:
     bin_ = _built_go_binary(tackbox_root, "tackbox-jscpd")
-    jscpd = _dev_jscpd_bin(tackbox_root)
-    return _prepare_jscpd_argv(bin_, jscpd, repo_root, files, paths_dir)
+    return _prepare_jscpd_argv(bin_, tool("jscpd").path, repo_root, files, paths_dir)
 
 
 def _plain_windows_path(name: str) -> str:
@@ -1531,6 +1275,7 @@ DEV_ENGINES: list[EngineSpec] = [
         build_argv=_erclint_opengrep_argv,
         path_filter=_drop_go_testdata,
         machine_flag=True,
+        tools=("opengrep",),
     ),
     EngineSpec(
         id="tackbox-jscpd",
@@ -1539,6 +1284,7 @@ DEV_ENGINES: list[EngineSpec] = [
         path_filter=_drop_go_testdata,
         machine_flag=True,
         cacheable=False,
+        tools=("jscpd",),
     ),
     EngineSpec(
         id="javalint",
@@ -1579,40 +1325,6 @@ def _hermetic_erclint_bin(name: str) -> Path:
     return _TACKBOX_PKG_ROOT / "bin" / exe_name(name)
 
 
-def uses_system_node() -> bool:
-    mode = load_engines_json()["node"]
-    if mode not in ("bundled", "system"):
-        raise EnginesStoreError(f"invalid node runtime mode: {mode!r}")
-    return mode == "system"
-
-
-def hermetic_node() -> str:
-    if uses_system_node():
-        return "node"
-    return str(payload_root(ENGINES) / "bin" / exe_name("node"))
-
-
-def system_node_version() -> str:
-    try:
-        result = proc.run(
-            ["node", "--version"], capture_output=True, timeout=60, env=hermetic_env()
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise EnginesStoreError(f"cannot determine system Node.js version: {error}") from error
-    text = result.stdout.strip()
-    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", text)
-    if result.returncode != 0 or match is None:
-        raise EnginesStoreError(
-            f"cannot determine system Node.js version: exit {result.returncode}; "
-            f"{result.stderr.strip() or text or 'empty version output'}"
-        )
-    version = tuple(map(int, match.groups()))
-    if not ((20, 19, 0) <= version < (21, 0, 0)
-            or (22, 13, 0) <= version < (23, 0, 0) or version >= (24, 0, 0)):
-        raise EnginesStoreError(f"unsupported system Node.js {text}: need ^20.19.0 || ^22.13.0 || >=24.0.0")
-    return text[1:]
-
-
 def _hermetic_rule_script(name: str) -> Path:
     return _TACKBOX_PKG_ROOT / "rules" / "bin" / name
 
@@ -1643,11 +1355,10 @@ def _erclint_opengrep_argv_hermetic(
 def _tackbox_jscpd_argv_hermetic(
     repo_root: Path, _tackbox_root: Path, files: list[str], reporters=(), paths_dir: Path | None = None
 ) -> list[str]:
-    """Run store jscpd once, then invoke the thin-wheel post-processor."""
-    jscpd = payload_root(ENGINES) / "bin" / exe_name("jscpd")
+    """Run jscpd once, then invoke the thin-wheel post-processor."""
     return _prepare_jscpd_argv(
         _hermetic_erclint_bin("tackbox-jscpd"),
-        jscpd,
+        tool("jscpd").path,
         repo_root,
         files,
         paths_dir,
@@ -1658,8 +1369,8 @@ def _javalint_argv_hermetic(
     _repo_root: Path, _tackbox_root: Path, files: list[str], reporters=(), paths_dir: Path | None = None
 ) -> list[str]:
     """`java` is the system toolchain (like go), not a bundled binary; the jar
-    rides in the thin wheel. hermetic_env keeps the system PATH so java resolves;
-    doctor's java-toolchain check gates its presence + version."""
+    rides in the thin wheel. doctor's java-toolchain check gates its presence
+    and version."""
     jar = _TACKBOX_PKG_ROOT / "bin" / "javalint.jar"
     return _java_argfile_argv(jar, files, reporters, paths_dir)
 
@@ -1668,14 +1379,14 @@ def _tackbox_eslint_argv_hermetic(
     _repo_root: Path, _tackbox_root: Path, files: list[str], reporters=(), paths_dir: Path | None = None
 ) -> list[str]:
     flag = _reporters_flag(reporters, _JS_EXTS, lambda f: f)
-    head = [hermetic_node(), str(_hermetic_rule_script("tackbox-eslint.js"))]
+    head = [str(tool("node").path), str(_hermetic_rule_script("tackbox-eslint.js"))]
     return _node_listfile_argv(head, flag, files, paths_dir)
 
 
 def _tackbox_mdlint_argv_hermetic(
     _repo_root: Path, _tackbox_root: Path, files: list[str], _reporters=(), paths_dir: Path | None = None
 ) -> list[str]:
-    head = [hermetic_node(), str(_hermetic_rule_script("tackbox-mdlint.js"))]
+    head = [str(tool("node").path), str(_hermetic_rule_script("tackbox-mdlint.js"))]
     return _node_listfile_argv(head, [], files, paths_dir)
 
 
@@ -1693,6 +1404,7 @@ HERMETIC_ENGINES: list[EngineSpec] = [
         build_argv=_erclint_opengrep_argv_hermetic,
         path_filter=_drop_go_testdata,
         machine_flag=True,
+        tools=("opengrep",),
     ),
     EngineSpec(
         id="tackbox-jscpd",
@@ -1701,6 +1413,7 @@ HERMETIC_ENGINES: list[EngineSpec] = [
         path_filter=_drop_go_testdata,
         machine_flag=True,
         cacheable=False,
+        tools=("jscpd",),
     ),
     EngineSpec(
         id="javalint",
@@ -1712,6 +1425,7 @@ HERMETIC_ENGINES: list[EngineSpec] = [
         extensions=_JS_EXTS,
         build_argv=_tackbox_eslint_argv_hermetic,
         machine_flag=True,
+        tools=("node", "npm-packages"),
     ),
     EngineSpec(
         id="tackbox-mdlint",
@@ -1720,6 +1434,7 @@ HERMETIC_ENGINES: list[EngineSpec] = [
         machine_flag=True,
         cacheable=False,
         wants_link_targets=True,
+        tools=("node", "npm-packages"),
     ),
     EngineSpec(
         id="pyrules",
@@ -1741,13 +1456,25 @@ def load_engines_json() -> dict:
 def resolve_hermetic_versions() -> dict[str, str]:
     data = load_engines_json()
     versions = {e["id"]: e.get("version", "?") for e in data.get("engines", [])}
+    lock_dir = _TACKBOX_PKG_ROOT / "vendor"
     return {
         "erclint": versions.get("erclint", "?"),
-        "opengrep": versions.get("opengrep", "?"),
-        "node": system_node_version() if uses_system_node() else versions.get("node", "?"),
-        "eslint": versions.get("eslint", "?"),
-        "markdownlint": versions.get("markdownlint", "?"),
+        "opengrep": _banner_version("opengrep"),
+        "node": _banner_node_version(),
+        "eslint": _lock_version(lock_dir, "eslint"),
+        "markdownlint": _lock_version(lock_dir, "markdownlint"),
     }
+
+
+def _banner_node_version() -> str:
+    """The node a run would use, probed but never fetched."""
+    if use_installed():
+        return tool("node").version
+    system = _system_node()
+    if system is not None:
+        return system.version
+    pin = tool_pins().get("node")
+    return pin["version"] if pin else "?"
 
 
 def engines_hash_hermetic() -> str:

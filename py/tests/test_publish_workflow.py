@@ -1,6 +1,5 @@
-"""Publish workflow spec: OIDC, payloads->thin sequential, skip-payload-if-
-unchanged, non-cancelling concurrency; the fresh-runner canary lives in
-verify-release.yml.
+"""Publish workflow spec: OIDC, smoke before publish, non-cancelling
+concurrency; the fresh-runner canary lives in verify-release.yml.
 
 Structural fixtures for `.github/workflows/publish.yml`. The workflow can
 only be end-to-end exercised on a tag push into origin main (PyPI needs
@@ -107,29 +106,6 @@ def test_build_matrix_covers_all_five_platforms(workflow):
     assert not missing, f"build matrix missing platforms: {sorted(missing)}"
 
 
-def test_build_step_passes_engines_version_from_file(workflow):
-    """Fat wheel version must come from engines/VERSION so that a bump requires
-    a repo edit under review, not an ad hoc yaml value."""
-    jobs = workflow["jobs"]
-    build_job = _find_matrix_job(jobs, REQUIRED_PLATFORMS)
-    text = _steps_text(build_job["steps"])
-    assert "engines/VERSION" in text, (
-        "build steps must read engines/VERSION for the fat --engines-version"
-    )
-    assert "--engines-version" in text, (
-        "build steps must forward --engines-version to build_wheels.py"
-    )
-
-
-def test_build_step_passes_opengrep_version_from_file(workflow):
-    """The tackbox-opengrep version comes from engines/opengrep/VERSION, a
-    reviewed repo edit like engines/VERSION."""
-    build_job = _find_matrix_job(workflow["jobs"], REQUIRED_PLATFORMS)
-    text = _steps_text(build_job["steps"])
-    assert "engines/opengrep/VERSION" in text
-    assert "--opengrep-version" in text
-
-
 def test_build_step_passes_tag_version(workflow):
     """Thin wheel version must be the pushed tag (with leading v stripped)."""
     jobs = workflow["jobs"]
@@ -139,16 +115,6 @@ def test_build_step_passes_tag_version(workflow):
         "build steps must derive --version from the pushed tag"
     )
     assert "--version" in text
-
-
-def test_lock_engines_check_runs_before_publish(workflow):
-    """Drift check must fire before any wheel touches PyPI."""
-    jobs = workflow["jobs"]
-    all_step_text = " ".join(_steps_text(j.get("steps", [])) for j in jobs.values())
-    assert "lock_engines.py" in all_step_text and "--check" in all_step_text, (
-        "publish workflow must run `python scripts/lock_engines.py --check` "
-        "before touching PyPI"
-    )
 
 
 def test_smoke_installs_built_wheels_into_fresh_venv(workflow):
@@ -194,32 +160,6 @@ def test_release_lint_requires_the_opengrep_finding_and_no_engine_error(workflow
     assert '"go-exit-in-recover"' in text and '"tackbox-engine-error"' in text
 
 
-def test_opengrep_publish_waits_for_the_third_party_source_copies(workflow):
-    jobs = workflow["jobs"]
-    sources = jobs["third-party-sources"]
-    assert sources["permissions"] == {"contents": "write"}
-    assert "scripts/third_party_sources.py" in _steps_text(sources["steps"])
-    assert "third-party-sources" in _publish_job(jobs, "opengrep")[1]["needs"]
-
-
-@pytest.mark.parametrize("packages_dir", ["fat", "opengrep"])
-def test_payload_publish_job_uses_oidc_no_tokens(workflow, packages_dir):
-    job = _publish_job(workflow["jobs"], packages_dir)[1]
-    perms = job.get("permissions", {})
-    assert perms.get("id-token") == "write", (
-        f"the {packages_dir} publish job must request id-token: write (OIDC Trusted Publisher)"
-    )
-    text = _steps_text(job["steps"])
-    assert "pypa/gh-action-pypi-publish" in text, (
-        f"the {packages_dir} publish job must use pypa/gh-action-pypi-publish (Trusted Publishers)"
-    )
-    lowered = text.lower()
-    assert "twine" not in lowered, "payload publish must not shell out to twine"
-    assert "password" not in lowered, (
-        "payload publish must not carry a password/token; OIDC only"
-    )
-
-
 def test_publish_thin_job_uses_oidc_no_tokens(workflow):
     thin = _publish_thin_job(workflow["jobs"])
     perms = thin.get("permissions", {})
@@ -235,111 +175,16 @@ def test_publish_thin_job_uses_oidc_no_tokens(workflow):
     assert "password" not in lowered
 
 
-def test_publish_jobs_use_distinct_environments(workflow):
-    """PyPI Trusted Publishers rejects two pending TPs with the same
-    (owner, repo, workflow, environment) tuple - the OIDC subject cannot
-    disambiguate between project names. If two jobs share an environment,
-    only one of tackbox / tackbox-engines / tackbox-opengrep can be pending
-    at a time. Each publish job must live in its own environment."""
-    jobs = workflow["jobs"]
-    envs = {
-        packages_dir: _publish_job(jobs, packages_dir)[1].get("environment")
-        for packages_dir in ("fat", "opengrep", "thin")
-    }
-    assert all(envs.values()), f"every publish job must declare an environment: {envs}"
-    assert len(set(envs.values())) == 3, (
-        f"publish jobs must use distinct environments, got {envs}. PyPI pending TP would collide."
-    )
-    assert envs["opengrep"] == "pypi-opengrep"
-
-
-def test_publish_thin_depends_on_both_payload_publishes(workflow):
-    """Thin pins no payload in Requires-Dist (F6), but the runtime store
-    fetches both payload wheels from PyPI on first use. If thin ships before a
-    payload is up, the first `uvx tackbox` (and the canary) cannot resolve it.
-    Sequential payloads->thin keeps every fetch target present."""
-    thin = _publish_thin_job(workflow["jobs"])
-    needs = thin.get("needs") or []
-    if isinstance(needs, str):
-        needs = [needs]
-    for packages_dir in ("fat", "opengrep"):
-        job_name = _publish_job(workflow["jobs"], packages_dir)[0]
-        assert job_name in needs, (
-            f"publish-thin must declare needs: {job_name} so thin never publishes "
-            f"before that payload resolves"
-        )
-
-
-def test_publish_jobs_depend_on_smoke(workflow):
+def test_publish_depends_on_smoke(workflow):
     """Broken wheels must not reach PyPI - `@latest` propagates instantly to
     consumers, and PyPI never truly deletes releases (yank only)."""
-    fat = _publish_fat_job(workflow["jobs"])
-    thin = _publish_thin_job(workflow["jobs"])
     smoke_names = {_smoke_job_name(workflow["jobs"]), "smoke-android"}
-    opengrep = _publish_job(workflow["jobs"], "opengrep")[1]
-    for job_name, job in (("publish-fat", fat), ("publish-opengrep", opengrep), ("publish-thin", thin)):
-        needs = job.get("needs") or []
-        if isinstance(needs, str):
-            needs = [needs]
-        transitive = _collect_transitive_needs(workflow["jobs"], job_name)
-        assert smoke_names <= transitive, (
-            f"{job_name} must transitively depend on {sorted(smoke_names)} - "
-            f"unsmoked wheels must never reach PyPI"
-        )
-
-
-@pytest.mark.parametrize("packages_dir", ["fat", "opengrep"])
-def test_payload_publish_skips_when_version_already_on_pypi(workflow, packages_dir):
-    """When a payload version already exists on PyPI, its publish must be a
-    no-op so a thin-only patch bump does not 409 on the payload republish.
-    Enforced via the pypa action's skip-existing input, which turns the
-    409 into success at upload time - simpler than a pre-check probe and
-    removes shell interpolation of the VERSION into a python -c."""
-    with_args = _pypi_publish_with(_publish_job(workflow["jobs"], packages_dir)[1])
-    assert with_args is not None, f"no pypa/gh-action-pypi-publish step for {packages_dir}"
-    assert with_args.get("skip-existing") is True, (
-        f"the {packages_dir} pypa publish step must set skip-existing: true so "
-        "an identical payload republish (thin-only patch bump) succeeds "
-        "instead of crashing on a PyPI 409"
+    job_name = _publish_job(workflow["jobs"], "thin")[0]
+    transitive = _collect_transitive_needs(workflow["jobs"], job_name)
+    assert smoke_names <= transitive, (
+        f"{job_name} must transitively depend on {sorted(smoke_names)} - "
+        f"unsmoked wheels must never reach PyPI"
     )
-
-
-@pytest.mark.parametrize(
-    ("packages_dir", "version_file", "payload_flag"),
-    [("fat", "engines/VERSION", "--payload engines"),
-     ("opengrep", "engines/opengrep/VERSION", "--payload opengrep")],
-)
-def test_payload_publish_runs_integrity_guard_before_publish(
-    workflow, packages_dir, version_file, payload_flag
-):
-    """skip-existing keeps the OLD wheel when a payload input changed without a
-    VERSION bump, while the new thin ships pointing at the NEW payload
-    tree-sha - bricking every fresh install. A pre-publish guard compares the
-    local payload against any already-published same-version wheel and hard-
-    fails on a mismatch. It must run BEFORE the publish action (post-publish is
-    too late - skip-existing has already kept the stale wheel), and skip-existing
-    must stay set: the guard is what makes the idempotent re-run safe."""
-    job = _publish_job(workflow["jobs"], packages_dir)[1]
-    steps = job["steps"]
-    guard_idx = _guard_step_index(steps)
-    assert guard_idx is not None, (
-        f"the {packages_dir} publish job must run scripts/guard_engines_publish.py before publishing"
-    )
-    publish_idx = _pypi_publish_step_index(steps)
-    assert publish_idx is not None, f"the {packages_dir} job has no pypa/gh-action-pypi-publish step"
-    assert guard_idx < publish_idx, (
-        "the integrity guard must run BEFORE the pypa publish action"
-    )
-    with_args = _pypi_publish_with(job)
-    assert with_args is not None and with_args.get("skip-existing") is True, (
-        "skip-existing must remain set; the pre-publish guard is what makes an "
-        "idempotent payload re-upload safe"
-    )
-    guard_text = _steps_text([steps[guard_idx]])
-    assert version_file in guard_text, (
-        f"guard must resolve the payload version from {version_file}, not an ad hoc value"
-    )
-    assert payload_flag in guard_text and f"--wheel-dir {packages_dir}" in guard_text
 
 
 def test_publish_thin_does_not_set_skip_existing(workflow):
@@ -477,20 +322,6 @@ def _find_smoke_job(jobs: dict) -> dict | None:
     return None
 
 
-def _guard_step_index(steps: list) -> int | None:
-    for i, step in enumerate(steps):
-        if isinstance(step, dict) and "guard_engines_publish.py" in str(step.get("run", "")):
-            return i
-    return None
-
-
-def _pypi_publish_step_index(steps: list) -> int | None:
-    for i, step in enumerate(steps):
-        if isinstance(step, dict) and "pypa/gh-action-pypi-publish" in str(step.get("uses", "")):
-            return i
-    return None
-
-
 def _pypi_publish_with(job: dict) -> dict | None:
     """The `with:` args of this job's pypa/gh-action-pypi-publish step, or None
     when the job has no such step."""
@@ -504,23 +335,17 @@ def _pypi_publish_with(job: dict) -> dict | None:
 
 
 def _pypi_publish_packages_dir(job: dict) -> str | None:
-    """The packages-dir arg of the job's pypa publish step - fat, opengrep and
-    thin are distinguished by which isolate dir it points at."""
+    """The packages-dir arg of the job's pypa publish step."""
     with_args = _pypi_publish_with(job)
     return with_args.get("packages-dir") if with_args is not None else None
 
 
 def _publish_job(jobs: dict, packages_dir: str) -> tuple[str, dict]:
-    """(name, job) of the publish job whose pypa step uploads packages_dir:
-    `fat` (tackbox_engines), `opengrep` (tackbox_opengrep), `thin` (tackbox)."""
+    """(name, job) of the publish job whose pypa step uploads packages_dir."""
     for name, job in jobs.items():
         if _pypi_publish_packages_dir(job) == packages_dir:
             return name, job
     raise AssertionError(f"no publish job found for {packages_dir} wheels")
-
-
-def _publish_fat_job(jobs: dict) -> dict:
-    return _publish_job(jobs, "fat")[1]
 
 
 def _publish_thin_job(jobs: dict) -> dict:
@@ -544,9 +369,8 @@ def _canary_job(jobs: dict) -> dict | None:
 
 
 def _collect_transitive_needs(jobs: dict, root: str) -> set:
-    """Follow needs: chains transitively so `smoke -> publish-fat -> publish-thin`
-    counts as publish-thin depending on smoke, even if the yaml only spells the
-    direct edge."""
+    """Follow needs: chains transitively, so a publish job depends on smoke even
+    when the yaml spells the edge through another job."""
     visited = set()
     stack = [root]
     while stack:

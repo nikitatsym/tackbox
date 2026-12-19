@@ -12,13 +12,15 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
 
 import pytest
-from conftest import commit_all, init_repo
+from _upstream import serve, sha256
+from conftest import commit_all, git, init_repo
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -69,7 +71,7 @@ def _record_commands(monkeypatch, code=0):
     monkeypatch.setattr(dev, "_bootstrapped", False)
     monkeypatch.setattr(dev, "_python_runners", lambda: [])
     monkeypatch.setattr(dev, "_maven_runners", lambda: [])
-    monkeypatch.setattr(dev, "_check_opengrep", lambda: 0)
+    monkeypatch.setattr(dev, "_provision_opengrep", lambda: 0)
     ran = []
     monkeypatch.setattr(dev, "_run", lambda cmd, env=None: ran.append(cmd) or code)
     return ran
@@ -177,98 +179,72 @@ def _unexpected_run(cmd, env=None):
 
 
 _FIXTURE_ENV = {"FIXTURE": "1"}
-_CHECKOUT_ENV = {"CHECKOUT": "1"}
 
 
-_PIN = {"version": "1.25.0", "source_url": "https://example.invalid/opengrep"}
+def _opengrep_script(version: str) -> tuple[str, bytes]:
+    if os.name == "nt":
+        return "opengrep.cmd", f"@echo {version}\r\n".encode()
+    return "opengrep", f"#!/bin/sh\necho {version}\n".encode()
 
 
-def _set_opengrep_version(monkeypatch, version, returncode=0, stderr="", pin=_PIN, executable="/opengrep"):
-    monkeypatch.setattr(dev, "_opengrep_pin", lambda: pin)
-    monkeypatch.setattr(dev, "_fixture_env", lambda: _FIXTURE_ENV)
-    executable = None if version is None else executable
-    monkeypatch.setattr(dev.shutil, "which", lambda name: executable)
-    calls = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append((cmd, kwargs))
-        return subprocess.CompletedProcess(cmd, returncode, stdout=f"{version}\n", stderr=stderr)
-
-    if executable:
-        monkeypatch.setattr(dev.subprocess, "run", fake_run)
-    return calls
-
-
-def test_matching_opengrep_version_runs_lint(monkeypatch):
+@pytest.fixture
+def served_opengrep(tmp_path, monkeypatch):
+    """An isolated store for dev.py; `provide(printed)` gives the upstream files
+    and the pin of an opengrep that prints `printed` as its version."""
+    monkeypatch.setenv("TACKBOX_STORE", str(tmp_path / "store"))
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+    monkeypatch.setattr(dev, "_opengrep_dir", None)
     monkeypatch.setattr(dev, "_bootstrap", lambda: 0)
-    calls = _set_opengrep_version(monkeypatch, "1.25.0")
-    monkeypatch.setattr(dev, "_checkout_env", lambda: _CHECKOUT_ENV)
-    monkeypatch.setattr(dev, "_run", lambda cmd, env=None: calls.append((cmd, {"env": env})) or 0)
 
-    assert dev.lint() == 0
-    commands = [cmd for cmd, _kwargs in calls]
-    assert commands[:2] == [
-        ["/opengrep", "--version"],
-        ["go", "build", "./go/..."],
-    ]
-    assert commands.count(["/opengrep", "--version"]) == 1
-    assert calls[0][1]["env"] is _FIXTURE_ENV
-    assert all(kwargs["env"] is _CHECKOUT_ENV for _cmd, kwargs in calls[1:])
+    def provide(printed: str, pinned: str = "9.8.7", wrong_sha: bool = False):
+        name, body = _opengrep_script(printed)
+        upstream_files = {name: body}
+        pin = {"version": pinned, "source_url": "", "bin_name": name,
+               "archive_sha256": sha256(b"other" if wrong_sha else body)}
+        return upstream_files, pin
+
+    return provide
 
 
-@pytest.mark.parametrize(
-    ("version", "found"),
-    [("1.21.0", "1.21.0"), (None, "missing")],
-    ids=["mismatch", "missing"],
-)
-def test_unusable_opengrep_aborts_lint(monkeypatch, version, found):
-    monkeypatch.setattr(dev, "_bootstrap", lambda: 0)
-    version_calls = _set_opengrep_version(monkeypatch, version)
+def test_lint_and_standalone_test_run_the_pinned_opengrep_first_on_path(served_opengrep, monkeypatch):
+    files, pin = served_opengrep("9.8.7")
+    seen = []
+    monkeypatch.setattr(dev, "_python_runners", lambda: [])
+    monkeypatch.setattr(dev, "_maven_runners", lambda: [])
+    monkeypatch.setattr(dev, "_run", lambda cmd, env=None: seen.append((env or os.environ)["PATH"]) or 0)
+    with serve(files) as upstream:
+        (name,) = files
+        monkeypatch.setattr(dev, "_opengrep_pin", lambda: {**pin, "source_url": upstream.url(name)})
+        assert dev.test() == 0
+        assert dev.lint() == 0
+    assert upstream.hits == {name: 1}
+    first = {path.split(os.pathsep)[0] for path in seen}
+    assert first == {str(dev._opengrep_dir)}
+    assert (dev._opengrep_dir / name).read_bytes() == files[name]
+    assert shutil.which("opengrep", path=seen[0]) is not None
+
+
+def test_an_opengrep_printing_another_version_stops_the_gate(served_opengrep, monkeypatch):
+    files, pin = served_opengrep("1.0.0")
     monkeypatch.setattr(dev, "_run", _unexpected_run)
-
-    rc, output = _capture_stdout(dev.lint)
-
+    with serve(files) as upstream:
+        (name,) = files
+        monkeypatch.setattr(dev, "_opengrep_pin", lambda: {**pin, "source_url": upstream.url(name)})
+        rc, output = _capture_stdout(dev.lint)
     assert rc == 2
-    assert len(version_calls) == (version is not None)
-    assert output == (
-        f"dev.py: opengrep version mismatch: found {found}, pinned 1.25.0; "
-        "install from https://example.invalid/opengrep\n"
-    )
+    assert "--version exited 0: 1.0.0; pinned 9.8.7" in output
 
 
-def test_opengrep_that_fails_to_start_aborts_lint_with_its_stderr(monkeypatch):
-    monkeypatch.setattr(dev, "_bootstrap", lambda: 0)
-    _set_opengrep_version(monkeypatch, "", returncode=2, stderr='Fatal error: exception Sys_error("cfg")\n')
+def test_an_opengrep_fetch_failure_names_the_artifact(served_opengrep, monkeypatch):
+    files, pin = served_opengrep("9.8.7", wrong_sha=True)
     monkeypatch.setattr(dev, "_run", _unexpected_run)
-
-    rc, output = _capture_stdout(dev.lint)
-
-    assert rc == 2
-    assert output == (
-        "dev.py: /opengrep --version exited 2\n"
-        'Fatal error: exception Sys_error("cfg")\n'
-        "dev.py: install from https://example.invalid/opengrep\n"
-    )
-
-
-def test_windows_opengrep_without_its_dlls_names_them_and_the_zip(tmp_path, monkeypatch):
-    monkeypatch.setattr(dev, "_bootstrap", lambda: 0)
-    exe = tmp_path / "opengrep.exe"
-    (tmp_path / "libzstd-1.dll").write_bytes(b"")
-    pin = {**_PIN, "source_url": "https://example.invalid/opengrep.zip",
-           "archive_libraries": ["libgmp-10.dll", "libzstd-1.dll"]}
-    # The Windows loader reports STATUS_DLL_NOT_FOUND as the exit code, with no stderr.
-    _set_opengrep_version(monkeypatch, "", returncode=0xC0000135, pin=pin, executable=str(exe))
-    monkeypatch.setattr(dev, "_run", _unexpected_run)
-
-    rc, output = _capture_stdout(dev.lint)
-
-    assert rc == 2
-    assert output == (
-        f"dev.py: {exe} --version exited 3221225781\n"
-        "dev.py: missing beside it: libgmp-10.dll\n"
-        "dev.py: extract the whole pinned ZIP from https://example.invalid/opengrep.zip\n"
-    )
+    with serve(files) as upstream:
+        (name,) = files
+        monkeypatch.setattr(dev, "_opengrep_pin", lambda: {**pin, "source_url": upstream.url(name)})
+        with pytest.raises(SystemExit) as stop:
+            dev.test()
+    assert str(stop.value).startswith("dev.py: opengrep 9.8.7 from http://")
+    assert "is not the pinned file" in str(stop.value)
 
 
 def test_opengrep_pin_is_read_from_the_manifest(tmp_path, monkeypatch):
@@ -406,6 +382,7 @@ def test_real_repo_discovery_contract():
 
 def test_test_fails_closed_without_gcc_on_windows(monkeypatch):
     monkeypatch.setattr(dev, "_bootstrap", lambda: 0)
+    monkeypatch.setattr(dev, "_provision_opengrep", lambda: 0)
     monkeypatch.setattr(dev.sys, "platform", "win32")
     monkeypatch.setattr(dev.shutil, "which", lambda name: None)
     monkeypatch.setattr(dev, "_run", _unexpected_run)
@@ -424,6 +401,7 @@ def test_test_runs_every_discovered_runner_even_after_a_failure(monkeypatch):
     monkeypatch.setattr(dev, "_maven_runners", lambda *a, **k: [["MV1"], ["MV2"]])
     ran = []
     monkeypatch.setattr(dev, "_bootstrap", lambda: 0)
+    monkeypatch.setattr(dev, "_provision_opengrep", lambda: 0)
     monkeypatch.setattr(dev, "_fixture_env", lambda: _FIXTURE_ENV)
 
     def fake_run(cmd, env=None):
@@ -440,3 +418,93 @@ def test_test_runs_every_discovered_runner_even_after_a_failure(monkeypatch):
     ]
     assert rc != 0  # the PY1 failure surfaces
     assert "dev.py: npm test" in buf.getvalue()  # each runner announced before it runs
+
+
+# --- dev.py hook and the tracked .githooks/pre-commit ---------------------------
+
+
+def _recording_hook(root: Path, label: str, log: Path) -> None:
+    hook = root / ".githooks" / "pre-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(f'#!/bin/sh\necho {label} >> "{log.as_posix()}"\n', newline="\n")
+    hook.chmod(0o755)
+
+
+def _hooks_path(repo: Path) -> str:
+    return subprocess.run(["git", "config", "--local", "--get", "core.hooksPath"], cwd=repo,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _commit(root: Path) -> subprocess.CompletedProcess:
+    (root / f"change-{len(list(root.iterdir()))}.txt").write_text("x\n")
+    git(root, "add", ".")
+    return subprocess.run(["git", "commit", "-q", "-m", "change"], cwd=root, capture_output=True, text=True)
+
+
+def test_hook_sets_one_relative_path_and_each_worktree_runs_its_own_hook(tmp_path, monkeypatch):
+    log = tmp_path / "hooks.log"
+    main = tmp_path / "main"
+    main.mkdir()
+    init_repo(main)
+    _recording_hook(main, "main", log)
+    commit_all(main)
+    linked = tmp_path / "linked"
+    git(main, "worktree", "add", "-q", "-b", "feature", str(linked))
+    _recording_hook(linked, "linked", log)
+    commit_all(linked)
+    monkeypatch.setattr(dev, "_ROOT", linked)
+
+    rc, output = _capture_stdout(dev.hook)
+    assert (rc, output) == (0, "dev.py: core.hooksPath set to .githooks\n")
+    rc, output = _capture_stdout(dev.hook)
+    assert (rc, output) == (0, "dev.py: core.hooksPath is already .githooks\n")
+    assert _hooks_path(main) == ".githooks"
+
+    assert _commit(linked).returncode == 0
+    assert _commit(main).returncode == 0
+    assert log.read_text().split() == ["linked", "main"]
+
+
+def test_hook_refuses_another_hooks_path(tmp_path, monkeypatch, capsys):
+    init_repo(tmp_path)
+    git(tmp_path, "config", "core.hooksPath", ".husky")
+    monkeypatch.setattr(dev, "_ROOT", tmp_path)
+    assert dev.hook() == 2
+    assert "core.hooksPath is already .husky" in capsys.readouterr().err
+    assert _hooks_path(tmp_path) == ".husky"
+
+
+def test_hook_refuses_to_shadow_installed_hooks(tmp_path, monkeypatch, capsys):
+    init_repo(tmp_path)
+    (tmp_path / ".git" / "hooks" / "pre-commit").write_text("#!/bin/sh\n")
+    monkeypatch.setattr(dev, "_ROOT", tmp_path)
+    assert dev.hook() == 2
+    assert "would replace: pre-commit" in capsys.readouterr().err
+    assert _hooks_path(tmp_path) == ""
+
+
+@pytest.mark.parametrize("gate_code", [0, 1])
+def test_the_tracked_hook_gates_the_commit_through_a_python_that_runs(tmp_path, gate_code):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    init_repo(repo)
+    shutil.copytree(ROOT / ".githooks", repo / ".githooks")
+    ran = tmp_path / "gate.log"
+    (repo / "dev.py").write_text(
+        "import sys\n"
+        f"open({str(ran)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+        f"sys.exit({gate_code})\n"
+    )
+    git(repo, "config", "core.hooksPath", ".githooks")
+    # A python3 that exists but cannot run, like the Windows Store alias.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    stub = broken / "python3"
+    stub.write_text("#!/bin/sh\nexit 9009\n", newline="\n")
+    stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{broken}{os.pathsep}{os.environ['PATH']}"}
+    (repo / "a.txt").write_text("a\n")
+    git(repo, "add", ".")
+    result = subprocess.run(["git", "commit", "-q", "-m", "a"], cwd=repo, env=env, capture_output=True, text=True)
+    assert ran.read_text() == "check\n"
+    assert (result.returncode == 0) == (gate_code == 0), result.stderr

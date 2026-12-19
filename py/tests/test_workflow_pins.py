@@ -1,20 +1,15 @@
-"""Supply-chain pins (finding B5): every workflow action is SHA-pinned and the
-ci.yml opengrep install is version-pinned + checksum-verified.
+"""Supply-chain pins (finding B5): every workflow action is SHA-pinned.
 
 A mutable action tag (`@v7`, `@release/v1`) lets an upstream tag move under
-the release runners, including the `id-token: write` publish job; a
-`releases/latest` binary fetched without a checksum is unverified on PATH.
-Both are remote policy for every `@latest` consumer, so they're asserted
-here rather than only in a live run.
+the release runners, including the `id-token: write` publish job. That is
+remote policy for every `@latest` consumer, so it's asserted here rather than
+only in a live run.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-
-import pytest
-import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS_DIR = REPO / ".github" / "workflows"
@@ -67,54 +62,3 @@ def test_no_bare_tag_or_branch_refs_remain():
             )
 
 
-def _opengrep_install_run(ci: dict) -> str:
-    for step in ci["jobs"]["test"]["steps"]:
-        if not isinstance(step, dict):
-            continue
-        run = str(step.get("run", ""))
-        if "opengrep" in run and "curl" in run:
-            return run
-    raise AssertionError("ci.yml test job has no opengrep curl-install step")
-
-
-@pytest.fixture(scope="module")
-def ci_workflow() -> dict:
-    ci = WORKFLOWS_DIR / "ci.yml"
-    assert ci.is_file(), f"missing {ci.relative_to(REPO)}"
-    return yaml.safe_load(ci.read_text())
-
-
-def test_opengrep_fetch_is_version_pinned_not_latest(ci_workflow):
-    """The opengrep binary must be fetched from a pinned version, never
-    `releases/latest`. This fix sources the URL from engines/manifest.json so
-    there is one source of truth with the shipped payload pin."""
-    run = _opengrep_install_run(ci_workflow)
-    assert "releases/latest" not in run, (
-        "opengrep must not be fetched from releases/latest (unpinned version)"
-    )
-    versioned = "releases/download/v" in run
-    manifest_sourced = "engines/manifest.json" in run and "source_url" in run
-    assert versioned or manifest_sourced, (
-        "opengrep fetch must target a versioned URL (or resolve source_url from "
-        "engines/manifest.json), not a floating tag"
-    )
-
-
-def test_opengrep_verifies_sha256_before_chmod(ci_workflow):
-    """The downloaded binary must have its sha256 verified BEFORE it is made
-    executable. Verifying after chmod (or not at all) leaves an unverified
-    binary runnable on PATH."""
-    run = _opengrep_install_run(ci_workflow)
-    lines = run.splitlines()
-    verify_idx = next(
-        (i for i, ln in enumerate(lines) if "sha256sum -c" in ln or "archive_sha256" in ln),
-        None,
-    )
-    chmod_idx = next((i for i, ln in enumerate(lines) if "chmod" in ln), None)
-    assert verify_idx is not None, (
-        "opengrep install must verify a sha256 (sha256sum -c / archive_sha256)"
-    )
-    assert chmod_idx is not None, "opengrep install must chmod +x the binary"
-    assert verify_idx < chmod_idx, (
-        "sha256 verification must run BEFORE chmod +x (fail closed on mismatch)"
-    )

@@ -21,11 +21,13 @@ from pathlib import Path
 from typing import TextIO
 
 from . import engines as engines_mod
-from . import proc
-from . import scopes
+from . import proc, store
 from .gitfiles import collect_snapshot
 from .hashing import sha256_file, sha256_tree
 from .source_set import EXCLUSION_ATTRIBUTES, Snapshot
+
+# The third-party engines a hermetic run resolves, fetching each on absence.
+_STORE_TOOLS = ("opengrep", "jscpd", "node", "npm-packages")
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,7 @@ def _run_all_checks() -> list[CheckResult]:
     snapshot = _resolve_source_snapshot()
     return [
         _check_platform(),
-        *(_check_store(payload) for payload in engines_mod.PAYLOADS),
+        *(_check_store(name) for name in _STORE_TOOLS),
         _check_payload_checksums(),
         _check_binaries_start(),
         _check_git_in_path(),
@@ -236,7 +238,7 @@ def _attr_source_override_lines(root: Path) -> list[str]:
 
 
 def _check_platform() -> CheckResult:
-    resolved = engines_mod.detect_platform_key()
+    resolved = store.platform_key()
     if resolved is None:
         return CheckResult(
             "platform", False,
@@ -256,24 +258,42 @@ def _check_platform() -> CheckResult:
     return CheckResult("platform", True, resolved)
 
 
-def _check_store(payload: engines_mod.Payload) -> CheckResult:
-    """Presence + whole-tree checksum of one payload store (`<key>-store`).
-    Triggers the fetch-on-absence so a fresh install (and the fresh-runner
-    canary) becomes self-healing rather than failing on a cold store."""
-    check_id = f"{payload.key}-store"
+def _check_store(name: str) -> CheckResult:
+    """Where one engine comes from, and that its store entry still holds the tree
+    it was installed with. Resolving fetches an absent entry, so a fresh install
+    (and the fresh-runner canary) heals instead of failing on a cold store."""
     if not engines_mod.is_hermetic():
-        return CheckResult(check_id, True, "skipped (dev mode)")
+        return CheckResult(name, True, "skipped (dev mode)")
     try:
-        root = engines_mod.ensure_payload(payload)
+        tool = engines_mod.tool(name)
+        problem = store.verify(tool.entry) if tool.entry is not None else None
     except engines_mod.EnginesStoreError as e:
         # no-report: doctor reports the store error via CheckResult (no short-circuit)
-        return CheckResult(check_id, False, str(e))
-    if not root.is_dir():
-        return CheckResult(check_id, False, f"store missing: {root}")
-    pin = engines_mod.payload_pin(payload)
-    if sha256_tree(root) != pin["store_sha256"]:
-        return CheckResult(check_id, False, f"payload tree mismatch at {root}")
-    return CheckResult(check_id, True, f"{payload.project} {pin['version']} at {root}")
+        return CheckResult(name, False, str(e))
+    if problem is not None:
+        return CheckResult(name, False, problem)
+    return CheckResult(name, True, _provenance(tool))
+
+
+def _provenance(tool: engines_mod.Tool) -> str:
+    if tool.name == "npm-packages":
+        return f"the pinned lockfile's packages at {tool.path} (npm ci)"
+    if tool.origin == "store":
+        return f"{tool.version} at {tool.path} (from {store.record(tool.entry)['recipe']['source_url']})"
+    if tool.origin == "system":
+        return f"{tool.version} at {tool.path} (system, fits {engines_mod.NODE_RANGE})"
+    if tool.name == "ast-grep":
+        pinned = engines_mod.AST_GREP_VERSION
+    else:
+        pin = engines_mod.tool_pins().get(tool.name)
+        pinned = pin["version"] if pin else None
+    if pinned is None:
+        note = "no build is pinned for this platform"
+    elif pinned == tool.version:
+        note = "the pinned version"
+    else:
+        note = f"differs from the pinned {pinned}"
+    return f"{tool.version} at {tool.path} ({engines_mod.USE_INSTALLED_ENV}; {note})"
 
 
 def _check_payload_checksums() -> CheckResult:
@@ -284,7 +304,6 @@ def _check_payload_checksums() -> CheckResult:
     data = engines_mod.load_engines_json()
     entries = data.get("engines", [])
     roots = {"tackbox": engines_mod._TACKBOX_PKG_ROOT}
-    roots.update((p.package, engines_mod.payload_root(p)) for p in engines_mod.PAYLOADS)
     mismatches: list[str] = []
     missing: list[str] = []
     for entry in entries:
@@ -300,8 +319,8 @@ def _check_payload_checksums() -> CheckResult:
             continue
         target = root / tail
         if target.is_dir():
-            # Directory entries (vendored npm packages, vendor-tree) carry a
-            # tree digest; a file digest here would silently verify nothing.
+            # A directory entry carries a tree digest; a file digest here would
+            # silently verify nothing.
             actual = sha256_tree(target)
         elif target.is_file():
             actual = sha256_file(target)
@@ -329,28 +348,17 @@ def _check_binaries_start() -> CheckResult:
         return CheckResult(
             "binaries-start", True, "skipped (dev mode)"
         )
-    engines_root = engines_mod.payload_root(engines_mod.ENGINES)
-    opengrep_root = engines_mod.payload_root(engines_mod.OPENGREP)
-    tackbox_root = engines_mod._TACKBOX_PKG_ROOT
-    exe = engines_mod.exe_name
-    probes: list[tuple[str, list[str], bool]] = [
-        ("erclint", [str(tackbox_root / "bin" / exe("erclint")), "--version"], True),
-        (
-            "erclint-opengrep",
-            [str(tackbox_root / "bin" / exe("erclint-opengrep")), "--version"],
-            True,
-        ),
-        ("opengrep", [str(opengrep_root / "bin" / exe("opengrep")), "--version"], True),
-        ("node", [engines_mod.hermetic_node(), "--version"], True),
-        ("jscpd", [str(engines_root / "bin" / exe("jscpd")), "--version"], True),
-    ]
-    env = engines_mod.hermetic_env()
+    tackbox_bin = engines_mod._TACKBOX_PKG_ROOT / "bin"
+    names = ["erclint", "erclint-opengrep", "opengrep", "node", "jscpd"]
     failures: list[str] = []
-    for name, argv, require_zero in probes:
+    for name in names:
         try:
-            if name == "node" and engines_mod.uses_system_node():
-                engines_mod.system_node_version()
-                continue
+            if name.startswith("erclint"):
+                argv = [str(tackbox_bin / engines_mod.exe_name(name)), "--version"]
+                env = None
+            else:
+                argv = [str(engines_mod.tool(name).path), "--version"]
+                env = engines_mod.tool_env((name,))
             # Newly unpacked binaries can wait behind Windows antivirus scanning.
             completed = proc.run_bytes(
                 argv, capture_output=True, timeout=120, env=env
@@ -364,11 +372,11 @@ def _check_binaries_start() -> CheckResult:
         if rc < 0:
             failures.append(f"{name}(signal={-rc}{reason})")
             continue
-        if require_zero and rc != 0:
+        if rc != 0:
             failures.append(f"{name}(exit={rc}{reason})")
     if failures:
         return CheckResult("binaries-start", False, ", ".join(failures))
-    return CheckResult("binaries-start", True, f"{len(probes)} binaries respond")
+    return CheckResult("binaries-start", True, f"{len(names)} binaries respond")
 
 
 def _check_git_in_path() -> CheckResult:
@@ -378,29 +386,22 @@ def _check_git_in_path() -> CheckResult:
     return CheckResult("git-in-path", True, found)
 
 
-_AST_GREP_VERSION = "0.45.1"
-
-
 def _check_ast_grep() -> CheckResult:
-    """Pin the grammar version because it determines suppression identities."""
-    found = scopes.ast_grep_exe()
-    if not found:
-        return CheckResult("ast-grep", False, "ast-grep not found (interpreter dir, tackbox/bin, or PATH)")
+    """Pin the grammar version because it determines suppression identities;
+    an installed one under the opt-in is reported, not refused."""
     try:
-        completed = proc.run(
-            [found, "--version"], capture_output=True, timeout=60
-        )
-    except (OSError, subprocess.SubprocessError) as e:
+        tool = engines_mod.tool("ast-grep")
+        version = engines_mod.probe_version(tool.path)
+    except engines_mod.EnginesStoreError as e:
         # no-report: doctor reports the ast-grep probe failure via CheckResult (no short-circuit)
         return CheckResult("ast-grep", False, f"cannot run ast-grep: {e}")
-    text = completed.stdout or completed.stderr
-    m = re.search(r"(\d+\.\d+\.\d+)", text)
-    version = m.group(1) if m else "?"
-    if version != _AST_GREP_VERSION:
+    if tool.origin == "installed":
+        return CheckResult("ast-grep", True, _provenance(tool))
+    if version != engines_mod.AST_GREP_VERSION:
         return CheckResult(
-            "ast-grep", False, f"version {version} != pinned {_AST_GREP_VERSION} ({found})"
+            "ast-grep", False, f"version {version} != pinned {engines_mod.AST_GREP_VERSION} ({tool.path})"
         )
-    return CheckResult("ast-grep", True, f"{found} ({version})")
+    return CheckResult("ast-grep", True, f"{tool.path} ({version})")
 
 
 def _check_go_toolchain(snapshot: Snapshot | None) -> CheckResult:

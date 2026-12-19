@@ -22,7 +22,7 @@ jobs:
             runner: macos-15
           - platform: windows-x86_64
             runner: windows-2022
-          # The NDK cross-builds on x86_64; Android binaries run in Termux smoke.
+          # Go cross-compiles the Android wheel; Termux smoke runs it.
           - platform: android-aarch64
             runner: ubuntu-22.04
     steps:
@@ -41,13 +41,9 @@ jobs:
           java-version: '17'
           cache: maven
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: '22'
-
       - uses: astral-sh/setup-uv@d31148d669074a8d0a63714ba94f3201e7020bc3 # v8.3.0
 
-      - name: Build wheels for ${{ matrix.platform }}
+      - name: Build the wheel for ${{ matrix.platform }}
         shell: bash
         run: |
           set -euo pipefail
@@ -73,27 +69,14 @@ jobs:
           done
           exit "$fail"
 
-      - name: Install thin wheel; stage both payloads from the built payload wheels
+      # The engines come from their upstream sources on first use.
+      - name: Install the built wheel
         if: matrix.platform != 'android-aarch64'
         shell: bash
         run: |
           set -euo pipefail
           uv venv --python 3.11 .wheels-venv
-          fat=$(ls dist/tackbox_engines-*.whl | head -n1)
-          opengrep=$(ls dist/tackbox_opengrep-*.whl | head -n1)
-          thin=$(ls dist/tackbox-0.0.0-*.whl | head -n1)
-          echo "fat=$fat"
-          echo "opengrep=$opengrep"
-          echo "thin=$thin"
-          # Thin installs alone: the payloads are store fetches, not pip dependencies.
-          uv pip install --python .wheels-venv "$thin"
-          # The store can't fetch an unpublished version; supply each payload by
-          # unpacking its just-built wheel and overriding its store directory.
-          python -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall('engines-payload')" "$fat"
-          python -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall('opengrep-payload')" "$opengrep"
-          chmod -R u+x engines-payload/tackbox_engines/bin opengrep-payload/tackbox_opengrep/bin || true
-          echo "TACKBOX_ENGINES_DIR=$PWD/engines-payload/tackbox_engines" >> "$GITHUB_ENV"
-          echo "TACKBOX_OPENGREP_DIR=$PWD/opengrep-payload/tackbox_opengrep" >> "$GITHUB_ENV"
+          uv pip install --python .wheels-venv dist/tackbox-0.0.0-*.whl
 
       - name: Materialize fixture repo
         if: matrix.platform != 'android-aarch64'
@@ -165,7 +148,7 @@ jobs:
           name: wheels-android-aarch64
           path: dist
 
-      - name: Termux smoke (thin alone + staged payloads; hook-protocol, doctor, lint)
+      - name: Termux smoke (hook-protocol, doctor, lint)
         shell: bash
         run: |
           set -euo pipefail

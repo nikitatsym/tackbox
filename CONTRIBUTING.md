@@ -2,24 +2,30 @@
 
 ## Gate
 
-Run `pre-commit install` (or `uvx pre-commit install`) once per checkout.
-The hook in `.pre-commit-config.yaml` runs `python3 dev.py check` on every
-commit, and CI runs the identical gate. The gate is [dev.py](dev.py), with
-text hygiene in [hygiene.py](hygiene.py).
+Run `python3 dev.py hook` once per clone (on Windows, `py -3 dev.py hook`). It
+sets the clone's `core.hooksPath` to the relative `.githooks`, so every
+worktree runs its own checkout's [.githooks/pre-commit](.githooks/pre-commit),
+which runs `dev.py check` with the first working Python 3.11+ among `python3`,
+`python` and `py -3`. It refuses to replace another hooks setup: a
+`core.hooksPath` that is already set, or hooks already in `.git/hooks`
+(`pre-commit uninstall` removes the pre-commit framework's). The hook checks
+the working tree, not just what is staged. CI runs the identical gate. The
+gate is [dev.py](dev.py), with text hygiene in [hygiene.py](hygiene.py).
 
 The following host toolchains must be on `PATH`:
 
 - Go, at the version `go.mod` requires;
-- Node.js with npm, at the major version `.github/workflows/ci.yml` sets up
-  (the bundled engine's Node is pinned separately in `engines/manifest.json`);
+- Node.js with npm, at the major version `.github/workflows/ci.yml` sets up;
 - a JDK with Maven, at the Java release `java/pom.xml` sets;
-- opengrep, at the version pinned in `engines/manifest.json` (`dev.py`
-  checks it);
 - uv.
 
 Everything else - `node_modules`, Maven build output, Python virtual
-environments, and Go modules - is reproduced by `dev.py check`; nothing needs
-to be synchronized by hand.
+environments, Go modules, and the opengrep that `engines/manifest.json` pins -
+is reproduced by `dev.py check`; nothing needs to be synchronized by hand.
+`dev.py` fetches that opengrep from its upstream release into the tackbox
+store on first use (see [docs/distribution.md](docs/distribution.md#the-store)),
+verifies its sha256, and puts it first on `PATH` for `lint` and `test`; the
+test suite shares the same store. `dev.py` ignores `TACKBOX_USE_INSTALLED`.
 
 ## Releases
 
@@ -30,10 +36,11 @@ before pushing. If a pending npm job is canceled, rerun `publish` from the
 Actions UI; there is no standalone npm redispatch.
 
 The release workflows are in [.github/workflows](.github/workflows). They
-build wheels with [scripts/build_wheels.py](scripts/build_wheels.py); building
-the Android wheels (`--platform android-aarch64`) by hand needs a linux-x86_64
-host with rustup on `PATH`, and the script installs the pinned Rust toolchain
-and fetches the pinned NDK itself.
+build the `tackbox` wheels with [scripts/build_wheels.py](scripts/build_wheels.py),
+which builds any platform's wheel on any host (`--platform` takes several
+keys). tackbox publishes no third-party engine: bumping one is a change to
+its pin in `engines/manifest.json` or to `engines/vendor/package-lock.json`
+([docs/distribution.md](docs/distribution.md#bumping-an-engine)).
 
 The runtime helper libraries release on their own tags; see
 [docs/publishing-helpers.md](docs/publishing-helpers.md).

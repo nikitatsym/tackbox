@@ -6,23 +6,14 @@ on:
 
 # Two rapid tag pushes must serialize on the Trusted Publisher: PyPI OIDC
 # issuance is per-workflow-run, and cancel-in-progress would abort a live
-# upload and leak a half-published fat with no matching thin.
+# upload and leave a release with only some of its platform wheels.
 concurrency:
   group: publish
   cancel-in-progress: false
 
 jobs:
-  lock-check:
-    name: engines/lock.json drift check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - name: Verify engines/lock.json matches sources
-        run: python scripts/lock_engines.py --check
-
   build:
     name: build ${{ matrix.platform }}
-    needs: lock-check
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -36,7 +27,7 @@ jobs:
             runner: macos-15
           - platform: windows-x86_64
             runner: windows-2022
-          # The NDK cross-builds on x86_64; Android binaries run in Termux smoke.
+          # Go cross-compiles the Android wheel; Termux smoke runs it.
           - platform: android-aarch64
             runner: ubuntu-22.04
     steps:
@@ -55,35 +46,15 @@ jobs:
           java-version: '17'
           cache: maven
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: '22'
-
       - uses: astral-sh/setup-uv@d31148d669074a8d0a63714ba94f3201e7020bc3 # v8.3.0
 
-      - name: Resolve versions from tag and the payload VERSION files
-        id: ver
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          thin_version="${tag#v}"
-          engines_version="$(cat engines/VERSION | tr -d '[:space:]')"
-          opengrep_version="$(cat engines/opengrep/VERSION | tr -d '[:space:]')"
-          echo "thin=$thin_version"          >> "$GITHUB_OUTPUT"
-          echo "engines=$engines_version"    >> "$GITHUB_OUTPUT"
-          echo "opengrep=$opengrep_version"  >> "$GITHUB_OUTPUT"
-          echo "thin version=$thin_version, engines version=$engines_version, opengrep version=$opengrep_version"
-
-      - name: Build wheels for ${{ matrix.platform }}
+      - name: Build the wheel for ${{ matrix.platform }}
         shell: bash
         run: |
           set -euo pipefail
           python scripts/build_wheels.py \
             --outdir dist \
-            --version "${{ steps.ver.outputs.thin }}" \
-            --engines-version "${{ steps.ver.outputs.engines }}" \
-            --opengrep-version "${{ steps.ver.outputs.opengrep }}" \
+            --version "${GITHUB_REF_NAME#v}" \
             --platform ${{ matrix.platform }}
           ls -lh dist/
 
@@ -149,27 +120,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install thin wheel; stage both payloads from the built payload wheels
+      # The engines come from their upstream sources on first use.
+      - name: Install the built wheel
         shell: bash
         run: |
           set -euo pipefail
           # ubuntu-22.04 ships Python 3.10; tackbox requires >=3.11.
           uv venv --python 3.11 .smoke-venv
-          fat=$(ls dist/tackbox_engines-*.whl | head -n1)
-          opengrep=$(ls dist/tackbox_opengrep-*.whl | head -n1)
-          thin=$(ls dist/tackbox-*.whl | head -n1)
-          echo "fat=$fat"
-          echo "opengrep=$opengrep"
-          echo "thin=$thin"
-          # Thin installs alone: the payloads are store fetches, not pip dependencies.
-          uv pip install --python .smoke-venv "$thin"
-          # The store can't fetch an unpublished version; supply each payload by
-          # unpacking its just-built wheel and overriding its store directory.
-          python -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall('engines-payload')" "$fat"
-          python -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall('opengrep-payload')" "$opengrep"
-          chmod -R u+x engines-payload/tackbox_engines/bin opengrep-payload/tackbox_opengrep/bin || true
-          echo "TACKBOX_ENGINES_DIR=$PWD/engines-payload/tackbox_engines" >> "$GITHUB_ENV"
-          echo "TACKBOX_OPENGREP_DIR=$PWD/opengrep-payload/tackbox_opengrep" >> "$GITHUB_ENV"
+          uv pip install --python .smoke-venv dist/tackbox-*.whl
 
       - name: Materialize fixture repo
         shell: bash
@@ -275,7 +233,7 @@ jobs:
           name: wheels-android-aarch64
           path: dist
 
-      - name: Termux smoke (thin alone + staged payloads; hook-protocol, doctor, lint)
+      - name: Termux smoke (hook-protocol, doctor, lint)
         shell: bash
         run: |
           set -euo pipefail
@@ -283,144 +241,20 @@ jobs:
             termux/termux-docker:aarch64@sha256:18e2c6a633642d0806afd7abaeb0e74b2b957c92f6f30021260e5ba997579f48 \
             bash -c 'bash /mnt/repo/scripts/termux_smoke.sh provision && bash /mnt/repo/scripts/termux_smoke.sh wheels /mnt/repo/dist'
 
-  # The opengrep wheels name these copies' URLs, so they must exist first.
-  third-party-sources:
-    name: Keep third-party source copies
-    needs: lock-check
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - name: Upload missing copies, verify present ones
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python scripts/third_party_sources.py
-
-  publish-fat:
-    name: publish tackbox_engines to PyPI
-    needs: [smoke, smoke-android]
-    runs-on: ubuntu-latest
-    # PyPI Trusted Publishers rejects two pending TPs with the same
-    # (owner, repo, workflow, environment) tuple: the OIDC subject cannot
-    # disambiguate between project names. tackbox-engines gets its own env.
-    environment: pypi-engines
-    permissions:
-      id-token: write
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-
-      - name: Download all fat wheels
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: wheels-*
-          merge-multiple: true
-          path: dist
-
-      - name: Isolate fat wheels
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir fat
-          for w in dist/tackbox_engines-*.whl; do
-            mv "$w" fat/
-          done
-          ls -lh fat/
-
-      # skip-existing keeps the OLD fat when a fat input changed without an
-      # engines/VERSION bump, while the new thin pins the NEW payload tree-sha -
-      # bricking every fresh install. This guard compares each local fat payload
-      # against the same-platform already-published wheel and hard-fails on a
-      # mismatch, before publish, so the skip stays idempotent-safe.
-      - name: Guard fat payload against the already-published wheel
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(cat engines/VERSION | tr -d '[:space:]')"
-          python scripts/guard_engines_publish.py --payload engines --wheel-dir fat --version "$version"
-
-      # A thin-only patch bump reuploads the same fat version; PyPI 409s
-      # on identical version, and skip-existing turns that 409 into success.
-      - name: Publish tackbox-engines via Trusted Publisher (OIDC)
-        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b # v1.14.0 (release/v1 @ 2026-02-18)
-        with:
-          packages-dir: fat
-          skip-existing: true
-
-  publish-opengrep:
-    name: publish tackbox_opengrep to PyPI
-    needs: [smoke, smoke-android, third-party-sources]
-    runs-on: ubuntu-latest
-    # Own environment for the same Trusted Publisher reason as pypi-engines.
-    environment: pypi-opengrep
-    permissions:
-      id-token: write
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-
-      - name: Download all opengrep wheels
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: wheels-*
-          merge-multiple: true
-          path: dist
-
-      - name: Isolate opengrep wheels
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir opengrep
-          for w in dist/tackbox_opengrep-*.whl; do
-            mv "$w" opengrep/
-          done
-          ls -lh opengrep/
-
-      # Same skip-existing hazard as the fat guard above, keyed on
-      # engines/opengrep/VERSION.
-      - name: Guard opengrep payload against the already-published wheel
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(cat engines/opengrep/VERSION | tr -d '[:space:]')"
-          python scripts/guard_engines_publish.py --payload opengrep --wheel-dir opengrep --version "$version"
-
-      # A release that does not bump opengrep reuploads the same version; PyPI
-      # 409s on identical version, and skip-existing turns that 409 into success.
-      - name: Publish tackbox-opengrep via Trusted Publisher (OIDC)
-        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b # v1.14.0 (release/v1 @ 2026-02-18)
-        with:
-          packages-dir: opengrep
-          skip-existing: true
-
   publish-thin:
     name: publish tackbox to PyPI
-    needs: [publish-fat, publish-opengrep]
+    needs: [smoke, smoke-android]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-
-      - name: Download all thin wheels
+      - name: Download all platform wheels
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: wheels-*
           merge-multiple: true
-          path: dist
-
-      - name: Isolate thin wheels
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir thin
-          # dist/tackbox-*.whl does not match tackbox_engines-*.whl or
-          # tackbox_opengrep-*.whl (underscore separator after the package
-          # name), so no payload filter is needed.
-          for w in dist/tackbox-*.whl; do
-            mv "$w" thin/
-          done
-          ls -lh thin/
+          path: thin
 
       - name: Publish tackbox via Trusted Publisher (OIDC)
         uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b # v1.14.0 (release/v1 @ 2026-02-18)

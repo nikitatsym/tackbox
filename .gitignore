@@ -38,20 +38,13 @@ __pycache__/
 /.smoke-venv/
 .pypirc
 /fixture-repo/
-/fat/
 /thin/
 
-# Wheel payload staging (populated by scripts/build_wheels.py)
-/engines/src/tackbox_engines/bin/
-/engines/src/tackbox_engines/vendor/
-/engines/src/tackbox_engines/third_party/
-/engines/src/tackbox_engines/engines.json
-/engines/build/
-/engines/dist/
-/engines/*.egg-info/
+# Wheel staging (populated by scripts/build_wheels.py)
 /py/tackbox/bin/
 /py/tackbox/rules/
 /py/tackbox/third_party/
+/py/tackbox/vendor/
 /py/tackbox/engines.json
 /py/build/
 /py/dist/

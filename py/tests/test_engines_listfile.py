@@ -96,7 +96,7 @@ def test_dev_jscpd_argv_uses_paths_from_not_positional(monkeypatch, tmp_path):
     _stub_go_binary(monkeypatch)
     jscpd = tmp_path / "jscpd"
     _write_empty_jscpd_stub(jscpd)
-    monkeypatch.setattr(engines, "_dev_jscpd_bin", lambda root: jscpd)
+    _resolve_to(monkeypatch, jscpd)
     repo = tmp_path / "repo"
     repo.mkdir()
     argv = _dev("tackbox-jscpd").build_argv(
@@ -122,11 +122,10 @@ def test_hermetic_opengrep_argv_uses_paths_from(tmp_path):
     os.name == "nt", reason="jscpd test stubs require POSIX shell execution"
 )
 def test_hermetic_jscpd_argv_uses_paths_from(monkeypatch, tmp_path):
-    # env override makes payload_root() resolve without engines.json.
-    store = tmp_path / "store"
-    (store / "bin").mkdir(parents=True)
-    _write_empty_jscpd_stub(store / "bin" / engines.exe_name("jscpd"))
-    monkeypatch.setenv(engines.ENGINES.dir_env, str(store))
+    jscpd = tmp_path / "store" / engines.exe_name("jscpd")
+    jscpd.parent.mkdir()
+    _write_empty_jscpd_stub(jscpd)
+    _resolve_to(monkeypatch, jscpd)
     repo = tmp_path / "repo"
     repo.mkdir()
     argv = _herm("tackbox-jscpd").build_argv(
@@ -374,9 +373,12 @@ def test_dev_mdlint_argv_uses_files_from_not_positional(tmp_path):
     assert _lines(_after(argv, "--files-from")) == ["a.md", "b.md"]
 
 
+def _resolve_to(monkeypatch, path: Path) -> None:
+    monkeypatch.setattr(engines, "tool", lambda name: engines.Tool(name, path, "1.0.0", "store"))
+
+
 def test_hermetic_eslint_argv_uses_files_from(monkeypatch, tmp_path):
-    monkeypatch.setenv(engines.ENGINES.dir_env, str(tmp_path / "store"))
-    monkeypatch.setattr(engines, "load_engines_json", lambda: {"node": "bundled"})
+    _resolve_to(monkeypatch, tmp_path / "node")
     argv = _herm("tackbox-eslint").build_argv(
         Path("/repo"), Path("/tb"), ["a.js"], (), tmp_path
     )
@@ -386,8 +388,7 @@ def test_hermetic_eslint_argv_uses_files_from(monkeypatch, tmp_path):
 
 
 def test_hermetic_mdlint_argv_uses_files_from(monkeypatch, tmp_path):
-    monkeypatch.setenv(engines.ENGINES.dir_env, str(tmp_path / "store"))
-    monkeypatch.setattr(engines, "load_engines_json", lambda: {"node": "bundled"})
+    _resolve_to(monkeypatch, tmp_path / "node")
     argv = _herm("tackbox-mdlint").build_argv(
         Path("/repo"), Path("/tb"), ["a.md"], (), tmp_path
     )
