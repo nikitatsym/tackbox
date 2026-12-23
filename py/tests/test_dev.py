@@ -15,7 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 
 import pytest
@@ -189,60 +189,52 @@ def _opengrep_script(version: str) -> tuple[str, bytes]:
 
 @pytest.fixture
 def served_opengrep(tmp_path, monkeypatch):
-    """An isolated store for dev.py; `provide(printed)` gives the upstream files
-    and the pin of an opengrep that prints `printed` as its version."""
+    """An isolated store for dev.py; `with provide(printed) as (upstream, name)`
+    serves and pins an opengrep that prints `printed` as its version."""
     monkeypatch.setenv("TACKBOX_STORE", str(tmp_path / "store"))
     monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
     monkeypatch.setattr(dev, "_opengrep_dir", None)
     monkeypatch.setattr(dev, "_bootstrap", lambda: 0)
 
-    def provide(printed: str, pinned: str = "9.8.7", wrong_sha: bool = False):
+    @contextmanager
+    def provide(printed: str, wrong_sha: bool = False):
         name, body = _opengrep_script(printed)
-        upstream_files = {name: body}
-        pin = {"version": pinned, "source_url": "", "bin_name": name,
-               "archive_sha256": sha256(b"other" if wrong_sha else body)}
-        return upstream_files, pin
+        with serve({name: body}) as upstream:
+            pin = {"version": "9.8.7", "source_url": upstream.url(name), "bin_name": name,
+                   "archive_sha256": sha256(b"other" if wrong_sha else body)}
+            monkeypatch.setattr(dev, "_opengrep_pin", lambda: pin)
+            yield upstream, name
 
     return provide
 
 
 def test_lint_and_standalone_test_run_the_pinned_opengrep_first_on_path(served_opengrep, monkeypatch):
-    files, pin = served_opengrep("9.8.7")
     seen = []
     monkeypatch.setattr(dev, "_python_runners", lambda: [])
     monkeypatch.setattr(dev, "_maven_runners", lambda: [])
     monkeypatch.setattr(dev, "_run", lambda cmd, env=None: seen.append((env or os.environ)["PATH"]) or 0)
-    with serve(files) as upstream:
-        (name,) = files
-        monkeypatch.setattr(dev, "_opengrep_pin", lambda: {**pin, "source_url": upstream.url(name)})
+    with served_opengrep("9.8.7") as (upstream, name):
         assert dev.test() == 0
         assert dev.lint() == 0
     assert upstream.hits == {name: 1}
     first = {path.split(os.pathsep)[0] for path in seen}
     assert first == {str(dev._opengrep_dir)}
-    assert (dev._opengrep_dir / name).read_bytes() == files[name]
+    assert (dev._opengrep_dir / name).read_bytes() == upstream.files[name]
     assert shutil.which("opengrep", path=seen[0]) is not None
 
 
 def test_an_opengrep_printing_another_version_stops_the_gate(served_opengrep, monkeypatch):
-    files, pin = served_opengrep("1.0.0")
     monkeypatch.setattr(dev, "_run", _unexpected_run)
-    with serve(files) as upstream:
-        (name,) = files
-        monkeypatch.setattr(dev, "_opengrep_pin", lambda: {**pin, "source_url": upstream.url(name)})
+    with served_opengrep("1.0.0"):
         rc, output = _capture_stdout(dev.lint)
     assert rc == 2
     assert "--version exited 0: 1.0.0; pinned 9.8.7" in output
 
 
 def test_an_opengrep_fetch_failure_names_the_artifact(served_opengrep, monkeypatch):
-    files, pin = served_opengrep("9.8.7", wrong_sha=True)
     monkeypatch.setattr(dev, "_run", _unexpected_run)
-    with serve(files) as upstream:
-        (name,) = files
-        monkeypatch.setattr(dev, "_opengrep_pin", lambda: {**pin, "source_url": upstream.url(name)})
-        with pytest.raises(SystemExit) as stop:
-            dev.test()
+    with served_opengrep("9.8.7", wrong_sha=True), pytest.raises(SystemExit) as stop:
+        dev.test()
     assert str(stop.value).startswith("dev.py: opengrep 9.8.7 from http://")
     assert "is not the pinned file" in str(stop.value)
 

@@ -4,17 +4,17 @@ requires-python = ">=3.11"
 
 [[package]]
 name = "ast-grep-cli"
-version = "0.45.1"
+version = "0.51.4"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/bd/31/e202db9b63bb2851f48d29c01aa27b74c5b7b36bc6c158f80f6443a7dbfa/ast_grep_cli-0.45.1.tar.gz", hash = "sha256:3b214f39554cb6fd51d0fd441eab9427c7dd8bfb12dbff5ef7618369c6a22628", size = 279952, upload-time = "2026-08-07T15:25:10.762Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/5a/5f2261324cab95a3d04c93cde3b33dfb234475509ea8b98c717c681134a0/ast_grep_cli-0.51.4.tar.gz", hash = "sha256:2b45f5aee3da8ea7c7bac8e9660e2403adc96b0679c6490dd0852ac59cd15142", size = 306838, upload-time = "2026-12-12T20:47:22.185Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/63/2f/5db21c7c3c61f758f0cde8ebbc60e5876d026857ca5a1ca41acb9607b18b/ast_grep_cli-0.45.1-py3-none-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:3536a040aed9d95b29af27d2eea0c831a48ee151afa8de2c6a842b9fc75e8c87", size = 16028194, upload-time = "2026-08-07T15:24:51.186Z" },
-    { url = "https://files.pythonhosted.org/packages/86/52/4cd380e4fc56f8fc5e9d6526b6c353c7802d96b78624ecb49dca6cfe6a86/ast_grep_cli-0.45.1-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:befa0add772663a012d42e22bb28483ecb8558d66634fa364efe09a1c7187542", size = 8007620, upload-time = "2026-08-07T15:24:54.375Z" },
-    { url = "https://files.pythonhosted.org/packages/9e/f8/2bb3e74a50e75b41a34d8f6f8e6d42867b088147a15fb7e73f5cb94d7f7f/ast_grep_cli-0.45.1-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:80caab89daefa0ddaf69f59f7838e6ff4480fd35daf6ea273fa3055506e992df", size = 7864976, upload-time = "2026-08-07T15:24:56.366Z" },
-    { url = "https://files.pythonhosted.org/packages/f4/3e/193f347a7add7ba413a0f4169cc8185bd58ba0477e6947a683f4887c4872/ast_grep_cli-0.45.1-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:497810f387e9ab0624f72dd300557fb25a2a49b0429c71472e5d08180f16bdbc", size = 8166938, upload-time = "2026-08-07T15:24:58.593Z" },
-    { url = "https://files.pythonhosted.org/packages/9d/f1/0d04cd5e0a5bdd1c1f1c8f78ec1efab30ad1d585bda207657d125e0613ef/ast_grep_cli-0.45.1-py3-none-win32.whl", hash = "sha256:bfd8aceeb6d6e8623a18a0804d22f9cdc67ad84d7dd1f03c3e8b6a33990189e3", size = 15198061, upload-time = "2026-08-07T15:25:02.014Z" },
-    { url = "https://files.pythonhosted.org/packages/f9/96/5544e348c00381c7526462332dcb56ed1129de3402b0610a100fc683db84/ast_grep_cli-0.45.1-py3-none-win_amd64.whl", hash = "sha256:b3bbcdeb49db5a7942c4687c117c478be8e5eeb4bcfa79851d4154965f6c7402", size = 16177239, upload-time = "2026-08-07T15:25:05.528Z" },
-    { url = "https://files.pythonhosted.org/packages/b7/52/d2644a91e78e876af197a05ff7bd499d2e0c615935f31756ab432cd157df/ast_grep_cli-0.45.1-py3-none-win_arm64.whl", hash = "sha256:0a945ef6495c2ce2e09001e25b81ad14ccbe7afe446467c4d912ac06271c6c13", size = 15566175, upload-time = "2026-08-07T15:25:08.702Z" },
+    { url = "https://files.pythonhosted.org/packages/50/c0/fcda5b59c8aa31f12c3530dadc9a91137de6da27231056ca693ed8c6ad8f/ast_grep_cli-0.51.4-py3-none-macosx_10_12_universal2.macosx_10_12_x86_64.macosx_11_0_arm64.whl", hash = "sha256:098193446ef131615a59f08bdc1f354803785c6b1737f8c6c0fe90bf2e49a0e0", size = 17682430, upload-time = "2026-12-12T20:47:07.372Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/5b/9c92232de2c76a36048299242ded1900cbc1c833e3d57a574a788104baf9/ast_grep_cli-0.51.4-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:681c43ab912324cd964546e1d2a8700358161996113a7e99ecf45814d27a2602", size = 8869664, upload-time = "2026-12-12T20:47:10.121Z" },
+    { url = "https://files.pythonhosted.org/packages/01/48/8e275107cb56a9e9d5bef2f2e7186243c35b411abcd63124a64d7704024c/ast_grep_cli-0.51.4-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:1aca2612eab789613892e9c263457859c4881dc451fba570c2f1129dae019835", size = 8684982, upload-time = "2026-12-12T20:47:11.893Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/6a/79dba4cf1077989cf141d16e11380218379df7dc94069048c52af9f38f44/ast_grep_cli-0.51.4-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:1764ff4a19db1297a047b89c1718c993b2dd04e09b5502e618f886a77c36a50d", size = 9042937, upload-time = "2026-12-12T20:47:14.053Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/20/663b4966a5aef78b3d0fc6cbb46037b56d14c4fe0df1570b9ddd605e3aa1/ast_grep_cli-0.51.4-py3-none-win32.whl", hash = "sha256:2521f1abe99eebbaa1d424431b6b20d46e7cf29679cd19dde47ba11272472e72", size = 17057864, upload-time = "2026-12-12T20:47:15.881Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/d0/e1ee856fc622d5a1c3e84b92ce3f67f3a5237ca5d8db160a1bdb4ff0c268/ast_grep_cli-0.51.4-py3-none-win_amd64.whl", hash = "sha256:375eae583598285cd102c6ccd61fe11515ffe148491c1e6eb98a1b4f17c77209", size = 18182398, upload-time = "2026-12-12T20:47:17.906Z" },
+    { url = "https://files.pythonhosted.org/packages/95/48/28d37481ed915d6be19c14ed76632d423b2c7cb63d8d80674cab0dee1eb0/ast_grep_cli-0.51.4-py3-none-win_arm64.whl", hash = "sha256:a08ebf5105ea4d86e90db0ad6ad11e4a325f2c2e7da4bd44c212809f36f7127d", size = 17417337, upload-time = "2026-12-12T20:47:20.344Z" },
 ]
 
 [[package]]
@@ -28,16 +28,16 @@ wheels = [
 
 [[package]]
 name = "flake8"
-version = "7.3.0"
+version = "7.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mccabe" },
     { name = "pycodestyle" },
     { name = "pyflakes" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9b/af/fbfe3c4b5a657d79e5c47a2827a362f9e1b763336a52f926126aa6dc7123/flake8-7.3.0.tar.gz", hash = "sha256:fe044858146b9fc69b551a4b490d69cf960fcb78ad1edcb84e7fbb1b4a8e3872", size = 48326, upload-time = "2025-06-20T19:31:35.838Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9a/da/b0d00f8c4c676212284edd3cc3d371588ce0e36a349373c3a01e188b5639/flake8-7.5.0.tar.gz", hash = "sha256:0dab7566341aca0d80aa29b5812bdadf256caa6a63e6068e49ac2649918236a4", size = 47811, upload-time = "2026-10-28T20:17:22.128Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9f/56/13ab06b4f93ca7cac71078fbe37fcea175d3216f31f85c3168a6bbd0bb9a/flake8-7.3.0-py2.py3-none-any.whl", hash = "sha256:b9696257b9ce8beb888cdbe31cf885c90d31928fe202be0889a7cdafad32f01e", size = 57922, upload-time = "2025-06-20T19:31:34.425Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/57/a3adc5f380f50ef3d01014cb9d3b8c17b25de9b89def20d559def4fc3c4e/flake8-7.5.0-py2.py3-none-any.whl", hash = "sha256:637ea1a443a78ed6ee461725cdf71ca93bc5cde0abf25436dbebdc3880b4e078", size = 57487, upload-time = "2026-10-28T20:17:21.061Z" },
 ]
 
 [[package]]
@@ -99,20 +99,20 @@ wheels = [
 
 [[package]]
 name = "pycodestyle"
-version = "2.14.0"
+version = "2.15.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/11/e0/abfd2a0d2efe47670df87f3e3a0e2edda42f055053c85361f19c0e2c1ca8/pycodestyle-2.14.0.tar.gz", hash = "sha256:c4b5b517d278089ff9d0abdec919cd97262a3367449ea1c8b49b91529167b783", size = 39472, upload-time = "2025-06-20T18:49:48.75Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/86/df/178e41c9ed0ff33c23b3f3757e4e658c889f9abc5ad76ece6cd607b12e9c/pycodestyle-2.15.0.tar.gz", hash = "sha256:318f5db083869b4c4dad922d0b11124fb27ab181b6730b93371da671e31bd50e", size = 39765, upload-time = "2026-09-22T22:15:34.926Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d7/27/a58ddaf8c588a3ef080db9d0b7e0b97215cee3a45df74f3a94dbbf5c893a/pycodestyle-2.14.0-py2.py3-none-any.whl", hash = "sha256:dd6bf7cb4ee77f8e016f9c8e74a35ddd9f67e1d5fd4184d86c3b98e07099f42d", size = 31594, upload-time = "2025-06-20T18:49:47.491Z" },
+    { url = "https://files.pythonhosted.org/packages/56/e2/480bcdb153feecde4d736b18c908c7eee4846f11d7547d2e0c71499af630/pycodestyle-2.15.0-py2.py3-none-any.whl", hash = "sha256:12fd2f73c7b8ee8845a0431111df8faf4c1a07d6e64e2ee7f0c74014dab14181", size = 31583, upload-time = "2026-09-22T22:15:34.007Z" },
 ]
 
 [[package]]
 name = "pyflakes"
-version = "3.4.0"
+version = "4.1.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/45/dc/fd034dc20b4b264b3d015808458391acbf9df40b1e54750ef175d39180b1/pyflakes-3.4.0.tar.gz", hash = "sha256:b24f96fafb7d2ab0ec5075b7350b3d2d2218eab42003821c06344973d3ea2f58", size = 64669, upload-time = "2025-06-20T18:45:27.834Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9b/43/f4566b992ab97abd18426aeba516a83c7a833230614a2c3f4d3e9d8ff0f0/pyflakes-4.1.0.tar.gz", hash = "sha256:592beb57058eb82eb190fb7514f2081c555c51000b029ff71286a681e6cf2f83", size = 67243, upload-time = "2026-10-28T20:10:02.469Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c2/2f/81d580a0fb83baeb066698975cb14a618bdbed7720678566f1b046a95fe8/pyflakes-3.4.0-py2.py3-none-any.whl", hash = "sha256:f742a7dbd0d9cb9ea41e9a24a918996e8170c799fa528688d40dd582c8265f4f", size = 63551, upload-time = "2025-06-20T18:45:26.937Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/52/98c9a0e4718abe887121279457bc7140115df22d714b7183880eb61e359f/pyflakes-4.1.0-py2.py3-none-any.whl", hash = "sha256:b2e05e6bac8e49b67be2a6ffa63422c60f7193fc72e8180255907b41ec997dc1", size = 66258, upload-time = "2026-10-28T20:10:01.109Z" },
 ]
 
 [[package]]
@@ -214,9 +214,9 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ast-grep-cli", marker = "sys_platform != 'android'", specifier = "==0.45.1" },
-    { name = "flake8", specifier = "==7.3.0" },
-    { name = "pyflakes", specifier = "==3.4.0" },
+    { name = "ast-grep-cli", marker = "sys_platform != 'android'", specifier = "==0.51.4" },
+    { name = "flake8", specifier = "==7.5.0" },
+    { name = "pyflakes", specifier = "==4.1.0" },
 ]
 
 [package.metadata.requires-dev]

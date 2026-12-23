@@ -192,7 +192,7 @@ def test_first_run_fetches_every_engine_upstream_into_the_store(first_doctor, se
     assert fetched == [f"tackbox: fetching {name} {pins[name]['version']} from {pins[name]['source_url']}"
                        for name in ("opengrep", "jscpd", "node")]
     entries = sorted(p.name.rsplit("-", 1)[0] for p in session_store.iterdir() if not p.name.startswith("."))
-    assert entries == ["jscpd-5.0.12", "node-22.18.0", "npm-packages", "opengrep-2.2.0"]
+    assert entries == ["jscpd-5.4.4", "node-22.24.0", "npm-packages", "opengrep-2.2.0"]
     for name in ("opengrep", "jscpd", "node"):
         line = _doctor_line(first_doctor.stdout, name)
         assert line.startswith(f"ok {name}: {pins[name]['version']} at {session_store}")
@@ -366,7 +366,7 @@ def test_hermetic_banner_carries_engines_sha_and_versions(hermetic_venv, fixture
     assert banner is not None, f"no banner on stderr:\n{result.stderr}"
     assert "engines=sha256:" in banner
     assert "opengrep=2.2.0" in banner
-    assert "node=22.18.0" in banner
+    assert "node=22.24.0" in banner
     assert "eslint=" in banner and "eslint=?" not in banner
     assert "markdownlint=" in banner and "markdownlint=?" not in banner
 
@@ -404,12 +404,12 @@ def test_the_opt_in_lints_with_installed_tools_and_names_each_version(
     assert result.returncode == 1, result.stdout + result.stderr
     # The fixture has no suppression marker, so lint never needs ast-grep; doctor does.
     doctor = _run([str(_tackbox(hermetic_venv)), "doctor"], cwd=fixture_repo, env=env)
-    for name, version, output in (("opengrep", "2.2.0", result.stderr), ("jscpd", "5.0.12", result.stderr),
+    for name, version, output in (("opengrep", "2.2.0", result.stderr), ("jscpd", "5.4.4", result.stderr),
                                   ("ast-grep", engines.AST_GREP_VERSION, doctor.stderr)):
         found = _child_which(name, env, fixture_repo)
         assert f"tackbox: TACKBOX_USE_INSTALLED: {name} {version} at {found} matches the pin" in output
     node = engines.probe_version(Path(_child_which("node", env, fixture_repo)))
-    note = "matches the pin" if node == "22.18.0" else "differs from the pinned 22.18.0"
+    note = "matches the pin" if node == "22.24.0" else "differs from the pinned 22.24.0"
     assert f"tackbox: TACKBOX_USE_INSTALLED: node {node} at {_child_which('node', env, fixture_repo)} {note}" \
         in result.stderr
     issues = json.loads(report.read_text(encoding="utf-8"))

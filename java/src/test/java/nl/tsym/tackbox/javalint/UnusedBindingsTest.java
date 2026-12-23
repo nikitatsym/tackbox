@@ -72,6 +72,23 @@ class UnusedBindingsTest {
     }
 
     @Test
+    void unresolvedReferenceUsesOnlyTheMethodOfTheClassItNames() {
+        String source = "import missing.Box; import missing.Node;\n"
+                + "final class Outer {\n"
+                + "  private static int size(Node n) { return 1; }\n"
+                + "  private static int dead(Node n) { return 2; }\n"
+                + "  static final class Nested {\n"
+                + "    private static int size(Node n) { return 3; }\n"
+                + "    Object sizes(Box box) { return box.map(Outer::size); }\n"
+                + "  }\n"
+                + "  static final class Other {\n"
+                + "    private static int size(Node n) { return 4; }\n"
+                + "  }\n}";
+        assertEquals(List.of("JV013:4", "JV013:6", "JV013:10"), Javalint.analyze("Outer.java", source).stream()
+                .map(f -> f.rule() + ":" + f.line()).toList());
+    }
+
+    @Test
     void resolvedJdkCallDoesNotHideDeadOverload() {
         String source = "class S {\n"
                 + " private int over(String value) { return 1; }\n"

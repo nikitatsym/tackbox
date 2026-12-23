@@ -1,6 +1,5 @@
 package nl.tsym.tackbox.javalint.rules;
 
-import com.github.javaparser.Position;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
@@ -27,16 +26,9 @@ public final class ThrowableRule {
     public List<Finding> check(String file, CompilationUnit cu, MarkerIndex markers) {
         List<Finding> out = new ArrayList<>();
         for (CatchClause cc : cu.findAll(CatchClause.class)) {
-            if (!catchesThrowableOrError(cc)) {
-                continue;
+            if (catchesThrowableOrError(cc) && !Frame.scan(cc.getBody()).hasThrow) {
+                out.add(Markers.finding(ID, file, cc, MESSAGE, markers, cc));
             }
-            Frame f = Frame.scan(cc.getBody());
-            if (f.hasThrow) {
-                continue;
-            }
-            Position p = cc.getBegin().orElseThrow();
-            out.add(new Finding(ID, file, p.line, p.column, p.line, p.column,
-                    MESSAGE + Markers.deadNoReportHint(markers, cc), Markers.noReportAbove(markers, cc)));
         }
         return out;
     }

@@ -1,6 +1,5 @@
 package nl.tsym.tackbox.javalint.rules;
 
-import com.github.javaparser.Position;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -37,12 +36,9 @@ public final class ChainRule {
             String caught = cc.getParameter().getNameAsString();
             Frame f = Frame.scan(cc.getBody());
             for (ThrowStmt ts : f.throwsStmts) {
-                if (!dropsCause(f, ts, caught)) {
-                    continue;
+                if (dropsCause(f, ts, caught)) {
+                    out.add(Markers.finding(ID, file, ts, MESSAGE, markers, cc));
                 }
-                Position p = ts.getBegin().orElseThrow();
-                out.add(new Finding(ID, file, p.line, p.column, p.line, p.column,
-                        MESSAGE + Markers.deadNoReportHint(markers, cc), Markers.noReportAbove(markers, cc)));
             }
         }
         return out;

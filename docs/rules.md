@@ -44,9 +44,10 @@ Duplication is checked across Go, Python, Java, and the JS family (`.js`,
 `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.svelte`); Markdown is excluded,
 since prose repetition is not a defect.
 
-- **DUP001** flags a duplicated block - a clone of at least 50 tokens.
-  Both ends are reported, each a finding at its own site, naming the
-  counterpart block and the token count.
+- **DUP001** flags a duplicated block - a clone of at least 50 tokens
+  that spans at least 5 lines; its first and last lines may match only
+  in part. Both ends are reported, each a finding at its own site,
+  naming the counterpart block and the token count.
 - **DUP002** flags a native `jscpd:ignore` marker. That channel would
   bypass the gated suppression below, so its presence alone is a
   finding; remove it.

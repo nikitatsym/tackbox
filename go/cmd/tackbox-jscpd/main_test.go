@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -37,11 +36,6 @@ func mkSpanReport(format, fileA string, aStart, aEnd int, fileB string, bStart, 
 // mkReport is the go-format shorthand (end = start+3, arbitrary but stable).
 func mkReport(fileA string, lineA int, fileB string, lineB int) []byte {
 	return mkSpanReport("go", fileA, lineA, lineA+3, fileB, lineB, lineB+3)
-}
-
-func jsonEscapedPath(path string) string {
-	quoted, _ := json.Marshal(path)
-	return string(quoted[1 : len(quoted)-1])
 }
 
 // writeSrc writes a source file whose clone body starts at line `start`; the
@@ -114,6 +108,32 @@ func emitZonesTo(t *testing.T, cwd string, rep []byte, zones callableZones, mach
 	return buf.String(), n
 }
 
+// mustEmitPair emits an unmarked clone of a.go:5 and b.go:8 and checks that both
+// endpoints survive.
+func mustEmitPair(t *testing.T, machine bool) string {
+	t.Helper()
+	dir := t.TempDir()
+	a := writeSrc(t, dir, "a.go", 5, nil)
+	b := writeSrc(t, dir, "b.go", 8, nil)
+	out, n := emitTo(t, dir, mkReport(a, 5, b, 8), machine)
+	if n != 2 {
+		t.Fatalf("expected 2 surviving endpoints, got %d\n%s", n, out)
+	}
+	return out
+}
+
+// markedHeaderPair writes a.go and b.go with callable-header zones around a.go:5
+// and b.go:8 and a dup-ok marker above the first.
+func markedHeaderPair(t *testing.T, dir string) (a, b string, zones callableZones) {
+	t.Helper()
+	a = writeSrc(t, dir, "a.go", 5, []string{"// dup-ok: shared callable contract"})
+	b = writeSrc(t, dir, "b.go", 8, nil)
+	return a, b, callableZones{
+		"a.go": {broadZone(4, 10)},
+		"b.go": {broadZone(7, 13)},
+	}
+}
+
 func broadZone(startLine, endLine int) callableZone {
 	return callableZone{
 		Start: zonePoint{Line: startLine - 1, Column: 0},
@@ -148,13 +168,7 @@ func mustSingleFinding(t *testing.T, dir string, raw []byte, zones callableZones
 }
 
 func TestMachineBothEndpointsReported(t *testing.T) {
-	dir := t.TempDir()
-	a := writeSrc(t, dir, "a.go", 5, nil)
-	b := writeSrc(t, dir, "b.go", 8, nil)
-	out, n := emitTo(t, dir, mkReport(a, 5, b, 8), true)
-	if n != 2 {
-		t.Fatalf("expected 2 surviving endpoints, got %d\n%s", n, out)
-	}
+	out := mustEmitPair(t, true)
 	fs := parseNDJSON(t, out)
 	if len(fs) != 2 {
 		t.Fatalf("expected 2 NDJSON lines, got %d: %s", len(fs), out)
@@ -315,13 +329,7 @@ func TestDupOkTrailingCommentNotStandalone(t *testing.T) {
 }
 
 func TestHumanSummaryShowsBothEndpoints(t *testing.T) {
-	dir := t.TempDir()
-	a := writeSrc(t, dir, "a.go", 5, nil)
-	b := writeSrc(t, dir, "b.go", 8, nil)
-	out, n := emitTo(t, dir, mkReport(a, 5, b, 8), false)
-	if n != 2 {
-		t.Fatalf("expected 2 survivors, got %d", n)
-	}
+	out := mustEmitPair(t, false)
 	if !strings.Contains(out, "a.go:5-8") || !strings.Contains(out, "b.go:8-11") {
 		t.Fatalf("human summary missing endpoints: %q", out)
 	}
@@ -333,33 +341,6 @@ func TestHumanSummaryShowsBothEndpoints(t *testing.T) {
 func TestReadReportMissingIsError(t *testing.T) {
 	if _, err := readReport(filepath.Join(t.TempDir(), "absent.json")); err == nil {
 		t.Fatal("missing report must error, not parse to empty")
-	}
-}
-
-// jscpd names SFC sub-blocks as virtual files (`X.svelte:css`) with real-file
-// line numbers; readReport must resolve them so dup-ok lookup reads the disk.
-func TestReadReportResolvesVirtualSFCNames(t *testing.T) {
-	dir := t.TempDir()
-	a := writeSrc(t, dir, "A.svelte", 5, []string{"// dup-ok: shared palette, extraction tracked"})
-	b := writeSrc(t, dir, "B.svelte", 5, nil)
-	repFile := filepath.Join(t.TempDir(), "jscpd-report.json")
-	rep0 := mkSpanReport("css", a+":css", 5, 8, b+":css", 5, 8)
-	if err := os.WriteFile(repFile, rep0, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rep, err := readReport(repFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rep.Duplicates[0].FirstFile.Name != a || rep.Duplicates[0].SecondFile.Name != b {
-		t.Fatalf("virtual names not resolved to real files: %+v", rep.Duplicates[0])
-	}
-	var buf strings.Builder
-	if _, err := emit(rep, nil, newFileLines(), dir, false, &buf); err != nil {
-		t.Fatalf("emit over resolved names: %v", err)
-	}
-	if !strings.Contains(buf.String(), "A.svelte") || strings.Contains(buf.String(), ":css") {
-		t.Fatalf("output should carry the real path: %q", buf.String())
 	}
 }
 
@@ -382,44 +363,6 @@ func TestReadReportMissingOrNullDuplicatesIsError(t *testing.T) {
 		if _, err := readReport(p); err == nil {
 			t.Fatalf("raw report %s must fail loudly", raw)
 		}
-	}
-}
-
-func TestSvelteRawFixtureMapsVirtualNamesToPhysicalFiles(t *testing.T) {
-	raw, err := os.ReadFile("testdata/svelte-virtual-report.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	a := filepath.Join(dir, "A.svelte")
-	b := filepath.Join(dir, "B.svelte")
-	if err := os.WriteFile(a, []byte("<script>const a = () => 1;</script>\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(b, []byte("<script>const b = () => 1;</script>\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	raw = bytes.ReplaceAll(raw, []byte(`src/A.svelte`), []byte(jsonEscapedPath(a)))
-	raw = bytes.ReplaceAll(raw, []byte(`src/B.svelte`), []byte(jsonEscapedPath(b)))
-	report := filepath.Join(t.TempDir(), "jscpd-report.json")
-	if err := os.WriteFile(report, raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rep, err := readReport(report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rep.Duplicates[0].FirstFile.Name != a || rep.Duplicates[0].SecondFile.Name != b {
-		t.Fatalf("virtual Svelte endpoints were not physicalized: %+v", rep.Duplicates[0])
-	}
-	zones := callableZones{
-		"A.svelte": {broadZone(3, 10)},
-		"B.svelte": {broadZone(4, 11)},
-	}
-	var out strings.Builder
-	n, err := emit(rep, zones, newFileLines(), dir, true, &out)
-	if err != nil || n != 0 || out.Len() != 0 {
-		t.Fatalf("physical Svelte zones must filter the pair: n=%d err=%v out=%q", n, err, out.String())
 	}
 }
 
@@ -634,12 +577,7 @@ func TestEmptyReportNeedsNoCallableZones(t *testing.T) {
 
 func TestRedundantMarkerEmitsOneDUP003(t *testing.T) {
 	dir := t.TempDir()
-	a := writeSrc(t, dir, "a.go", 5, []string{"// dup-ok: shared callable contract"})
-	b := writeSrc(t, dir, "b.go", 8, nil)
-	zones := callableZones{
-		"a.go": {broadZone(4, 10)},
-		"b.go": {broadZone(7, 13)},
-	}
+	a, b, zones := markedHeaderPair(t, dir)
 	finding := mustSingleFinding(t, dir, mkReport(a, 5, b, 8), zones, "DUP003")
 	if finding.File != "a.go" || finding.Line != 4 {
 		t.Fatalf("want DUP003 at marker, got %+v", finding)
@@ -651,17 +589,12 @@ func TestRedundantMarkerEmitsOneDUP003(t *testing.T) {
 
 func TestMarkerSharedWithSurvivingEndpointIsNotDUP003(t *testing.T) {
 	dir := t.TempDir()
-	a := writeSrc(t, dir, "a.go", 5, []string{"// dup-ok: shared callable contract"})
-	b := writeSrc(t, dir, "b.go", 8, nil)
+	a, b, zones := markedHeaderPair(t, dir)
 	c := writeSrc(t, dir, "c.go", 8, nil)
 	auto := mustReport(t, mkReport(a, 5, b, 8))
 	survivor := mustReport(t, mkReport(a, 5, c, 8))
 	auto.Duplicates = append(auto.Duplicates, survivor.Duplicates...)
 	raw, _ := json.Marshal(auto)
-	zones := callableZones{
-		"a.go": {broadZone(4, 10)},
-		"b.go": {broadZone(7, 13)},
-	}
 	finding := mustSingleFinding(t, dir, raw, zones, "DUP001")
 	if finding.File != "c.go" {
 		t.Fatalf("shared marker must stay valid for survivor: %+v", finding)
@@ -670,15 +603,10 @@ func TestMarkerSharedWithSurvivingEndpointIsNotDUP003(t *testing.T) {
 
 func TestMarkerSeenOnMultipleAutoDroppedEndpointsEmitsOneDUP003(t *testing.T) {
 	dir := t.TempDir()
-	a := writeSrc(t, dir, "a.go", 5, []string{"// dup-ok: shared callable contract"})
-	b := writeSrc(t, dir, "b.go", 8, nil)
+	a, b, zones := markedHeaderPair(t, dir)
 	rep := mustReport(t, mkReport(a, 5, b, 8))
 	rep.Duplicates = append(rep.Duplicates, rep.Duplicates[0])
 	raw, _ := json.Marshal(rep)
-	zones := callableZones{
-		"a.go": {broadZone(4, 10)},
-		"b.go": {broadZone(7, 13)},
-	}
 	mustSingleFinding(t, dir, raw, zones, "DUP003")
 }
 
@@ -753,7 +681,7 @@ func TestMachineFindingFilesUsePosixSeparators(t *testing.T) {
 	})
 }
 
-// jscpd 5.0.12 names every Windows endpoint in extended-length form
+// jscpd 5.4.4 names every Windows endpoint in extended-length form
 // (\\?\C:\...); filepath.Rel cannot relativize that against the plain cwd, so
 // the whole absolute path would ride into the machine finding.
 func TestExtendedLengthEndpointNamesBecomeRepoRelative(t *testing.T) {

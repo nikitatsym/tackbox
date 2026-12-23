@@ -65,6 +65,17 @@ func manyFakePaths(minBytes int) []string {
 	return paths
 }
 
+// writeTargetList lists paths for --paths-from in a fresh repo with no .semgrepignore.
+func writeTargetList(t *testing.T, paths []string) (repo, listFile string) {
+	t.Helper()
+	repo = makeRepo(t)
+	listFile = filepath.Join(repo, "list.txt")
+	if err := os.WriteFile(listFile, []byte(strings.Join(paths, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return repo, listFile
+}
+
 func TestInnerSpawnChunksHugeTargetSet(t *testing.T) {
 	bin := buildOpengrepWrapper(t)
 	stubDir := writeOpengrepStub(t)
@@ -78,11 +89,7 @@ func TestInnerSpawnChunksHugeTargetSet(t *testing.T) {
 		t.Fatalf("path bytes %d did not exceed 1 MiB", total)
 	}
 
-	repo := makeRepo(t) // clean cwd (no .semgrepignore)
-	listFile := filepath.Join(repo, "list.txt")
-	if err := os.WriteFile(listFile, []byte(strings.Join(paths, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	repo, listFile := writeTargetList(t, paths)
 	record := filepath.Join(t.TempDir(), "targets.txt")
 
 	cmd := exec.Command(bin, "--opengrep", stubExe(stubDir), "--paths-from", listFile)
@@ -161,11 +168,7 @@ func TestMachineFindingsMergeAcrossBatches(t *testing.T) {
 	// small enough to stay fast; the merge, not ARG_MAX, is under test here.
 	paths := manyFakePaths(300 * 1024)
 
-	repo := makeRepo(t)
-	listFile := filepath.Join(repo, "list.txt")
-	if err := os.WriteFile(listFile, []byte(strings.Join(paths, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	repo, listFile := writeTargetList(t, paths)
 
 	cmd := exec.Command(bin, "--machine", "--opengrep", stubExe(stubDir), "--paths-from", listFile)
 	cmd.Dir = repo

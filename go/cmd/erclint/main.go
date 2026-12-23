@@ -108,14 +108,7 @@ func emitSuppressed(pass *analysis.Pass, diagnostic analysis.Diagnostic, marker 
 		"marker_kind": marker.Kind.String(),
 		"marker_line": pass.Fset.Position(marker.Pos).Line,
 	}
-	outputMu.Lock()
-	defer outputMu.Unlock()
-	if err := json.NewEncoder(os.Stdout).Encode(map[string]interface{}{
-		pass.Pkg.Path(): map[string]interface{}{pass.Analyzer.Name: []interface{}{finding}},
-	}); err != nil {
-		report.Error(context.Background(), "write suppressed finding", err, nil, "erclint.output")
-		os.Exit(2)
-	}
+	writeJSON(pass, pass.Analyzer.Name, finding)
 }
 
 func emitUnusedParams(pass *analysis.Pass, variant string, diagnostic *analysis.Diagnostic) {
@@ -127,12 +120,16 @@ func emitUnusedParams(pass *analysis.Pass, variant string, diagnostic *analysis.
 		item["end"] = pass.Fset.Position(diagnostic.End).String()
 		item["message"] = diagnostic.Message
 	}
+	writeJSON(pass, "unusedparams", item)
+}
+
+func writeJSON(pass *analysis.Pass, analyzer string, item map[string]interface{}) {
 	outputMu.Lock()
 	defer outputMu.Unlock()
 	if err := json.NewEncoder(os.Stdout).Encode(map[string]interface{}{
-		pass.Pkg.Path(): map[string]interface{}{"unusedparams": []interface{}{item}},
+		pass.Pkg.Path(): map[string]interface{}{analyzer: []interface{}{item}},
 	}); err != nil {
-		report.Error(context.Background(), "write parameter finding", err, nil, "erclint.output")
+		report.Error(context.Background(), "write JSON output", err, map[string]string{"analyzer": analyzer}, "erclint.output")
 		os.Exit(2)
 	}
 }

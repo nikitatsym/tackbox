@@ -514,8 +514,8 @@ yet named scopes - file scope is the coarse address.
 Rules affected: none. The tooling decision behind D014's scope
 resolution.
 
-Decision: scope outlines come from ast-grep 0.45.1. Host wheels depend on
-`ast-grep-cli==0.45.1`; Android bundles the same version built from its pinned
+Decision: scope outlines come from ast-grep 0.51.4. Host wheels depend on
+`ast-grep-cli==0.51.4`; Android bundles the same version built from its pinned
 crate because ast-grep-cli publishes no Android wheel. The canonical
 executable is `ast-grep`, never the `sg` alias, which conflicts with the Linux
 setgroups utility. It is invoked as a subprocess with `--json`
@@ -943,12 +943,16 @@ documented in the [Go reference](../go/README.md#unused-declarations-erc010).
 PMD retains framework and serialization exemptions and resolves only JDK
 classes, not javalint's bundled libraries. Without a consumer classpath,
 unused type and static wildcard imports are not diagnosed, but duplicate
-and redundant imports are checked. JV013 keeps a private overload only when
-its declaring class has another same-name method and the file contains a
-same-name, matching-arity call whose PMD overload resolution failed or whose
-argument type is unresolved. A dead overload can remain undiagnosed around
-such uncertain calls; fully resolved calls do not hide dead overloads. None
-of these checks proves reflective reachability.
+and redundant imports are checked. JV013 does not report a method in two
+uncertain cases. A private overload is kept when its declaring class has
+another same-name method and the file contains a same-name, matching-arity call
+whose PMD overload resolution failed or whose argument type is unresolved. When
+PMD cannot resolve a method reference such as `Outer::method`, the methods of
+that name declared in the class the reference names are kept, wherever the
+reference stands; stock PMD keeps them only when that class directly encloses
+the reference ([pmd#7579](https://github.com/pmd/pmd/issues/7579)). A dead
+method can remain undiagnosed around such uncertain uses; fully resolved uses do
+not hide dead methods. None of these checks proves reflective reachability.
 
 The [hook contract](../docs/agent-hook.md) and [D020](#d020---hooks-enforce-session-debt-not-existing-tree-debt-2026-12-18)
 define diff-scoped presentation. Pure deletions and whole-file writes lint
@@ -1086,7 +1090,7 @@ with its DLLs), jscpd from its npm platform package, the npm packages of
 `engines/vendor/package-lock.json` through `npm ci --ignore-scripts`, and
 ast-grep through upstream's `ast-grep-cli` wheel. Runtimes and toolchains
 come from the system when they fit: a PATH Node.js in
-`^20.19.0 || ^22.13.0 || >=24.0.0` runs the npm packages, else the pinned
+`^22.18.0 || >=24.0.0` runs the npm packages, else the pinned
 nodejs.org build is fetched like an engine; installing the packages uses the
 npm beside the chosen Node.js or on PATH, else that build's npm. Where
 upstream ships no build for a platform (Android: Node.js, jscpd, ast-grep),

@@ -197,6 +197,19 @@ def test_jscpd_preparation_runs_once_and_zero_clone_skips_ast(
     assert "--callable-zones" not in argv
 
 
+def test_jscpd_clone_limits_do_not_rely_on_its_defaults(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        engines.subprocess, "run", _fake_jscpd_run({"duplicates": []}, calls, [])
+    )
+    engines._prepare_jscpd_argv(
+        Path("/wrapper"), Path("/jscpd"), tmp_path, ["a.py"], tmp_path
+    )
+    (argv,) = calls
+    assert _after(argv, "--min-tokens") == "50"
+    assert _after(argv, "--min-lines") == "5"
+
+
 def test_jscpd_preparation_parses_only_unique_physical_endpoint_files(
     monkeypatch, tmp_path
 ):
@@ -208,11 +221,11 @@ def test_jscpd_preparation_parses_only_unique_physical_endpoint_files(
         "duplicates": [
             {
                 "firstFile": _endpoint(str(a)),
-                "secondFile": _endpoint(str(b) + ":script"),
+                "secondFile": _endpoint(str(b)),
             },
             {
                 "firstFile": _endpoint(str(a)),
-                "secondFile": _endpoint(str(b) + ":script"),
+                "secondFile": _endpoint(str(b)),
             },
         ]
     }

@@ -1,8 +1,11 @@
 package nl.tsym.tackbox.javalint.rules;
 
+import com.github.javaparser.Position;
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.CatchClause;
 import com.github.javaparser.ast.stmt.Statement;
+import nl.tsym.tackbox.javalint.Finding;
 import nl.tsym.tackbox.javalint.Marker;
 import nl.tsym.tackbox.javalint.MarkerIndex;
 
@@ -15,6 +18,13 @@ import nl.tsym.tackbox.javalint.MarkerIndex;
 final class Markers {
 
     private Markers() {}
+
+    /** A finding at `at` that a no-report above the catch suppresses. */
+    static Finding finding(String id, String file, Node at, String message, MarkerIndex idx, CatchClause cc) {
+        Position p = at.getBegin().orElseThrow();
+        return new Finding(id, file, p.line, p.column, p.line, p.column,
+                message + deadNoReportHint(idx, cc), noReportAbove(idx, cc));
+    }
 
     /** Hint for a no-report near the catch that suppresses nothing: dead
      *  (trailing `try {`, the catch line, or a body statement; empty-reason in

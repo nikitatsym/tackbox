@@ -288,7 +288,7 @@ window, per-name panic keys, and per-capture scope isolation.
 
 Both modules are ESM and ship TypeScript declarations. A CommonJS consumer
 `require()`s the same module (Node `require(esm)`, unflagged from Node
-20.19 / 22.12; bundlers resolve it themselves), so a mixed ESM/CJS app
+22.12; bundlers resolve it themselves), so a mixed ESM/CJS app
 shares one module instance and one rate window. The SDK is an optional peer
 dependency: install the one your variant imports next to `tackbox`.
 

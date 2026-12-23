@@ -10,7 +10,6 @@ Fixture files are generated inline (not stored as files under
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import sys
@@ -18,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from _fixtures import PY_ONE_PER_RULE
+from conftest import tackbox_env
 
 
 GO_MOD = """module tackboxfixture
@@ -192,20 +192,17 @@ def _commit_fixture(root: Path) -> None:
     _git(root, "commit", "-q", "-m", "fixture")
 
 
-def _run_tackbox(fixture_repo: Path, *extra: str) -> subprocess.CompletedProcess:
+def _run_tackbox(repo: Path, scope: str = ".") -> subprocess.CompletedProcess:
     """Invoke the CLI in a subprocess so we exercise the real entrypoint.
 
     `--no-cache` keeps these golden tests deterministic across pytest runs -
     step 4's cache would otherwise skip engines with stable-clean units
     (e.g. opengrep on pkg/swallow.go in the scoped test).
     """
-    tackbox_root = Path(__file__).resolve().parents[2]
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(tackbox_root / "py")
     return subprocess.run(
-        [sys.executable, "-m", "tackbox.cli", "lint", ".", "--no-cache", *extra],
-        cwd=fixture_repo,
-        env=env,
+        [sys.executable, "-m", "tackbox.cli", "lint", scope, "--no-cache"],
+        cwd=repo,
+        env=tackbox_env(),
         capture_output=True,
         text=True,
     )
@@ -330,31 +327,13 @@ def test_engine_sections_appear_in_alphabetical_order(fixture_repo):
 
 def test_scope_matching_no_files_is_error(fixture_repo):
     """Carry-forward from handover #3: never silently succeed on empty scope."""
-    tackbox_root = Path(__file__).resolve().parents[2]
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(tackbox_root / "py")
-    result = subprocess.run(
-        [sys.executable, "-m", "tackbox.cli", "lint", "does-not-exist"],
-        cwd=fixture_repo,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    result = _run_tackbox(fixture_repo, "does-not-exist")
     assert result.returncode == 2
     assert "matched no files" in result.stderr
 
 
 def test_pathspec_magic_scope_rejected(fixture_repo):
-    tackbox_root = Path(__file__).resolve().parents[2]
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(tackbox_root / "py")
-    result = subprocess.run(
-        [sys.executable, "-m", "tackbox.cli", "lint", "*.go"],
-        cwd=fixture_repo,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    result = _run_tackbox(fixture_repo, "*.go")
     assert result.returncode == 2
     assert "glob" in result.stderr.lower() or "pathspec" in result.stderr.lower()
 
@@ -367,16 +346,7 @@ def test_scoped_go_only_run_promotes_erclint_findings(fixture_repo):
     jscpd (no intra-file clone) find nothing, so the nonzero aggregate must
     come from erclint promotion.
     """
-    tackbox_root = Path(__file__).resolve().parents[2]
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(tackbox_root / "py")
-    result = subprocess.run(
-        [sys.executable, "-m", "tackbox.cli", "lint", "pkg/swallow.go", "--no-cache"],
-        cwd=fixture_repo,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    result = _run_tackbox(fixture_repo, "pkg/swallow.go")
     sections = _split_engine_sections(result.stdout)
     # eslint / mdlint dropped: no matching files in scope.
     assert set(sections) == {"erclint", "erclint-opengrep", "tackbox-jscpd"}

@@ -4,10 +4,10 @@
       "wheel_plat": "manylinux_2_28_x86_64",
       "tools": {
         "node": {
-          "version": "22.18.0",
-          "source_url": "https://nodejs.org/dist/v22.18.0/node-v22.18.0-linux-x64.tar.xz",
-          "archive_sha256": "c1bfeecf1d7404fa74728f9db72e697decbd8119ccc6f5a294d795756dfcfca7",
-          "archive_root": "node-v22.18.0-linux-x64",
+          "version": "22.24.0",
+          "source_url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz",
+          "archive_sha256": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+          "archive_root": "node-v22.24.0-linux-x64",
           "bin_name": "bin/node",
           "npm_cli": "lib/node_modules/npm/bin/npm-cli.js"
         },
@@ -18,9 +18,9 @@
           "bin_name": "opengrep"
         },
         "jscpd": {
-          "version": "5.0.12",
-          "source_url": "https://registry.npmjs.org/jscpd-linux-x64-gnu/-/jscpd-linux-x64-gnu-5.0.12.tgz",
-          "archive_sha256": "4ad8cee7d9fda21e7682dca6c8260d8d9ca7b787fa13e4e5ee267915a5d115b1",
+          "version": "5.4.4",
+          "source_url": "https://registry.npmjs.org/jscpd-linux-x64-gnu/-/jscpd-linux-x64-gnu-5.4.4.tgz",
+          "archive_sha256": "33a0217292e4e8162ed13a97e7c90d11aba9675dd528a07e80323bb71e3280cf",
           "archive_member": "package/bin/jscpd",
           "bin_name": "jscpd"
         }
@@ -30,10 +30,10 @@
       "wheel_plat": "manylinux_2_28_aarch64",
       "tools": {
         "node": {
-          "version": "22.18.0",
-          "source_url": "https://nodejs.org/dist/v22.18.0/node-v22.18.0-linux-arm64.tar.xz",
-          "archive_sha256": "04fca1b9afecf375f26b41d65d52aa1703a621abea5a8948c7d1e351e85edade",
-          "archive_root": "node-v22.18.0-linux-arm64",
+          "version": "22.24.0",
+          "source_url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-arm64.tar.xz",
+          "archive_sha256": "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152",
+          "archive_root": "node-v22.24.0-linux-arm64",
           "bin_name": "bin/node",
           "npm_cli": "lib/node_modules/npm/bin/npm-cli.js"
         },
@@ -44,9 +44,9 @@
           "bin_name": "opengrep"
         },
         "jscpd": {
-          "version": "5.0.12",
-          "source_url": "https://registry.npmjs.org/jscpd-linux-arm64-gnu/-/jscpd-linux-arm64-gnu-5.0.12.tgz",
-          "archive_sha256": "33ae6b629b64bdd3776f7663a3891fbad78cada8bbfe1b5a449eb2951b22e86b",
+          "version": "5.4.4",
+          "source_url": "https://registry.npmjs.org/jscpd-linux-arm64-gnu/-/jscpd-linux-arm64-gnu-5.4.4.tgz",
+          "archive_sha256": "9dd97b5bc531cd3617e71a75c940d291f8e874498caaefe6a17935e38d854e71",
           "archive_member": "package/bin/jscpd",
           "bin_name": "jscpd"
         }
@@ -56,10 +56,10 @@
       "wheel_plat": "macosx_15_0_arm64",
       "tools": {
         "node": {
-          "version": "22.18.0",
-          "source_url": "https://nodejs.org/dist/v22.18.0/node-v22.18.0-darwin-arm64.tar.xz",
-          "archive_sha256": "6616f388e127c858989fc7fa92879cdb20d2a5d446adbfdca6ee4feb385bfa8a",
-          "archive_root": "node-v22.18.0-darwin-arm64",
+          "version": "22.24.0",
+          "source_url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-arm64.tar.xz",
+          "archive_sha256": "f9ae3f7a1f6b2824904a30a5c9bb0b9cd9ef0d8fbc1f1c9545adaa5bc8f071b8",
+          "archive_root": "node-v22.24.0-darwin-arm64",
           "bin_name": "bin/node",
           "npm_cli": "lib/node_modules/npm/bin/npm-cli.js"
         },
@@ -70,9 +70,9 @@
           "bin_name": "opengrep"
         },
         "jscpd": {
-          "version": "5.0.12",
-          "source_url": "https://registry.npmjs.org/jscpd-darwin-arm64/-/jscpd-darwin-arm64-5.0.12.tgz",
-          "archive_sha256": "0ea8cf4e76ede4f2d0d139d1bff5164d28926ca263b39b27c8fe411f0e43e773",
+          "version": "5.4.4",
+          "source_url": "https://registry.npmjs.org/jscpd-darwin-arm64/-/jscpd-darwin-arm64-5.4.4.tgz",
+          "archive_sha256": "4b3490cbb0ea42731e814dc3483e5e272fd3858128854d8db635f2fe4afa25fc",
           "archive_member": "package/bin/jscpd",
           "bin_name": "jscpd"
         }
@@ -82,10 +82,10 @@
       "wheel_plat": "win_amd64",
       "tools": {
         "node": {
-          "version": "22.18.0",
-          "source_url": "https://nodejs.org/dist/v22.18.0/node-v22.18.0-win-x64.zip",
-          "archive_sha256": "c95d8a7e1c99e669cc08c9f1176e068c1f50847c37908fcb8c35b62482366511",
-          "archive_root": "node-v22.18.0-win-x64",
+          "version": "22.24.0",
+          "source_url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip",
+          "archive_sha256": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366",
+          "archive_root": "node-v22.24.0-win-x64",
           "bin_name": "node.exe",
           "npm_cli": "node_modules/npm/bin/npm-cli.js"
         },
@@ -105,9 +105,9 @@
           "bin_name": "opengrep.exe"
         },
         "jscpd": {
-          "version": "5.0.12",
-          "source_url": "https://registry.npmjs.org/jscpd-windows-x64-msvc/-/jscpd-windows-x64-msvc-5.0.12.tgz",
-          "archive_sha256": "533ddd999a82dee61aec109ac37354f9fb72764bbd3b7c23dcdae3d887c183dc",
+          "version": "5.4.4",
+          "source_url": "https://registry.npmjs.org/jscpd-windows-x64-msvc/-/jscpd-windows-x64-msvc-5.4.4.tgz",
+          "archive_sha256": "b85d9c0e6ba0ba9be60c88d71d5582d415b0e51bf9054817b6a8a45c516ac7d1",
           "archive_member": "package/bin/jscpd.exe",
           "bin_name": "jscpd.exe"
         }
@@ -123,16 +123,16 @@
           "bin_name": "opengrep"
         },
         "jscpd": {
-          "version": "5.0.12",
-          "source_url": "https://static.crates.io/crates/jscpd/jscpd-5.0.12.crate",
-          "archive_sha256": "c14d370af459c1b87340898f066d53cb8a830480ac39ac8562aa250bcc43ff03",
+          "version": "5.4.4",
+          "source_url": "https://static.crates.io/crates/jscpd/jscpd-5.4.4.crate",
+          "archive_sha256": "b79e9c99ed7f2871c2790e14a68760ae5bf03c99bd5ab00c25c2325696ed8cef",
           "cargo_bin": "jscpd",
           "bin_name": "jscpd"
         },
         "ast-grep": {
-          "version": "0.45.1",
-          "source_url": "https://static.crates.io/crates/ast-grep/ast-grep-0.45.1.crate",
-          "archive_sha256": "b817abaee1c828ffafd913de4f3c17beedf62a994ff62e0735abd9c33932b497",
+          "version": "0.51.4",
+          "source_url": "https://static.crates.io/crates/ast-grep/ast-grep-0.51.4.crate",
+          "archive_sha256": "eac52e69c58e198e14ec64e3828cdfbce166e18ed1f9f3bac3744814a31463c9",
           "cargo_bin": "ast-grep",
           "bin_name": "ast-grep"
         }

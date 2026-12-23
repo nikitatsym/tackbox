@@ -24,7 +24,7 @@ Android, where it has no wheel.
 | ESLint, markdownlint and their parsers | `npm ci --ignore-scripts` of the pinned lockfile from the npm registry, run by the npm beside the chosen Node.js or on PATH, else by the nodejs.org build's npm | the same, with Termux's `npm` package |
 | ast-grep | the `ast-grep-cli` wheel from PyPI, installed with tackbox | the crates.io crate, built with the system Rust toolchain |
 
-A Node.js fits when its version is in `^20.19.0 || ^22.13.0 || >=24.0.0`, the
+A Node.js fits when its version is in `^22.18.0 || >=24.0.0`, the
 range every pinned npm package supports. A fitting Node.js without npm still
 runs the packages; only their first install fetches the nodejs.org build for
 its npm. Go and Java stay host toolchains: tackbox compiles nothing for them.

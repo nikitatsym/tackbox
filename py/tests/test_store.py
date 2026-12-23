@@ -259,7 +259,7 @@ def test_an_incomplete_pin_is_refused(store_root):
 
 def test_a_crate_pin_without_cargo_names_the_toolchain_to_install(store_root, monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    pin = {"version": "5.0.12", "source_url": "http://127.0.0.1:9/jscpd.crate", "archive_sha256": "0" * 64,
+    pin = {"version": "5.4.4", "source_url": "http://127.0.0.1:9/jscpd.crate", "archive_sha256": "0" * 64,
            "cargo_bin": "jscpd", "bin_name": "jscpd"}
     with pytest.raises(store.EnginesStoreError, match=r"cargo is not on PATH.*pkg install rust"):
         store.ensure_tool("jscpd", pin)

@@ -84,7 +84,7 @@ against the sha256 its wheel pins, and keeps it in a per-user store under
 `$XDG_DATA_HOME/tackbox/store` (default `~/.local/share/tackbox/store`;
 `TACKBOX_STORE` moves it), so later runs and later tackbox versions that pin
 the same artifact reuse it. A Node.js on PATH that fits
-`^20.19.0 || ^22.13.0 || >=24.0.0` runs the npm packages; otherwise tackbox
+`^22.18.0 || >=24.0.0` runs the npm packages; otherwise tackbox
 fetches the pinned build from nodejs.org, whose npm also installs the packages
 when the fitting Node.js has none. `TACKBOX_USE_INSTALLED=1` runs the tools
 already on PATH instead and prints each one's version against its pin.
@@ -93,7 +93,7 @@ Sources, verification and offline use: [docs/distribution.md](docs/distribution.
 Wheels cover Linux x86_64/arm64 (manylinux), macOS 15 or newer on arm64,
 Windows x86_64, and Android arm64 (`android_24_arm64_v8a`, Termux). Android
 also needs Termux Python 3.13+, a system Node.js matching
-`^20.19.0 || ^22.13.0 || >=24.0.0` with npm (Termux packages npm apart from
+`^22.18.0 || >=24.0.0` with npm (Termux packages npm apart from
 Node.js), and Rust, which builds the pinned jscpd and ast-grep once, since
 upstream ships no Android build of them:
 
@@ -273,7 +273,7 @@ consistent and stay the authority on it; only the ask shows the owner a gate
 change. Contract: [docs/agent-hook.md](docs/agent-hook.md).
 
 Every host needs `uvx` on PATH, npm, and a Node.js matching
-`>=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0` for the adapter. The
+`>=22.12.0 <23.0.0 || >=23.2.0` for the adapter. The
 adapter pins the Python wheel to its own version (`uvx tackbox@<version>`);
 if that wheel is not cached yet, the next edit downloads it, so it needs
 network access then. Install the Claude Code and Codex adapters once, so that

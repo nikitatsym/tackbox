@@ -25,8 +25,10 @@ class _FilteredFormatter(BaseFormatter):
             if error.filename not in self._side_effect_imports:
                 source = FileProcessor(error.filename, self.options)
                 tree = ast.parse("".join(source.lines), filename=error.filename)
+                # is_lazy does not affect imported_name.
                 self._side_effect_imports[error.filename] = {
-                    (node.lineno, f"'{Importation(alias.asname, node, alias.name)}' imported but unused")
+                    (node.lineno, f"'{Importation(alias.asname, node, alias.name, is_lazy=False).imported_name}'"
+                                  " imported but unused")
                     for node in ast.walk(tree) if isinstance(node, ast.Import)
                     for alias in node.names if alias.asname and alias.asname.startswith("_")
                 }

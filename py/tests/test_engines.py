@@ -402,18 +402,18 @@ def test_without_the_opt_in_a_pinned_tool_comes_from_the_store_not_path(isolated
     assert not log.exists()
 
 
-@pytest.mark.parametrize("version,origin", [("v24.1.0", "system"), ("v22.12.0", "store"), ("v18.20.0", "store")])
+@pytest.mark.parametrize("version,origin", [("v24.1.0", "system"), ("v22.17.1", "store"), ("v18.20.0", "store")])
 def test_a_system_node_is_used_only_when_it_fits(isolated, monkeypatch, version, origin):
     fake_tool(isolated / "fakes", "node", version, isolated / "ran.log")
     data = b"node-v9 tree"
     archive = _node_archive(data)
     with serve({"node.tar.gz": archive}) as upstream:
-        _pins(monkeypatch, {"node": {"version": "22.18.0", "source_url": upstream.url("node.tar.gz"),
+        _pins(monkeypatch, {"node": {"version": "22.24.0", "source_url": upstream.url("node.tar.gz"),
                                      "archive_sha256": sha256(archive), "archive_root": "node-v9",
                                      "bin_name": "bin/node", "npm_cli": "lib/npm-cli.js"}})
         node = engines.tool("node")
     assert node.origin == origin
-    assert node.version == (version[1:] if origin == "system" else "22.18.0")
+    assert node.version == (version[1:] if origin == "system" else "22.24.0")
     if origin == "store":
         assert node.path.read_bytes() == data
 
@@ -431,7 +431,7 @@ def _node_archive(node: bytes) -> bytes:
 def test_a_platform_without_a_node_build_names_the_system_remedy(isolated, monkeypatch):
     fake_tool(isolated / "fakes", "node", "v18.20.0", isolated / "ran.log")
     _pins(monkeypatch, {})
-    with pytest.raises(engines.EnginesStoreError, match=r"\^20.19.0 \|\| \^22.13.0 \|\| >=24.0.0.*pkg install nodejs-lts"):
+    with pytest.raises(engines.EnginesStoreError, match=r"\^22.18.0 \|\| >=24.0.0.*pkg install nodejs-lts"):
         engines.tool("node")
 
 
@@ -451,7 +451,7 @@ def test_the_opt_in_runs_the_path_tool_and_reports_its_version(isolated, monkeyp
 
 def test_the_opt_in_without_the_tool_on_path_says_so(isolated, monkeypatch):
     monkeypatch.setenv(engines.USE_INSTALLED_ENV, "1")
-    _pins(monkeypatch, {"jscpd": {"version": "5.0.12"}})
+    _pins(monkeypatch, {"jscpd": {"version": "5.4.4"}})
     with pytest.raises(engines.EnginesStoreError, match="jscpd is not on PATH"):
         engines.tool("jscpd")
 
@@ -465,7 +465,7 @@ def test_the_opt_in_accepts_only_1(isolated, monkeypatch, value):
 
 def test_ast_grep_comes_from_beside_the_interpreter_never_from_path(isolated, monkeypatch):
     log = isolated / "ran.log"
-    fake_tool(isolated / "fakes", "ast-grep", "ast-grep 0.45.1", log)
+    fake_tool(isolated / "fakes", "ast-grep", f"ast-grep {engines.AST_GREP_VERSION}", log)
     venv = isolated / "venv" / "bin"
     venv.mkdir(parents=True)
     beside = venv / engines.exe_name("ast-grep")
@@ -524,7 +524,7 @@ def test_an_installed_tool_found_through_a_relative_path_entry_is_absolute(isola
 
 
 def _node_pin(url: str, archive: bytes) -> dict:
-    return {"version": "22.18.0", "source_url": url, "archive_sha256": sha256(archive),
+    return {"version": "22.24.0", "source_url": url, "archive_sha256": sha256(archive),
             "archive_root": "node-v9", "bin_name": "bin/node", "npm_cli": "lib/npm-cli.js"}
 
 
@@ -537,7 +537,7 @@ def test_a_fitting_node_without_npm_installs_with_the_pinned_builds_npm(isolated
         node = engines.tool("node")
         assert upstream.hits == {}
         argv, _env = engines._npm_command(node)
-    entry = store.entry_dir("node", "22.18.0", pin)
+    entry = store.entry_dir("node", "22.24.0", pin)
     assert node.origin == "system"
     assert argv == [str(entry / "bin" / "node"), str(entry / "lib" / "npm-cli.js")]
 
@@ -588,13 +588,13 @@ def test_the_banner_resolves_and_probes_only_what_the_run_used(isolated, monkeyp
     (pkg / "vendor").mkdir(parents=True)
     shutil.copyfile(REPO / "engines" / "vendor" / "package-lock.json", pkg / "vendor" / "package-lock.json")
     (pkg / "engines.json").write_text(json.dumps({"platform": store.platform_key(), "engines": [], "tools": {
-        "opengrep": {"version": "2.2.0"}, "node": {"version": "22.18.0"}}}))
+        "opengrep": {"version": "2.2.0"}, "node": {"version": "22.24.0"}}}))
     monkeypatch.setattr(engines, "_TACKBOX_PKG_ROOT", pkg)
     monkeypatch.setattr(engines, "is_hermetic", lambda: True)
     log = isolated / "ran.log"
     fake_tool(isolated / "fakes", "node", "v24.1.0", log)
     versions = engines.resolve_hermetic_versions()
-    assert (versions["opengrep"], versions["node"]) == ("2.2.0", "22.18.0")
+    assert (versions["opengrep"], versions["node"]) == ("2.2.0", "22.24.0")
     monkeypatch.setenv(engines.USE_INSTALLED_ENV, "1")
     versions = engines.resolve_hermetic_versions()
     assert (versions["opengrep"], versions["node"]) == ("unresolved", "unresolved")

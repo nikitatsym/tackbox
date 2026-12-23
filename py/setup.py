@@ -32,9 +32,9 @@ def _long_description() -> str:
 setup(
     version=os.environ.get("TACKBOX_VERSION", "0.0.0"),
     install_requires=[
-        "flake8==7.3.0",
-        "pyflakes==3.4.0",
-        'ast-grep-cli==0.45.1; sys_platform != "android"',
+        "flake8==7.5.0",
+        "pyflakes==4.1.0",
+        'ast-grep-cli==0.51.4; sys_platform != "android"',
     ],
     long_description=_long_description(),
     long_description_content_type="text/markdown",

@@ -2,36 +2,36 @@
   "components": [
     {
       "id": "com.github.javaparser:javaparser-core",
-      "version": "3.26.4",
+      "version": "3.29.0",
       "license": "Apache-2.0",
       "license_path": "javaparser.LICENSE.txt",
       "notice_path": "javaparser.NOTICE.txt",
-      "source": "https://repo.maven.apache.org/maven2/com/github/javaparser/javaparser-core/3.26.4/javaparser-core-3.26.4-sources.jar",
-      "jar_sha256": "3b2d6c4451b2c675d4f4be10784c5681049529d11f3c4e5936f08ba90dd45c27",
-      "jar_size": 1434171,
-      "license_source": "https://raw.githubusercontent.com/javaparser/javaparser/javaparser-parent-3.26.4/LICENSE.APACHE"
+      "source": "https://repo.maven.apache.org/maven2/com/github/javaparser/javaparser-core/3.29.0/javaparser-core-3.29.0-sources.jar",
+      "jar_sha256": "29a17d39df95a8e472e5cd10a34b70187b196fccf8a5333124aa7146cc64b8d6",
+      "jar_size": 1512281,
+      "license_source": "https://raw.githubusercontent.com/javaparser/javaparser/javaparser-parent-3.29.0/LICENSE.APACHE"
     },
     {
       "id": "net.sourceforge.pmd:pmd-java",
-      "version": "7.17.0",
+      "version": "7.30.0",
       "license": "LicenseRef-PMD",
       "license_path": "pmd.LICENSE.txt",
       "notice_path": "pmd.NOTICE.txt",
-      "source": "https://repo.maven.apache.org/maven2/net/sourceforge/pmd/pmd-java/7.17.0/pmd-java-7.17.0-sources.jar",
-      "jar_sha256": "1fa1c9651562ed3e575c84c6c91c19f05165e6aa06712a89761c787d743707eb",
-      "jar_size": 1742101,
-      "license_source": "https://raw.githubusercontent.com/pmd/pmd/pmd_releases/7.17.0/LICENSE"
+      "source": "https://repo.maven.apache.org/maven2/net/sourceforge/pmd/pmd-java/7.30.0/pmd-java-7.30.0-sources.jar",
+      "jar_sha256": "0668fe216ababa2f2484805275f87bff032de8b2ad61de7c9cdec9e1a117ce6a",
+      "jar_size": 1920307,
+      "license_source": "https://raw.githubusercontent.com/pmd/pmd/pmd_releases/7.30.0/LICENSE"
     },
     {
       "id": "net.sourceforge.pmd:pmd-core",
-      "version": "7.17.0",
+      "version": "7.30.0",
       "license": "LicenseRef-PMD",
       "license_path": "pmd.LICENSE.txt",
       "notice_path": "pmd.NOTICE.txt",
-      "source": "https://repo.maven.apache.org/maven2/net/sourceforge/pmd/pmd-core/7.17.0/pmd-core-7.17.0-sources.jar",
-      "jar_sha256": "73089de9d6bfe41e2c4e5780f0465c5e647a048c486f942070fbccceec666a52",
-      "jar_size": 980628,
-      "license_source": "https://raw.githubusercontent.com/pmd/pmd/pmd_releases/7.17.0/LICENSE"
+      "source": "https://repo.maven.apache.org/maven2/net/sourceforge/pmd/pmd-core/7.30.0/pmd-core-7.30.0-sources.jar",
+      "jar_sha256": "73ed5784d49506129741c00985c118c3c9ea962362d4648a9f5aff402e1afd8d",
+      "jar_size": 1010252,
+      "license_source": "https://raw.githubusercontent.com/pmd/pmd/pmd_releases/7.30.0/LICENSE"
     },
     {
       "id": "org.slf4j:slf4j-api",
@@ -68,36 +68,36 @@
     },
     {
       "id": "org.antlr:antlr4-runtime",
-      "version": "4.9.3",
+      "version": "4.13.2",
       "license": "BSD-3-Clause",
       "license_path": "antlr4.LICENSE.txt",
       "notice_path": null,
-      "source": "https://repo.maven.apache.org/maven2/org/antlr/antlr4-runtime/4.9.3/antlr4-runtime-4.9.3-sources.jar",
-      "jar_sha256": "131a6594969bc4f321d652ea2a33bc0e378ca312685ef87791b2c60b29d01ea5",
-      "jar_size": 336742,
-      "license_source": "https://raw.githubusercontent.com/antlr/antlr4/4.9.3/LICENSE.txt"
+      "source": "https://repo.maven.apache.org/maven2/org/antlr/antlr4-runtime/4.13.2/antlr4-runtime-4.13.2-sources.jar",
+      "jar_sha256": "dd3e8a13a2d669bf84fb8d834de35ce4875f27157698d206241ec8488aadcaf7",
+      "jar_size": 326307,
+      "license_source": "https://raw.githubusercontent.com/antlr/antlr4/4.13.2/LICENSE.txt"
     },
     {
       "id": "com.google.code.gson:gson",
-      "version": "2.13.1",
+      "version": "2.15.0",
       "license": "Apache-2.0",
       "license_path": "gson.LICENSE.txt",
       "notice_path": null,
-      "source": "https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.13.1/gson-2.13.1-sources.jar",
-      "jar_sha256": "94855942d4992f112946d3de1c334e709237b8126d8130bf07807c018a4a2120",
-      "jar_size": 286972,
-      "license_source": "https://raw.githubusercontent.com/google/gson/gson-parent-2.13.1/LICENSE"
+      "source": "https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.15.0/gson-2.15.0-sources.jar",
+      "jar_sha256": "96d3dd843dc2911de01cdabcd50064cb9e860353102a0a78c96fd833d396fc7d",
+      "jar_size": 316396,
+      "license_source": "https://raw.githubusercontent.com/google/gson/gson-parent-2.15.0/LICENSE"
     },
     {
       "id": "com.google.errorprone:error_prone_annotations",
-      "version": "2.38.0",
+      "version": "2.50.0",
       "license": "Apache-2.0",
       "license_path": "error-prone.LICENSE.txt",
       "notice_path": null,
-      "source": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.38.0/error_prone_annotations-2.38.0-sources.jar",
-      "jar_sha256": "6661d5335090a5fc61dd869d2095bc6c1e2156e3aa47a6e4ababdf64c99a7889",
-      "jar_size": 20389,
-      "license_source": "https://raw.githubusercontent.com/google/error-prone/v2.38.0/COPYING"
+      "source": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0-sources.jar",
+      "jar_sha256": "4667724877f1d37a689202da191e23efa7657c62eef93ccdac406eccfe5cdd0a",
+      "jar_size": 20252,
+      "license_source": "https://raw.githubusercontent.com/google/error-prone/v2.50.0/COPYING"
     },
     {
       "id": "com.github.oowekyala.ooxml:nice-xml-messages",
@@ -112,36 +112,47 @@
     },
     {
       "id": "org.ow2.asm:asm",
-      "version": "9.8",
+      "version": "9.11.1",
       "license": "BSD-3-Clause",
       "license_path": "asm.LICENSE.txt",
       "notice_path": null,
-      "source": "https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.8/asm-9.8-sources.jar",
-      "jar_sha256": "876eab6a83daecad5ca67eb9fcabb063c97b5aeb8cf1fca7a989ecde17522051",
-      "jar_size": 126113,
-      "license_source": "https://gitlab.ow2.org/asm/asm/-/raw/ASM_9_8/LICENSE.txt"
+      "source": "https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.11.1/asm-9.11.1-sources.jar",
+      "jar_sha256": "ae4e6e10d59d0a1500317764b21881ad883f8550e33c66e6142f7032c6fb566c",
+      "jar_size": 131138,
+      "license_source": "https://gitlab.ow2.org/asm/asm/-/raw/ASM_9_11_1/LICENSE.txt"
+    },
+    {
+      "id": "commons-io:commons-io",
+      "version": "2.22.0",
+      "license": "Apache-2.0",
+      "license_path": "commons-io.LICENSE.txt",
+      "notice_path": "commons-io.NOTICE.txt",
+      "source": "https://repo.maven.apache.org/maven2/commons-io/commons-io/2.22.0/commons-io-2.22.0-sources.jar",
+      "jar_sha256": "2b9a7b1f726fb86216dbd2c8321eabe0221dbd5b1be81c18e1cb53811b104758",
+      "jar_size": 609182,
+      "license_source": "https://repo.maven.apache.org/maven2/commons-io/commons-io/2.22.0/commons-io-2.22.0.jar!/META-INF/LICENSE.txt"
     },
     {
       "id": "org.apache.commons:commons-lang3",
-      "version": "3.18.0",
+      "version": "3.22.0",
       "license": "Apache-2.0",
       "license_path": "commons-lang3.LICENSE.txt",
       "notice_path": "commons-lang3.NOTICE.txt",
-      "source": "https://repo.maven.apache.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0-sources.jar",
-      "jar_sha256": "4eeeae8d20c078abb64b015ec158add383ac581571cddc45c68f0c9ae0230720",
-      "jar_size": 702952,
-      "license_source": "https://repo.maven.apache.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar!/META-INF/LICENSE.txt"
+      "source": "https://repo.maven.apache.org/maven2/org/apache/commons/commons-lang3/3.22.0/commons-lang3-3.22.0-sources.jar",
+      "jar_sha256": "2ea88052c8662bf51874f4159467ba24b040b22dfd54d2596e11936896c76192",
+      "jar_size": 764703,
+      "license_source": "https://repo.maven.apache.org/maven2/org/apache/commons/commons-lang3/3.22.0/commons-lang3-3.22.0.jar!/META-INF/LICENSE.txt"
     },
     {
       "id": "org.checkerframework:checker-qual",
-      "version": "3.49.5",
+      "version": "3.55.1",
       "license": "MIT",
       "license_path": "checker-qual.LICENSE.txt",
       "notice_path": null,
-      "source": "https://repo.maven.apache.org/maven2/org/checkerframework/checker-qual/3.49.5/checker-qual-3.49.5-sources.jar",
-      "jar_sha256": "508c83c62c344f6f7ee28f47b88a8797d6116d043bfd1ca0576c828dd1df2880",
-      "jar_size": 238219,
-      "license_source": "https://repo.maven.apache.org/maven2/org/checkerframework/checker-qual/3.49.5/checker-qual-3.49.5.jar!/META-INF/LICENSE.txt"
+      "source": "https://repo.maven.apache.org/maven2/org/checkerframework/checker-qual/3.55.1/checker-qual-3.55.1-sources.jar",
+      "jar_sha256": "857658c8bdcbff794949a8d9922f88d63ee3751c203c7cd7d21ea97f9e745288",
+      "jar_size": 241885,
+      "license_source": "https://repo.maven.apache.org/maven2/org/checkerframework/checker-qual/3.55.1/checker-qual-3.55.1.jar!/META-INF/LICENSE.txt"
     },
     {
       "id": "org.pcollections:pcollections",

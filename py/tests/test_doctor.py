@@ -382,7 +382,7 @@ def test_engine_check_reports_a_resolution_failure(monkeypatch):
     monkeypatch.setattr(engines_mod, "is_hermetic", lambda: True)
 
     def offline(name):
-        raise engines_mod.EnginesStoreError("cannot fetch node 22.18.0 from https://nodejs.org/...: offline")
+        raise engines_mod.EnginesStoreError("cannot fetch node 22.24.0 from https://nodejs.org/...: offline")
 
     monkeypatch.setattr(engines_mod, "tool", offline)
     r = doctor._check_store("node")
@@ -457,15 +457,15 @@ def test_doctor_runs_every_check_when_an_opted_in_tool_is_missing(tmp_path, monk
 
 
 @pytest.mark.parametrize("origin,version,detail", [
-    ("system", "24.1.0", "24.1.0 at {path} (system, fits ^20.19.0 || ^22.13.0 || >=24.0.0)"),
-    ("installed", "22.18.0", "22.18.0 at {path} (TACKBOX_USE_INSTALLED; the pinned version)"),
-    ("installed", "24.1.0", "24.1.0 at {path} (TACKBOX_USE_INSTALLED; differs from the pinned 22.18.0)"),
+    ("system", "24.1.0", "24.1.0 at {path} (system, fits ^22.18.0 || >=24.0.0)"),
+    ("installed", "22.24.0", "22.24.0 at {path} (TACKBOX_USE_INSTALLED; the pinned version)"),
+    ("installed", "24.1.0", "24.1.0 at {path} (TACKBOX_USE_INSTALLED; differs from the pinned 22.24.0)"),
 ])
 def test_node_check_names_where_a_path_node_came_from(monkeypatch, origin, version, detail):
     path = Path("/usr/bin/node")
     monkeypatch.setattr(engines_mod, "is_hermetic", lambda: True)
     monkeypatch.setattr(engines_mod, "tool", lambda name: engines_mod.Tool(name, path, version, origin))
-    monkeypatch.setattr(engines_mod, "tool_pins", lambda: {"node": {"version": "22.18.0"}})
+    monkeypatch.setattr(engines_mod, "tool_pins", lambda: {"node": {"version": "22.24.0"}})
     r = doctor._check_store("node")
     assert r.ok and r.detail == detail.format(path=path)
 

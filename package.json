@@ -60,14 +60,14 @@
   "dependencies": {
     "@typescript-eslint/parser": "^8.0.0",
     "@typescript-eslint/eslint-plugin": "^8.0.0",
-    "markdownlint": "0.40.0",
+    "markdownlint": "0.42.2",
     "svelte": "^5.0.0",
     "svelte-eslint-parser": "^1.6.0"
   },
   "devDependencies": {
     "@sentry/browser": "^11.12.0",
     "@sentry/node": "^11.12.0",
-    "eslint": "^9.0.0",
+    "eslint": "^10.0.0",
     "typescript": "~6.0.3"
   },
   "repository": {
@@ -75,6 +75,6 @@
     "url": "https://github.com/nikitatsym/tackbox.git"
   },
   "engines": {
-    "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+    "node": ">=22.12.0 <23.0.0 || >=23.2.0"
   }
 }

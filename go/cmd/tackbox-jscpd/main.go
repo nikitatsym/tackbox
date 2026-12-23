@@ -154,7 +154,7 @@ type endpoint struct {
 }
 
 // lineNo is the endpoint's reported line: startLoc.line when jscpd supplied it,
-// else the flat start field (the two agree in 5.0.12 output).
+// else the flat start field (the two agree in 5.4.4 output).
 func (e endpoint) lineNo() int {
 	if e.StartLoc.Line != nil && *e.StartLoc.Line > 0 {
 		return *e.StartLoc.Line
@@ -276,30 +276,13 @@ func readReport(path string) (*jscpdReport, error) {
 		return nil, fmt.Errorf("parse jscpd report %s duplicates: %w", path, err)
 	}
 	for i := range rep.Duplicates {
-		rep.Duplicates[i].FirstFile.Name = realPath(rep.Duplicates[i].FirstFile.Name)
-		rep.Duplicates[i].SecondFile.Name = realPath(rep.Duplicates[i].SecondFile.Name)
+		rep.Duplicates[i].FirstFile.Name = plainWindowsPath(rep.Duplicates[i].FirstFile.Name)
+		rep.Duplicates[i].SecondFile.Name = plainWindowsPath(rep.Duplicates[i].SecondFile.Name)
 	}
 	return &rep, nil
 }
 
-// realPath resolves jscpd's virtual SFC sub-block names (`X.svelte:css`) to
-// the on-disk file; their line numbers are already real-file coordinates.
-func realPath(name string) string {
-	name = plainWindowsPath(name)
-	if _, err := os.Stat(name); err == nil {
-		return name
-	}
-	if i := strings.LastIndex(name, ":"); i > 0 {
-		if base := name[:i]; base != "" {
-			if _, err := os.Stat(base); err == nil {
-				return base
-			}
-		}
-	}
-	return name
-}
-
-// plainWindowsPath drops the extended-length prefix jscpd 5.0.12 puts on every
+// plainWindowsPath drops the extended-length prefix jscpd 5.4.4 puts on every
 // endpoint name it reports on Windows: filepath.Rel cannot relativize a `\\?\`
 // path against the plain cwd, so the whole absolute path would leak into the
 // finding. Off Windows the prefix is an ordinary (if odd) file name.
@@ -474,7 +457,7 @@ func endpointInCallableHeader(e endpoint, zones callableZones, cwd string) bool 
 	return false
 }
 
-// jscpd 5.0.12 locations use one-based lines, zero-based columns, and a
+// jscpd 5.4.4 locations use one-based lines, zero-based columns, and a
 // half-open end point. The sidecar is zero-based and half-open.
 func endpointPoints(e endpoint) (zonePoint, zonePoint, bool) {
 	if e.StartLoc.Line == nil || e.StartLoc.Column == nil ||

@@ -3,6 +3,7 @@ package nl.tsym.tackbox.javalint;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -17,15 +18,25 @@ import net.sourceforge.pmd.lang.rule.Rule;
 import net.sourceforge.pmd.lang.rule.RuleSet;
 import net.sourceforge.pmd.reporting.Report;
 import net.sourceforge.pmd.reporting.RuleViolation;
+import net.sourceforge.pmd.util.AuxClasspathLoader;
 import net.sourceforge.pmd.util.log.PmdReporter;
 
 final class UnusedBindings {
+
+    // Only the JDK image, so PMD never resolves types from javalint's own bundled libraries.
+    private static final String JDK_CLASSPATH =
+            Path.of(System.getProperty("java.home"), "lib", "jrt-fs.jar").toString();
+
+    // Without reuse PMD reopens the JDK image for every file, which doubles the run time.
+    static {
+        AuxClasspathLoader.enableReuse(1);
+    }
 
     private UnusedBindings() {}
 
     static List<Finding> check(String file, String content, CompilationUnit cu) {
         PMDConfiguration config = new PMDConfiguration();
-        config.setClassLoader(ClassLoader.getPlatformClassLoader());
+        config.setAuxClasspath(JDK_CLASSPATH);
         config.setThreads(0);
         config.setIgnoreIncrementalAnalysis(true);
         config.setReporter(PmdReporter.quiet());
@@ -76,7 +87,8 @@ final class UnusedBindings {
 
     private static void addFinding(List<Finding> findings, String file, RuleViolation violation, CompilationUnit cu) {
         String id = violation.getRule().getName();
-        if (id.equals("JV013") && possiblyCalledOverload(violation, cu)) {
+        if (id.equals("JV013") && (((UnusedPrivateBindingsRule) violation.getRule()).hasUncertainReference(violation)
+                || possiblyCalledOverload(violation, cu))) {
             return;
         }
         // Without a consumer classpath, wildcard suppliers cannot be resolved reliably.

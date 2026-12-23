@@ -48,10 +48,10 @@ _TACKBOX_PKG_ROOT = Path(__file__).parent
 
 USE_INSTALLED_ENV = "TACKBOX_USE_INSTALLED"
 # The Node.js releases all pinned npm packages support, as [first, end) bounds.
-NODE_RANGE = "^20.19.0 || ^22.13.0 || >=24.0.0"
-_NODE_BOUNDS = (((20, 19, 0), (21, 0, 0)), ((22, 13, 0), (23, 0, 0)), ((24, 0, 0), None))
+NODE_RANGE = "^22.18.0 || >=24.0.0"
+_NODE_BOUNDS = (((22, 18, 0), (23, 0, 0)), ((24, 0, 0), None))
 # Pinned by setup.py's ast-grep-cli dependency and the Android crate pin.
-AST_GREP_VERSION = "0.45.1"
+AST_GREP_VERSION = "0.51.4"
 # What tackbox's ESLint and Markdown wrappers and its ESLint preset load from the npm packages.
 NPM_MODULES = ("eslint", "espree", "@typescript-eslint/parser", "@typescript-eslint/eslint-plugin",
                "svelte-eslint-parser", "markdownlint/promise")
@@ -1110,7 +1110,7 @@ def _tackbox_jscpd_argv(
 
 
 def _plain_windows_path(name: str) -> str:
-    r"""jscpd 5.0.12 spells every Windows endpoint name in extended-length form
+    r"""jscpd 5.4.4 spells every Windows endpoint name in extended-length form
     (`\\?\C:\...`); resolve() keeps the prefix, so the repo-boundary check below
     would reject every endpoint and the callable-zone sidecar would come out
     empty. Off Windows the prefix is an ordinary (if odd) file name."""
@@ -1125,11 +1125,6 @@ def _physical_endpoint_path(repo_root: Path, name: str) -> tuple[Path, str] | No
     path = Path(_plain_windows_path(name))
     if not path.is_absolute():
         path = repo_root / path
-    if not path.is_file():
-        text = str(path)
-        colon = text.rfind(":")
-        if colon > 1 and Path(text[:colon]).is_file():
-            path = Path(text[:colon])
     resolved = path.resolve()
     resolved_root = repo_root.resolve()
     if not resolved.is_relative_to(resolved_root):
@@ -1203,6 +1198,7 @@ def _prepare_jscpd_argv(
     argv = [
         str(jscpd),
         "--min-tokens", "50",
+        "--min-lines", "5",
         "--reporters", "json",
         "--output", str(paths_dir),
         "--absolute",
