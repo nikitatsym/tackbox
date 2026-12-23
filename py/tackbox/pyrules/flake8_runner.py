@@ -25,11 +25,12 @@ class _FilteredFormatter(BaseFormatter):
             if error.filename not in self._side_effect_imports:
                 source = FileProcessor(error.filename, self.options)
                 tree = ast.parse("".join(source.lines), filename=error.filename)
-                # is_lazy does not affect imported_name.
                 self._side_effect_imports[error.filename] = {
                     (node.lineno, f"'{Importation(alias.asname, node, alias.name, is_lazy=False).imported_name}'"
                                   " imported but unused")
-                    for node in ast.walk(tree) if isinstance(node, ast.Import)
+                    for node in ast.walk(tree)
+                    # An unused lazy import never runs its module; the field is new in Python 3.15.
+                    if isinstance(node, ast.Import) and not getattr(node, "is_lazy", False)
                     for alias in node.names if alias.asname and alias.asname.startswith("_")
                 }
             if (error.line_number, error.text) in self._side_effect_imports[error.filename]:

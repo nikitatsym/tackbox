@@ -273,7 +273,7 @@ consistent and stay the authority on it; only the ask shows the owner a gate
 change. Contract: [docs/agent-hook.md](docs/agent-hook.md).
 
 Every host needs `uvx` on PATH, npm, and a Node.js matching
-`>=22.12.0 <23.0.0 || >=23.2.0` for the adapter. The
+`^22.18.0 || >=24.0.0` for the adapter. The
 adapter pins the Python wheel to its own version (`uvx tackbox@<version>`);
 if that wheel is not cached yet, the next edit downloads it, so it needs
 network access then. Install the Claude Code and Codex adapters once, so that

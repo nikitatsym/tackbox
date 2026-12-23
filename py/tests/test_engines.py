@@ -549,6 +549,17 @@ def test_without_a_pinned_node_build_a_missing_npm_names_the_package(isolated, m
         engines._npm_command(engines.tool("node"))
 
 
+def test_both_npm_manifests_declare_every_wrapper_module_at_one_locked_version():
+    """An undeclared module arrives by hoisting, at whichever version npm puts on top."""
+    locks = [json.loads((REPO / directory / "package-lock.json").read_text())["packages"]
+             for directory in (".", "engines/vendor")]
+    for module in engines.NPM_MODULES:
+        package = "/".join(module.split("/")[:2 if module.startswith("@") else 1])
+        for lock in locks:
+            assert package in {**lock[""]["dependencies"], **lock[""].get("peerDependencies", {})}, package
+        assert len({lock[f"node_modules/{package}"]["version"] for lock in locks}) == 1, package
+
+
 def test_fetch_all_stores_the_pinned_node_even_where_a_path_node_fits(isolated, monkeypatch):
     fake_tool(isolated / "fakes", "node", "v24.1.0", isolated / "ran.log")
     archive, opengrep = _node_archive(b"node"), b"opengrep"

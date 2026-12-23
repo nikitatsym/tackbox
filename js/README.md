@@ -287,10 +287,11 @@ window, per-name panic keys, and per-capture scope isolation.
 | `tackbox/report/node`    | Node              | `@sentry/node` ^11.12.0    | `setNotifier` callback          |
 
 Both modules are ESM and ship TypeScript declarations. A CommonJS consumer
-`require()`s the same module (Node `require(esm)`, unflagged from Node
-22.12; bundlers resolve it themselves), so a mixed ESM/CJS app
-shares one module instance and one rate window. The SDK is an optional peer
-dependency: install the one your variant imports next to `tackbox`.
+`require()`s the same module (Node `require(esm)`, unflagged in every Node.js
+the package supports, `^22.18.0 || >=24.0.0`; bundlers resolve it themselves),
+so a mixed ESM/CJS app shares one module instance and one rate window. The SDK
+is an optional peer dependency: install the one your variant imports next to
+`tackbox`.
 
 ```bash
 npm install tackbox @sentry/browser   # client

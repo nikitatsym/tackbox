@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 from _upstream import fake_tool
+from test_cli_reporters import JS_DECLARED, _declare, _init
 
 from tackbox import engines, store
 
@@ -310,6 +311,19 @@ def test_hermetic_lint_finds_all_engine_violations(hermetic_venv, fixture_repo, 
         ('@typescript-eslint/no-unused-vars', 'Unused.svelte', 1),
     } <= locations
     assert not any(i['location']['path'] == 'clean.py' for i in issues)
+
+
+def test_the_wheel_validates_a_js_reporter_declaration(tmp_path, hermetic_venv, hermetic_env, first_doctor):
+    (tmp_path / "app.js").write_text(JS_DECLARED)
+    _init(tmp_path)
+    lint = [str(_tackbox(hermetic_venv)), "lint", ".", "--no-cache"]
+    _declare(tmp_path, "app.js#myReport: local js sink\n")
+    declared = _run(lint, cwd=tmp_path, env=hermetic_env)
+    assert declared.returncode == 0, declared.stdout + declared.stderr
+    _declare(tmp_path, "app.js#nope: dead\n")
+    dead = _run(lint, cwd=tmp_path, env=hermetic_env)
+    assert dead.returncode == 2, dead.stdout + dead.stderr
+    assert "no top-level function nope in app.js" in dead.stderr
 
 
 def _store_entry(session_store: Path, prefix: str) -> Path:

@@ -116,8 +116,14 @@ packages still need a store that holds them.
 Upstream publishes no Android build of Node.js, jscpd or ast-grep. tackbox
 uses Termux's Node.js and npm (`pkg install nodejs-lts npm`; `nodejs-lts`
 does not install npm itself), and builds the pinned jscpd and ast-grep
-crates with Termux's Rust once per pin (`pkg install rust`); the build takes
-minutes on a phone. opengrep's static Linux arm64 binary runs as is.
+crates with Termux's Rust once per pin (`pkg install rust`). opengrep's static
+Linux arm64 binary runs as is.
+
+Building jscpd takes long, and a build that is cut off keeps nothing: the next
+run starts over. The post-edit [agent hook](agent-hook.md) needs jscpd and can
+time out during the build, so run `tackbox fetch` ahead of an edit session,
+after the first install and after each update, with the tackbox version the hook
+runs. It builds both crates and fetches the other engines.
 
 ## Bumping an engine
 

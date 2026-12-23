@@ -4,6 +4,7 @@
   "private": true,
   "dependencies": {
     "eslint": "^10.0.0",
+    "espree": "^11.2.0",
     "markdownlint": "0.42.2",
     "@typescript-eslint/parser": "^8.0.0",
     "@typescript-eslint/eslint-plugin": "^8.0.0",

@@ -6,8 +6,10 @@ import json
 import os
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
+from conftest import tackbox_env
 from tackbox.engines import DEV_ENGINES, located_findings
 from tackbox.pyrules.flake8_runner import run as run_flake8
 
@@ -78,6 +80,29 @@ def test_from_import_alias_has_no_side_effect_exemption(tmp_path):
         result, findings = _engine(tmp_path, "from json import dumps as _dumps\n", machine)
         assert result.returncode == 1, result.stdout + result.stderr
         assert [(f.rule, f.line) for f in findings] == [("python-unused-import", 1)]
+
+
+def test_lazy_import_alias_has_no_side_effect_exemption(tmp_path):
+    """Only Python 3.15+ parses `lazy import`, so uv supplies one to any suite interpreter."""
+    (tmp_path / "sample.py").write_text(
+        "import json as _json\nlazy import re as _re\nlazy from json import dumps as _dumps\n"
+    )
+    script = (
+        "from tackbox.pyrules.flake8_runner import run\n"
+        "run(['sample.py'], ['--isolated', '--disable-noqa', '--select=F401'], True)\n"
+    )
+    env = tackbox_env()
+    # The suite's redirect would hide uv's installed interpreters and refetch one per run.
+    env.pop("XDG_DATA_HOME", None)
+    result = subprocess.run([
+        "uv", "run", "--no-project", "--isolated", "--python", "3.15",
+        "--with", f"flake8=={version('flake8')}", "--with", f"pyflakes=={version('pyflakes')}",
+        "python", "-c", script,
+    ], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [(f.rule, f.line) for f in located_findings("pyrules", result.stdout, tmp_path)] == [
+        ("python-unused-import", 2), ("python-unused-import", 3),
+    ]
 
 
 def test_formatter_returns_only_emitted_findings(tmp_path, capsys):

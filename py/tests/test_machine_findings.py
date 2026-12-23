@@ -229,6 +229,38 @@ def test_jscpd_machine_location(machine_findings):
         assert hits[0].message and "clone of" in hits[0].message, hits
 
 
+def _assignments(name, lines, terms):
+    return "".join(
+        f"{name}{i} = " + " + ".join(f"{name}_{i}_{j}" for j in range(terms)) + "\n"
+        for i in range(lines)
+    )
+
+
+def test_real_jscpd_applies_both_clone_limits(tmp_path):
+    copies = {
+        "five": _assignments("five", lines=5, terms=6),
+        "short": _assignments("short", lines=4, terms=10),
+        "sparse": _assignments("sparse", lines=5, terms=4),
+    }
+    # Each copy ends its file: jscpd can count a line after the copy as its last line.
+    sources = {}
+    for name, copy in copies.items():
+        sources[f"sub/{name}_a.py"] = f"import {name}\n" + copy
+        sources[f"sub/{name}_b.py"] = f"import os\n\n\n{name} = 1\n" + copy
+    (tmp_path / "sub").mkdir()
+    for rel, source in sources.items():
+        (tmp_path / rel).write_text(source)
+    plan = dispatch(list(sources), [engine for engine in active_engines() if engine.id == "tackbox-jscpd"])
+    [result] = run_engines(plan, tmp_path, TACKBOX_ROOT, machine=True)
+    findings = located_findings(result.engine_id, result.stdout, tmp_path)
+    assert {(f.rule, f.file, f.line) for f in findings} == {
+        ("DUP001", "sub/five_a.py", 2), ("DUP001", "sub/five_b.py", 5),
+    }, findings
+    assert {f.message.split(" (")[0] for f in findings} == {
+        "duplicated block, clone of sub/five_a.py:2-6", "duplicated block, clone of sub/five_b.py:5-9",
+    }
+
+
 @pytest.mark.parametrize("engine_id,filename,source,rule,marker_line", [
     ("erclint", "marked.go",
      'package p\nimport "errors"\nfunc f() error {\nerr := errors.New("x")\n'

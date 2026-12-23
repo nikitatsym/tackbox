@@ -917,7 +917,8 @@ ordinary unused locals are reported regardless of name, including `_`,
 `ignored*`, and `unused*`.
 Discarded Java return values use a call without an assignment. Python locals
 use only bare `_`, not an `_name` prefix; side-effect imports use
-underscore-prefixed aliases on plain imports, not from-imports. Optional caught
+underscore-prefixed aliases on plain imports, not on from-imports or on `lazy`
+imports, which never run while unused. Optional caught
 bindings are omitted. Go uses the blank identifier for required bindings and
 side-effect imports; an unconstrained private parameter is removed instead.
 Java unnecessary imports are removed. Dead private declarations and members
@@ -1116,6 +1117,6 @@ installed tools, and still needs tackbox's Python packages from a uv cache.
 hashes, not by a sha256 in the manifest. (G3) doctor checks a store entry
 against the tree recorded at install; a change that rewrites that record too
 goes unseen. (G4) Android's first run builds jscpd and ast-grep, which needs
-`pkg install rust` and takes minutes. (G5) under `TACKBOX_USE_INSTALLED`,
+`pkg install rust` and takes long. (G5) under `TACKBOX_USE_INSTALLED`,
 findings follow the installed versions; the lint cache keys on them, the
 approval manifest does not.
