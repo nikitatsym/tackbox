@@ -2,7 +2,7 @@
 
 A marker suppresses a finding when `# <prefix> <reason>` appears in the
 contiguous comment block whose bottom line sits directly above the flagged
-node, with a non-empty reason. "Block" = a run of comment lines on consecutive
+node, with a reason of at least 10 characters. "Block" = a run of comment lines on consecutive
 rows; a blank line or code breaks it. The marker may sit on any line of that
 block (a long reason can spill onto adjacent comment lines). Prefix is
 `no-report:` (swallowed-exception rules) or `test-skip:` (TBX008); each prefix
@@ -11,6 +11,7 @@ gets its own index so the two suppression channels stay independent.
 
 from __future__ import annotations
 
+import re
 import tokenize
 
 NO_REPORT = "no-report:"
@@ -35,6 +36,37 @@ def _is_standalone(tok: tokenize.TokenInfo) -> bool:
     """True iff only whitespace precedes the comment on its own line: a
     comment trailing code must never join or start a standalone block."""
     return tok.line[: tok.start[1]].strip() == ""
+
+
+# Some tools scan for another hash inside one comment; file options may require the first hash.
+_DIRECTIVE = re.compile(
+    r"#\s*(?:(?:type|ty|pyrefly|pyright):\s*ignore|noqa|pragma:\s*no\s*(?:cover|branch)|nosec)\b"
+    r"|^#\s*(?:pyright:\s*(?:off|(?:[^,]+,)*\s*report\w+\s*=\s*(?:false|none))"
+    r"|mypy:\s*(?:[^,]+,)*\s*(?:ignore[-_]errors(?!\s*=\s*(?:false|0|no))|disable[-_]error[-_]code))\b"
+    r"|\bpylint:\s*(?:disable(?:-next)?|skip-file)\b"
+    r"|\b(?:nosem(?:grep)?|noopengrep)\b|ast-grep-ignore|nosonar",
+    re.IGNORECASE,
+)
+_FILE_NOQA = re.compile(r"#\s*(?:ruff:|flake8[:=])\s*noqa\b", re.IGNORECASE)
+
+
+def check_suppressions(tokens: list[tokenize.TokenInfo]):
+    marker = None
+    end = 0
+    for token in tokens:
+        if token.type != tokenize.COMMENT:
+            continue
+        line, column = token.start
+        if line != end + 1:
+            marker = None
+        standalone = _is_standalone(token)
+        if _DIRECTIVE.search(token.string) or (standalone and _FILE_NOQA.search(token.string)):
+            yield line, column, "TBX013", "", "check-skip" if marker else None, marker
+            marker = None
+        elif standalone:
+            if _marker_reason_ok(token.string, "check-skip:"):
+                marker = line
+            end = line
 
 
 class MarkerIndex:

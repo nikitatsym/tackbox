@@ -87,6 +87,32 @@ def test_python_nesting_ordinal_lambda(tmp_path):
     assert a[13] == "s.py#dup@2"  # same-name sibling ordinal
 
 
+def test_rust_impl_addresses_do_not_depend_on_unrelated_types(tmp_path):
+    bodies = '''
+    impl A { fn close(&self) { // no-report: close local handle
+    } }
+    impl B { fn close(&self) { // no-report: close remote handle
+    } }
+    impl Close for A { fn close(&self) { // no-report: trait callback only
+    } }
+    impl<T: Send> crate::Handle< T > where T: Copy {
+        // test-skip: needs a serial device
+        fn connect() {}
+    }
+    impl<T> super::Close<T> for Handle<T> {
+        fn close(&self) { // no-report: optional device port
+        }
+    }
+'''
+    expected = [
+        "lib.rs#io.device.A.close", "lib.rs#io.device.B.close", "lib.rs#io.device.<A as Close>.close",
+        r"lib.rs#io.device.crate\:\:Handle<T>", r"lib.rs#io.device.<Handle<T> as super\:\:Close<T>>.close",
+    ]
+    for extra in ("", "impl Unrelated { fn close(&self) {} }"):
+        src = "mod io { mod device {\n" + extra + bodies + "} }\n"
+        assert list(addrs(resolve(tmp_path, "lib.rs", src)).values()) == expected
+
+
 def test_string_literal_lookalike_excluded(tmp_path):
     src = (
         'LIT = "contains no-report: not-a-marker"  # real trailing? no, in string\n'

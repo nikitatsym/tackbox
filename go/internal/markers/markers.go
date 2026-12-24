@@ -23,6 +23,7 @@ const (
 	ParseSkip
 	NilReturn
 	TestSkip
+	CheckSkip
 )
 
 func (k Kind) String() string {
@@ -35,6 +36,8 @@ func (k Kind) String() string {
 		return "nil-return"
 	case TestSkip:
 		return "test-skip"
+	case CheckSkip:
+		return "check-skip"
 	}
 	return ""
 }
@@ -64,7 +67,7 @@ func Build(fset *token.FileSet, f *ast.File) *Index {
 	for _, cg := range f.Comments {
 		g := group{lastLine: tf.Line(cg.End())}
 		for _, c := range cg.List {
-			if m, ok := parse(c); ok {
+			if m, ok := Parse(c); ok && m.Kind != CheckSkip {
 				g.marker, g.hasMarker = m, true // later comment wins: nearest the node
 			}
 		}
@@ -81,9 +84,10 @@ var prefixes = []struct {
 	{ParseSkip, "parse-skip:"},
 	{NilReturn, "nil-return:"},
 	{TestSkip, "test-skip:"},
+	{CheckSkip, "check-skip:"},
 }
 
-func parse(c *ast.Comment) (Marker, bool) {
+func Parse(c *ast.Comment) (Marker, bool) {
 	if !strings.HasPrefix(c.Text, "//") {
 		return Marker{}, false
 	}

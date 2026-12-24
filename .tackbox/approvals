@@ -1,5 +1,7 @@
 bin/tackbox-eslint.js: no-report: CLI bootstrap, no reporter wired before main() runs
 bin/tackbox-mdlint.js: no-report: CLI bootstrap, no reporter wired before run() executes
+go/cmd/tackbox-jscpd/main_test.go#TestCallableHeaderPathsUseCanonicalPhysicalIdentity.<h03a4d0c9>: test-skip: the alias needs permission and filesystem support for symlinks
+go/cmd/tackbox-jscpd/main_test.go#TestExtendedLengthEndpointNamesBecomeRepoRelative: test-skip: only Windows resolves extended-length paths to the same file
 go/internal/wrapcli/wrapcli.go#Main: no-report: normal exit
 go/internal/wrapcli/wrapcli.go#Main: no-report: report itself failed, capture would be a no-op
 go/report/report.go#logAt: no-report: this is the local log sink; err is emitted here, not handled
@@ -48,4 +50,6 @@ py/tackbox/engines.py#_version_from_binary: no-report: binary missing or non-zer
 py/tackbox/engines.py#_version_from_npm_manifest: no-report: manifest missing or unparseable - the version banner degrades to "?"
 py/tackbox/engines.py#normalize_erclint_result: no-report: malformed engine output returns a failing result with the parse error on stderr
 py/tackbox/pyrules/unused_private.py#_Uses.visit_Constant: no-report: invalid forward-reference strings are values, not type references
+py/tests/test_engines_listfile.py#test_jscpd_endpoint_extended_length_name_maps_to_repo_relative: test-skip: only Windows resolves extended-length paths to the same file
 py/tests/test_publish_workflow.py#_find_matrix_job: no-report: malformed matrix entry in the scanned workflow yaml - skip it
+py/tests/test_unused_private.py#test_pep695_alias_candidates_and_self_reference: test-skip: Python before 3.12 cannot parse type alias statements

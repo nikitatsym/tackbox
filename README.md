@@ -40,7 +40,7 @@ client.go:42: ERC001: err-branch must propagate, capture, or carry
 the error into a terminal exit (err=err)
 ```
 
-One command brings the whole stack across Go, Python, Java, JS, TS,
+One command brings the whole stack across Go, Python, Java, Rust, JS, TS,
 Svelte, and Markdown - no `go install`, no `npm i`, no external
 `opengrep`:
 
@@ -61,10 +61,13 @@ uvx tackbox@latest lint .
 - **Broken cause chains** - a new exception thrown from a `catch` that
   drops the original (only its message survives), erasing the stack
   you'd actually debug from.
-- **Silently killed tests** - the `it.skip` with no explanation, the
-  failing test reborn as `test.todo`, the `it.only` that quietly turns
-  off the rest of the suite. Every skip must state a reason; focused
-  tests are always an error.
+- **Silently killed tests** - skips and expected failures need an approved
+  `test-skip` marker in every language, even when the framework displays a
+  reason. Focused tests are always an error.
+- **Inline suppressions** - disabling a linter, type checker, compiler
+  warning or coverage check needs an approved
+  [`check-skip` marker](docs/suppression.md#inline-directives). The directive
+  cannot turn off tackbox's own checks.
 - **Unused bindings** - unused imports and locals, trailing JS/TS/Svelte
   arguments, and dead private declarations. Required unused bindings follow
   the [language conventions](rules/DECISIONS.md#d021---unused-bindings-are-a-mandatory-lane-2026-10-10).
@@ -184,10 +187,11 @@ the whole tree, so a scoped CI lint cannot scope the wall away.
 
 ## Rules
 
-Covers ERC001-011 (Go, via `erclint`), JV001-007 and JV009-014 (Java, via
-`javalint`), Python exception, reporting, test, and unused-binding rules
-(via flake8), frontend rules (JS, TS, Svelte, via ESLint), duplication,
-and Markdown link integrity and declared-charset checks. References:
+Covers ERC001-012 (Go, via `erclint`), JV001-007 and JV009-015 (Java, via
+`javalint`), Python exception, reporting, test, suppression and unused-binding rules
+(via flake8), frontend rules (JS, TS, Svelte, via ESLint), basic
+[Rust checks](docs/rules.md#rust) (via ast-grep), duplication, and
+Markdown link integrity and declared-charset checks. References:
 [Go](go/README.md), [Java](java/README.md), [Python](py/README.md),
 [JS / TS / Svelte](js/README.md#rules), [Markdown](js/README.md#markdown),
 and the [cross-language rules](docs/rules.md) (core policy, duplication,

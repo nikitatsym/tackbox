@@ -15,8 +15,7 @@ from pathlib import Path
 
 TACKBOX_ROOT = Path(__file__).resolve().parents[2]
 
-# Swallowed exception; `# noqa` sits on the `try:` line - the line pyrules
-# reports the finding on - so a noqa-respecting run would suppress it.
+# The directive sits on the try line, where pyrules reports a swallowed exception.
 SWALLOW_NOQA = """def h():
     try:  # noqa
         work()
@@ -56,7 +55,6 @@ def _lint(root: Path) -> subprocess.CompletedProcess:
 
 
 def test_noqa_on_the_flagged_line_does_not_suppress(tmp_path):
-    # `# noqa` is banned as a class; our --disable-noqa must ignore it.
     (tmp_path / "h.py").write_text(SWALLOW_NOQA)
     _init(tmp_path)
     r = _lint(tmp_path)

@@ -60,13 +60,14 @@ func TestRepoRelPathHandlesRootCwd(t *testing.T) {
 // A backslash is a legal file name character off Windows, so the POSIX rewrite
 // must go through filepath.ToSlash and never a blanket string replace.
 func TestRepoRelPathKeepsLiteralBackslashOffWindows(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("backslash is a path separator on windows")
-	}
 	cwd := t.TempDir()
 	name := "od\\d.go"
-	if got := repoRelPath(filepath.Join(cwd, name), cwd); got != name {
-		t.Fatalf("repoRelPath = %q, want %q", got, name)
+	want := name
+	if runtime.GOOS == "windows" {
+		want = "od/d.go"
+	}
+	if got := repoRelPath(filepath.Join(cwd, name), cwd); got != want {
+		t.Fatalf("repoRelPath = %q, want %q", got, want)
 	}
 }
 

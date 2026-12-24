@@ -266,11 +266,11 @@ def test_mark_skip_bare_flags(tmp_path):
     assert r.returncode == 1 and "TBX008 python-test-skip" in r.stdout, r.stdout
 
 
-def test_mark_skip_with_reason_clean(tmp_path):
+def test_mark_skip_with_reason_flags(tmp_path):
     src = 'import pytest\n\n\n@pytest.mark.skip(reason="flaky upstream")\ndef test_x():\n    pass\n'
     _write(tmp_path, "t.py", src)
     r = _flake8(tmp_path, "t.py")
-    assert r.returncode == 0, r.stdout
+    assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
 def test_mark_skip_empty_string_flags(tmp_path):
@@ -280,11 +280,11 @@ def test_mark_skip_empty_string_flags(tmp_path):
     assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
-def test_mark_skip_positional_reason_clean(tmp_path):
+def test_mark_skip_positional_reason_flags(tmp_path):
     src = 'import pytest\n\n\n@pytest.mark.skip("flaky upstream")\ndef test_x():\n    pass\n'
     _write(tmp_path, "t.py", src)
     r = _flake8(tmp_path, "t.py")
-    assert r.returncode == 0, r.stdout
+    assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
 def test_mark_skip_from_import_mark_flags(tmp_path):
@@ -302,11 +302,11 @@ def test_skipif_without_reason_flags(tmp_path):
     assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
-def test_skipif_with_reason_clean(tmp_path):
+def test_skipif_with_reason_flags(tmp_path):
     src = 'import pytest\n\n\n@pytest.mark.skipif(True, reason="windows only")\ndef test_x():\n    pass\n'
     _write(tmp_path, "t.py", src)
     r = _flake8(tmp_path, "t.py")
-    assert r.returncode == 0, r.stdout
+    assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
 def test_xfail_bare_flags(tmp_path):
@@ -316,11 +316,11 @@ def test_xfail_bare_flags(tmp_path):
     assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
-def test_xfail_with_reason_clean(tmp_path):
+def test_xfail_with_reason_flags(tmp_path):
     src = 'import pytest\n\n\n@pytest.mark.xfail(reason="known bug 123")\ndef test_x():\n    pass\n'
     _write(tmp_path, "t.py", src)
     r = _flake8(tmp_path, "t.py")
-    assert r.returncode == 0, r.stdout
+    assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
 def test_pytest_skip_call_empty_flags(tmp_path):
@@ -337,18 +337,18 @@ def test_pytest_skip_call_blank_string_flags(tmp_path):
     assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
-def test_pytest_skip_call_reason_clean(tmp_path):
+def test_pytest_skip_call_reason_flags(tmp_path):
     src = 'import pytest\n\n\ndef test_x():\n    pytest.skip("needs docker")\n'
     _write(tmp_path, "t.py", src)
     r = _flake8(tmp_path, "t.py")
-    assert r.returncode == 0, r.stdout
+    assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
-def test_pytest_skip_call_variable_reason_trusted(tmp_path):
+def test_pytest_skip_call_variable_reason_flags(tmp_path):
     src = "import pytest\n\n\ndef test_x():\n    pytest.skip(msg_var)\n"
     _write(tmp_path, "t.py", src)
     r = _flake8(tmp_path, "t.py")
-    assert r.returncode == 0, r.stdout
+    assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
 def test_unittest_bare_skip_flags(tmp_path):
@@ -358,11 +358,11 @@ def test_unittest_bare_skip_flags(tmp_path):
     assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
-def test_unittest_skip_with_reason_clean(tmp_path):
+def test_unittest_skip_with_reason_flags(tmp_path):
     src = 'import unittest\n\n\n@unittest.skip("slow on ci")\ndef test_x():\n    pass\n'
     _write(tmp_path, "t.py", src)
     r = _flake8(tmp_path, "t.py")
-    assert r.returncode == 0, r.stdout
+    assert r.returncode == 1 and "TBX008" in r.stdout, r.stdout
 
 
 def test_bare_skip_without_unittest_import_clean(tmp_path):
@@ -382,6 +382,52 @@ def test_aliased_unittest_skip_does_not_gate_local_skip(tmp_path):
     _write(tmp_path, "t.py", src)
     r = _flake8(tmp_path, "t.py")
     assert r.returncode == 0, r.stdout
+
+
+def test_ordinary_mark_attributes_are_not_pytest(tmp_path):
+    _write(tmp_path, "display.py", "def display(mark):\n    if not mark.skip:\n        mark.xfail()\n")
+    r = _flake8(tmp_path, "display.py")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_other_skip_and_expected_failure_forms(tmp_path):
+    forms = [
+        'pytest.importorskip("external")',
+        'pytest.xfail("known bug")',
+        'pytestmark = pytest.mark.skipif(platform, reason="unsupported")',
+        'request.node.add_marker(pytest.mark.xfail(reason="known bug"))',
+        'item.add_marker("skip")',
+        'item.add_marker(marker="xfail")',
+        'pytestmark = mark.skipif(condition, reason="disabled")',
+        'pytest.param(1, marks=pytest.mark.skip)',
+        'pt.mark.skip(reason="no device")',
+        'ignore("no device")',
+        'unittest.skipIf(broken, "broken")',
+        'ut.skipUnless(network, "offline")',
+        'self.skipTest("offline")',
+        'raise ut.SkipTest("offline")',
+        'raise SkipTest',
+        'raise pytest.skip.Exception("offline")',
+        'raise pytest.xfail.Exception("known bug")',
+        '@unittest.expectedFailure',
+        '@xfail',
+        '@omit("no device")',
+    ]
+    imports = (
+        "import pytest as pt, unittest as ut, pytest, unittest\n"
+        "from pytest import mark, skip as ignore\n"
+        "from unittest import skip as omit, SkipTest, expectedFailure as xfail\n"
+    )
+    src = imports + "\n".join(forms) + "\ndef test_x(): pass\n"
+    src += "other.skip('clean')\nother.xfail()\nitem.add_marker('smoke')\n"
+    src += "with pytest.raises(pytest.skip.Exception): run()\n"
+    _write(tmp_path, "t.py", src)
+    r = _flake8(tmp_path, "t.py")
+    first = imports.count("\n") + 1
+    assert r.returncode == 1, r.stderr
+    assert [int(line.split(":")[1]) for line in r.stdout.splitlines() if "TBX008" in line] == list(
+        range(first, first + len(forms))
+    ), r.stdout
 
 
 def test_skip_marker_above_decorator_suppresses(tmp_path):

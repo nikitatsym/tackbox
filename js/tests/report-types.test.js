@@ -166,7 +166,7 @@ import 'tackbox/report/browser'
 test('the declarations themselves are error-free', () => {
   const prog = program({ 'server.mts': SERVER_TS, 'client.ts': CLIENT_TS }, { ...CLIENT, skipLibCheck: false })
   const own = prog.getSourceFiles().filter(sf => path.dirname(path.resolve(sf.fileName)) === REPORT_DIR)
-  assert.deepEqual(own.map(sf => path.basename(sf.fileName)).sort(), ['api.d.mts', 'browser.d.mts', 'node.d.mts'])
+  assert.deepEqual(own.map(sf => path.basename(sf.fileName)).sort(), ['api.d.mts', 'browser.d.mts', 'init.d.mts', 'node.d.mts'])
   const errs = own.flatMap(sf => [...prog.getSyntacticDiagnostics(sf), ...prog.getSemanticDiagnostics(sf)])
   assert.deepEqual(errs.map(d => ts.flattenDiagnosticMessageText(d.messageText, ' ')), [])
 })
@@ -180,7 +180,9 @@ for (const [variant, files, options] of [
     const prog = program(files, options)
     const checker = prog.getTypeChecker()
     const decl = prog.getSourceFiles().find(sf => path.resolve(sf.fileName) === path.join(REPORT_DIR, variant + '.d.mts'))
-    const declared = checker.getExportsOfModule(checker.getSymbolAtLocation(decl))
+    const symbols = checker.getExportsOfModule(checker.getSymbolAtLocation(decl))
+    assert.ok(!symbols.some(symbol => symbol.name === 'BaseInitOptions'))
+    const declared = symbols
       .filter(s => (s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s).flags & ts.SymbolFlags.Value)
       .map(s => s.name)
       .sort()

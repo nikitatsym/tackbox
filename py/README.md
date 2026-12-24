@@ -20,20 +20,34 @@ consumer flake8 configuration does not change the bundle.
 | TBX005 | useless-except | drop a try/except that only re-raises |
 | TBX006 | import-inside-function | move the import to module top |
 | TBX007 | exit-in-except | don't `sys.exit` in except; propagate |
-| TBX008 | test-skip | a skipped/xfailed test needs a reason |
+| TBX008 | test-skip | a skipped or xfailed test needs approval |
 | TBX010 | notify-lane | notify needs a narrow except type |
 | TBX011 | reporter-args | literal msg and dedup key; data in cause/tags |
 | TBX012 | unused-private | delete unused module-private code or make a cross-module API public |
+| TBX013 | check-suppression | inline check directives need approval |
 | F401 | unused-import | remove unused imports; declare re-exports in `__all__` |
 | F841 | unused-variable | remove unused local assignments; only bare `_` is a discard |
 
 Full ids carry the `python-` prefix (e.g. `python-swallowed-exception`).
 
-A skip reason is accepted in any of the natural forms:
-`@pytest.mark.skip(reason=...)`,
-`@pytest.mark.skipif(cond, reason=...)`,
-`@pytest.mark.xfail(reason=...)`, `pytest.skip(...)`, or
-`@unittest.skip(...)`. `contextlib.suppress` is a finding (TBX002); the one
+TBX013 covers `type: ignore`, `ty: ignore`, `pyrefly: ignore`, `noqa`
+(including `ruff:` and `flake8:`), pylint `disable`, `disable-next` and
+`skip-file`, pyright `ignore`, `off` and disabled diagnostics, mypy
+`ignore-errors` and `disable-error-code`, coverage `pragma: no cover` and
+`no branch`, `nosec` and [scanner ignores](../docs/suppression.md#inline-directives).
+Put `# check-skip: <reason>` immediately above the affected line.
+
+TBX008 requires an approved `# test-skip: <reason>` above the skip:
+
+- pytest `skip`, `importorskip`, `xfail` and `mark.skip`, `mark.skipif`,
+  `mark.xfail`, including `pytestmark`, parameter marks and `add_marker`;
+- unittest `skip`, `skipIf`, `skipUnless`, `expectedFailure`, `skipTest`
+  and direct raises of `SkipTest` or the pytest skip and xfail exceptions.
+
+The check recognizes explicit imports and aliases in the file, not runtime
+bindings. A reusable mark needs approval where it is defined.
+
+`contextlib.suppress` is a finding (TBX002); the one
 allowlisted use is `asyncio.CancelledError` around `await task` after
 `task.cancel()`, where the CancelledError on the await is the confirmation
 that the cancel propagated, not an error to log. The notify gate (TBX010) and

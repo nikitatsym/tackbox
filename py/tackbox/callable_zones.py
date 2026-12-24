@@ -27,6 +27,7 @@ class Zone:
 
 
 _CALLABLE_KINDS = {
+    "rust": ("function_item", "function_signature_item"),
     "python": (
         "function_definition",
         "lambda",

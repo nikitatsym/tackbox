@@ -20,13 +20,13 @@ import sys
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py"))
+from tackbox import store
+from tackbox.hashing import sha256_file
+
 REPO = Path(__file__).resolve().parent.parent
 ENGINES_DIR = REPO / "engines"
 PY_DIR = REPO / "py"
-
-sys.path.insert(0, str(PY_DIR))
-from tackbox import store  # noqa: E402
-from tackbox.hashing import sha256_file  # noqa: E402
 
 GO_COMMANDS = ("erclint", "erclint-opengrep", "tackbox-jscpd")
 # GOOS=linux probes executables with faccessat2, which Android kills via SIGSYS.
@@ -239,13 +239,15 @@ def verify_wheel_payload(wheel: Path, pkg_root: Path, pkg_name: str) -> None:
 
 
 def python_rule_entries(py_dir: Path) -> list[dict]:
+    package = py_dir / "tackbox"
+    sources = [*sorted((package / "pyrules").glob("*.py")), package / "rustlint.py", package / "scopes.py"]
     entries = [
         {
-            "id": f"pyrules/{source.name}", "kind": "rules",
-            "path": f"tackbox/pyrules/{source.name}", "sha256": sha256_file(source),
+            "id": source.relative_to(package).as_posix(), "kind": "rules",
+            "path": source.relative_to(py_dir).as_posix(), "sha256": sha256_file(source),
             "license": "MIT", "license_path": "tackbox/third_party/licenses/tackbox.LICENSE.txt",
         }
-        for source in sorted((py_dir / "tackbox" / "pyrules").glob("*.py"))
+        for source in sources
     ]
     # Dependency pins change findings even when the plugin source is unchanged.
     entries.append({"id": "pyrules/dependency-pins", "kind": "dependency",

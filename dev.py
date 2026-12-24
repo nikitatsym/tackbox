@@ -20,9 +20,10 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "py"))
+from tackbox import store
+
 _ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(_ROOT / "py"))
-from tackbox import store  # noqa: E402
 
 _bootstrapped = False
 _opengrep_dir: Path | None = None

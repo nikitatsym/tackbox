@@ -202,6 +202,7 @@ def test_published_tarball_excludes_test_suites():
             "js/report/node.mjs",
             "js/report/api.d.mts",
             "js/report/browser.d.mts",
+            "js/report/init.d.mts",
             "js/report/node.d.mts",
             "js/omp/index.mjs",
             "js/omp/index.js",

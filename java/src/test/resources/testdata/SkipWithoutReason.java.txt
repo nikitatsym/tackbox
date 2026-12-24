@@ -2,11 +2,8 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.Ignore;
 
-// JV007 (skip): a disabled test must carry a non-empty reason. A bare marker or an
-// empty / whitespace-only string value on @Disabled (JUnit 5) or @Ignore (JUnit 4)
-// fires; a non-empty reason is clean, and a non-literal value expression is trusted.
-// Matching is by simple name (no symbol solving) and there is no `// no-report:`
-// escape - the fix is always to put the reason into the annotation value.
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.junit.Assume.*;
 @Disabled // want "JV007"
 class SkipWithoutReason {
 
@@ -23,24 +20,64 @@ class SkipWithoutReason {
     void whitespaceReason() {}
 
     @Test
-    @Disabled("flaky upstream, issue 42")
-    void nonEmptyReasonIsClean() {}
+    @Disabled("flaky upstream, issue 42") // want "JV007"
+    void nonEmptyReason() {}
 
     @Test
     @Ignore // want "JV007"
     void bareIgnore() {}
 
     @Test
-    @Ignore("legacy, replaced by IT suite")
-    void ignoreWithReasonIsClean() {}
+    @Ignore("covered by the integration suite") // want "JV007"
+    void ignoreWithReason() {}
 
     @Test
     @Disabled(value = "") // want "JV007"
     void normalFormEmpty() {}
 
     @Test
-    @Disabled(value = "reason")
-    void normalFormWithReasonIsClean() {}
+    @Disabled(value = "reason") // want "JV007"
+    void normalFormWithReason() {}
+
+    @org.junit.jupiter.api.Disabled(REASON) // want "JV007"
+    @DisabledOnOs(OS.WINDOWS) // want "JV007"
+    @EnabledOnJre(JRE.JAVA_17) // want "JV007"
+    @DisabledIfEnvironmentVariable(named = "CI", matches = "true") // want "JV007"
+    @EnabledIf("online") // want "JV007"
+    @DisabledInNativeImage // want "JV007"
+    @EnabledForJreRange(min = JRE.JAVA_17) // want "JV007"
+    @DisabledIfSystemProperties({@DisabledIfSystemProperty(named = "ci", matches = "true")}) // want "JV007"
+    void conditional() {}
+
+    @org.testng.annotations.Test(enabled = false) // want "JV007"
+    void disabledTestNg() {}
+
+    @Test
+    // test-skip: requires a hardware token
+    @Ignore("hardware")
+    void marked() {}
+
+    // no-report: not the skip marker
+    @Disabled // want "JV007"
+    void wrongMarker() {}
+
+    @Test
+    void assumptions() {
+        assumeTrue(online()); // want "JV007"
+        assumeNotNull(device); // want "JV007"
+        org.junit.Assume.assumeThat(value, matcher); // want "JV007"
+        Assumptions.assumeFalse(offline()); // want "JV007"
+        Assumptions.abort("offline"); // want "JV007"
+        Assume.assumeNoException(exception); // want "JV007"
+        // test-skip: requires a network connection
+        assumeTrue(online());
+        Assumptions.assumingThat(online(), this::ping);
+        other.assumeTrue(true);
+        abort();
+        if (offline()) throw new TestAbortedException("offline"); // want "JV007"
+        if (offline()) throw new org.junit.AssumptionViolatedException("offline"); // want "JV007"
+        throw new org.testng.SkipException("offline"); // want "JV007"
+    }
 
     @Deprecated
     void unrelatedAnnotationIsClean() {}

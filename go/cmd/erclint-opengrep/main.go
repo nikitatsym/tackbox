@@ -110,7 +110,7 @@ func scanArgvByteBudget() int {
 // scanBatch runs opengrep over one batch of targets and writes its (translated,
 // path-rewritten) output to stdout/stderr, returning opengrep's exit code.
 func scanBatch(opengrep string, targets []string, rulesDir, scanCwd string, machine bool, origCwd string, stdout, stderr io.Writer) (int, error) {
-	full := []string{"scan", "--config", rulesDir, "--error"}
+	full := []string{"scan", "--config", rulesDir, "--error", "--disable-nosem"}
 	if machine {
 		full = append(full, "--json")
 	}

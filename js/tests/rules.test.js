@@ -577,13 +577,6 @@ test('ts-exit-in-catch', () => {
   })
 })
 
-// A skip/todo/skipIf/fixme in a chain rooted at bare it/test/describe, or a
-// bare xit/xdescribe/xtest, drops the test unless it carries a non-empty
-// in-call reason (node:test options skip/todo, playwright (cond, 'reason'))
-// or a test-skip marker above the statement. Chained forms
-// (skipIf(...)(...), skip.each(...)(...)) report once, on the inner call
-// carrying the skip property. A deeper root (queue.skip, foo.test.skip) is
-// out of scope.
 test('no-skipped-test', () => {
   ruleTester.run('no-skipped-test', require('../rules/no-skipped-test'), {
     valid: [
@@ -591,23 +584,62 @@ test('no-skipped-test', () => {
       '// test-skip: flaky upstream, issue 12\nit.skip("later", () => {})',
       'queue.skip()',
       'foo.test.skip("x")',
+      't.skip(); ctx.skip(); testInfo.fail(); this.skip()',
+      'test("n", t => { proto.skip(1); queue.skip(); t.queue.skip(); assert.fail() })',
+      'it("n", () => this.skip())',
+      'it("n", function () { function helper() { this.skip() } helper() })',
+      'test("n", ctx => items.forEach(ctx => ctx.skip()))',
+      'test("n", ({ proto }) => proto.skip(1))',
+      'test("n", ({ proto: skip }) => skip())',
+      'test("n", ({ skip }) => list.map(skip => skip()))',
+      'test("n", t => api.test("s", t2 => t2.skip()))',
+      'test("n", t => list.map(t => t.test("s", t2 => t2.skip())))',
+      'test("n", ({ skip }) => {\n// test-skip: needs hardware\nskip()\n})',
+      'test.each(values)("n", proto => proto.skip(1))',
+      'const run = cond ? queue : queue.skip',
+      'test("n", t => {\n// test-skip: hardware not available\nt.skip()\n})',
+      '// test-skip: platform lacks a PTY\nconst suite = cond ? describe : describe.skip',
       '// test-skip: pending backend, issue 34\nit.skipIf(cond)("n", f)',
-      // node:test options with a reason; non-literal reasons are trusted.
-      'it("n", { skip: "flaky upstream, issue 12" }, () => {})',
-      'test("n", { todo: "needs api endpoint" }, () => {})',
-      'test({ skip: "no name form, reason present" }, () => {})',
-      'it("n", { skip: why }, () => {})',
-      'it("n", { skip: `${why}` }, () => {})',
-      // falsy skip is not a skip; unrelated options are not inspectable.
+      '// test-skip: pending mobile support\ntest.skip(isMobile, "touch-only flow")',
+      '// test-skip: upstream bug in browser\ntest.fail()',
       'it("n", { skip: false }, () => {})',
       'it("n", { concurrency: 2 }, () => {})',
       '// test-skip: quarantined, issue 7\nit("n", { skip: true }, () => {})',
-      // playwright conditional with reason; non-literal reason trusted.
-      'test.skip(isMobile, "touch-only flow")',
-      'test.fixme(isWebkit, "portal rendering, issue 9")',
-      'test.skip(isMobile, reasonFor(env))',
+      'assert.fail("unexpected result")',
     ],
     invalid: [
+      { code: 'it("n", { skip: "flaky upstream, issue 12" }, () => {})', errors: [{ messageId: 'skipped' }] },
+      { code: 'test("n", { todo: "needs api endpoint" }, () => {})', errors: [{ messageId: 'skipped' }] },
+      { code: 'test({ skip: "no name form, reason present" }, () => {})', errors: [{ messageId: 'skipped' }] },
+      { code: 'it("n", { skip: why }, () => {})', errors: [{ messageId: 'skipped' }] },
+      { code: 'it("n", { skip: `${why}` }, () => {})', errors: [{ messageId: 'skipped' }] },
+      { code: 'test("n", { skip: false, ["todo"]: true }, f)', errors: [{ messageId: 'skipped' }] },
+      { code: 'test.skip(isMobile, "touch-only flow")', errors: [{ messageId: 'skipped' }] },
+      { code: 'test.fixme(isWebkit, "portal rendering, issue 9")', errors: [{ messageId: 'skipped' }] },
+      { code: 'test.skip(isMobile, reasonFor(env))', errors: [{ messageId: 'skipped' }] },
+      { code: 'test("n", () => { test.skip(cond, "reason"); test.fixme(true, "later"); test.fail() })',
+        errors: [{ messageId: 'skipped' }, { messageId: 'skipped' }, { messageId: 'skipped' }] },
+      { code: 'test.fail(knownBug, "issue 42")', errors: [{ messageId: 'skipped' }] },
+      { code: 'test("n", t => t.skip("no device"))', errors: [{ messageId: 'skipped' }] },
+      { code: 'test("n", ({ skip }) => { skip() })', errors: [{ messageId: 'skipped' }] },
+      { code: 'test("n", ({ skip: omit }) => later(() => omit()))', errors: [{ messageId: 'skipped' }] },
+      { code: 'test("n", t => t.test("sub", t2 => t2.skip()))', errors: [{ messageId: 'skipped' }] },
+      { code: 'test("n", t => t.test("s", t2 => t2.test("ss", ({ todo }) => todo())))', errors: [{ messageId: 'skipped' }] },
+      { code: 'test("n", t => t.test("s", { skip: true }, f))', errors: [{ messageId: 'skipped' }] },
+      { code: 'test({ timeout: 500 }, context => context["todo"]())', errors: [{ messageId: 'skipped' }] },
+      { code: 'it("n", async ctx => { await run(() => ctx.skip()) })', errors: [{ messageId: 'skipped' }] },
+      { code: 'test("n", async ({ page }, testInfo) => { testInfo.skip(); testInfo.fixme(); testInfo.fail() })',
+        errors: [{ messageId: 'skipped' }, { messageId: 'skipped' }, { messageId: 'skipped' }] },
+      { code: 'test.info().skip()', errors: [{ messageId: 'skipped' }] },
+      { code: 'test.beforeEach(async ({}, info) => info.fixme())', errors: [{ messageId: 'skipped' }] },
+      { code: 'it("n", function () { this.skip() })', errors: [{ messageId: 'skipped' }] },
+      { code: 'it("n", function () { later(() => this.skip()) })', errors: [{ messageId: 'skipped' }] },
+      { code: 'const suite = cond ? describe : describe.skip', errors: [{ messageId: 'skipped' }] },
+      { code: '(cond ? test["skip"] : test)("n", fn)', errors: [{ messageId: 'skipped' }] },
+      { code: 'test["skip"]("name", fn)', errors: [{ messageId: 'skipped' }] },
+      { code: 'it.fails("known failure", fn)', errors: [{ messageId: 'skipped' }] },
+      { code: 'test.failing.each(data)("name", fn)', errors: [{ messageId: 'skipped' }] },
+      { code: 'test.runIf(cond)("n", f)', errors: [{ messageId: 'skipped' }] },
       { code: 'it.skip("later", () => {})', errors: [{ messageId: 'skipped' }] },
       { code: 'test.todo("write this")', errors: [{ messageId: 'skipped' }] },
       { code: 'xit("x", () => {})', errors: [{ messageId: 'skipped' }] },
@@ -642,6 +674,7 @@ test('no-focused-test', () => {
     ],
     invalid: [
       { code: 'it.only("x", f)', errors: [{ messageId: 'focused' }] },
+      { code: 'it["only"]("x", f)', errors: [{ messageId: 'focused' }] },
       { code: 'describe.only("g", f)', errors: [{ messageId: 'focused' }] },
       { code: 'fit("x", f)', errors: [{ messageId: 'focused' }] },
       { code: 'fdescribe("g", f)', errors: [{ messageId: 'focused' }] },

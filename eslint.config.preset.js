@@ -14,7 +14,7 @@ const base = {
 
 module.exports = [
   { files: ['**/*.{js,mjs,cjs,jsx}'], ...base },
-  { ...base, files: ['**/*.{ts,tsx}'], languageOptions: { parser: tsParser } },
+  { files: ['**/*.{ts,tsx,mts,cts}'], ...base },
   {
     ...base,
     files: ['**/*.svelte'],

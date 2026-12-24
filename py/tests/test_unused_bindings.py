@@ -34,6 +34,7 @@ def test_unused_python_bindings_reach_both_output_forms(tmp_path):
         assert result.returncode == 1, result.stderr
         assert {(f.rule, f.line) for f in findings} == {
             ("python-unused-import", 1), ("python-unused-variable", 3),
+            ("python-check-suppression", 1),
         }
 
 

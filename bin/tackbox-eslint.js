@@ -39,7 +39,7 @@ function readFilesFrom(listPath) {
 
 function parseModule(file, code) {
   const ext = path.extname(file)
-  if (ext === '.ts' || ext === '.tsx') {
+  if (ext === '.ts' || ext === '.tsx' || ext === '.mts' || ext === '.cts') {
     return require('@typescript-eslint/parser').parse(code, {
       ecmaVersion: 'latest',
       sourceType: 'module',
@@ -138,9 +138,7 @@ async function main() {
   }
   validateDeclarations(decls)
   const eslint = new ESLint({
-    // Inline directives (eslint-disable ... tackbox/<rule>) would be an
-    // uninventoried, ungated bypass of every tackbox JS rule. Closed here on
-    // the hermetic/published wrapper path; the preset closes it for consumers.
+    // Even an approved directive must not disable tackbox's own rules.
     allowInlineConfig: false,
     overrideConfigFile: path.join(__dirname, '..', 'eslint.config.preset.js'),
     overrideConfig: [{ settings: { tackbox: { reporters: decls.map(d => d.raw) } } }],

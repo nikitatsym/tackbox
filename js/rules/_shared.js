@@ -454,7 +454,10 @@ function setSuppressedReporter(reporter) {
 }
 
 function reportWithMarker(context, descriptor, anchor, kind, messages) {
-  const line = markerAbove(context, anchor, kind)
+  reportOrSuppress(context, descriptor, kind, messages, markerAbove(context, anchor, kind))
+}
+
+function reportOrSuppress(context, descriptor, kind, messages, line) {
   if (line === null) {
     context.report(descriptor)
   } else if (suppressedReporter) {
@@ -820,6 +823,11 @@ function notifyCaptureConflict(context, block, errName) {
   return found
 }
 
+function staticPropertyName(key, computed) {
+  if (!computed && key.type === 'Identifier') return key.name
+  return isStaticString(key) ? staticStringValue(key) : null
+}
+
 const TEST_ROOTS = new Set(['it', 'test', 'describe'])
 
 // matchesTestModifier: does callee name a test-modifier form - a bare alias in
@@ -831,7 +839,7 @@ function matchesTestModifier(callee, bareSet, isModifierProp) {
     let cur = callee
     let prop = false
     while (cur && cur.type === 'MemberExpression') {
-      if (!cur.computed && cur.property.type === 'Identifier' && isModifierProp(cur.property.name)) prop = true
+      if (isModifierProp(staticPropertyName(cur.property, cur.computed))) prop = true
       cur = cur.object
     }
     return prop && cur.type === 'Identifier' && TEST_ROOTS.has(cur.name)
@@ -847,6 +855,7 @@ module.exports = {
   DEDUP_KEY_RE,
   TEST_ROOTS,
   calleeName,
+  resolveVar,
   argFlows,
   isTestFile,
   tier1ReporterName,
@@ -863,6 +872,9 @@ module.exports = {
   walk,
   blockHasThrow,
   blockHasReport,
+  markerLine,
+  precedingSvelteSibling,
+  reportOrSuppress,
   reportWithMarker,
   setSuppressedReporter,
   enclosingFn,
@@ -870,6 +882,7 @@ module.exports = {
   someNode,
   errObjectFlows,
   objectCarriesErr,
+  staticPropertyName,
   matchesTestModifier,
   makeHandledAnalysis,
 }

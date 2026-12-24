@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import nl.tsym.tackbox.javalint.rules.ChainRule;
+import nl.tsym.tackbox.javalint.rules.CheckSuppressionRule;
 import nl.tsym.tackbox.javalint.rules.DoubleCaptureRule;
 import nl.tsym.tackbox.javalint.rules.ExitRule;
 import nl.tsym.tackbox.javalint.rules.NotifyGateRule;
@@ -93,7 +94,8 @@ public final class Javalint {
         out.addAll(new DoubleCaptureRule(rec).check(name, cu));
         out.addAll(new NotifyGateRule(rec).check(name, cu, markers));
         out.addAll(new ReporterArgsRule(rec).check(name, cu));
-        out.addAll(new SkipRule().check(name, cu));
+        out.addAll(new SkipRule().check(name, cu, markers));
+        out.addAll(new CheckSuppressionRule().check(name, cu));
         out.addAll(UnusedBindings.check(name, content, cu));
         return out;
     }

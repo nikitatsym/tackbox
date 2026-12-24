@@ -32,7 +32,7 @@ npm install --save-dev tackbox eslint
 
 `@typescript-eslint/parser`, `@typescript-eslint/eslint-plugin`, and
 `svelte-eslint-parser` ship as direct dependencies. The bundled preset
-handles `.ts`, `.tsx`, `.svelte`, and `<script lang="ts">` blocks. Direct
+handles `.ts`, `.tsx`, `.mts`, `.cts`, `.svelte`, and `<script lang="ts">` blocks. Direct
 flat-config integration registers both rule plugins:
 
 ```js
@@ -44,12 +44,19 @@ export default [
   {
     plugins: { tackbox, '@typescript-eslint': tsPlugin },
     languageOptions: { parser: tsParser },
+    linterOptions: { noInlineConfig: true },
     rules: tackbox.configs.recommended.rules,
   },
 ]
 ```
 
-Or run the bundled preset via the bin wrapper:
+`noInlineConfig: true` ignores inline ESLint configuration for the whole
+run. Even an approved `eslint-disable` cannot turn off a project rule in
+that run. The bundled preset also sets this option. To let directives
+control project rules, run the project's own ESLint configuration separately
+from tackbox.
+
+Run the bundled preset via the bin wrapper:
 
 ```bash
 npx tackbox-eslint src/**/*.{ts,svelte}
@@ -71,7 +78,8 @@ npx tackbox-eslint src/**/*.{ts,svelte}
 | `tackbox/ts-rethrow-without-cause` | `throw new` in catch needs `{cause}` |
 | `tackbox/ts-useless-catch`         | catch that only re-throws is a no-op |
 | `tackbox/ts-exit-in-catch`         | no `process.exit` inside catch       |
-| `tackbox/no-skipped-test`          | skip/todo needs `test-skip:` marker  |
+| `tackbox/no-check-suppression`     | directives need `check-skip:`        |
+| `tackbox/no-skipped-test`          | skips and expected failures need `test-skip:` |
 | `tackbox/no-focused-test`          | banned `.only`/`f`-tests; no escape  |
 | `@typescript-eslint/no-unused-vars` | unused imports, bindings, arguments |
 | `no-unused-private-class-members` | remove dead private class members    |
@@ -122,15 +130,31 @@ Full constraints per rule:
   caught error is a no-op wrapper; remove the try/catch.
 - `ts-exit-in-catch` - `process.exit(...)` inside a `catch` masks the
   exception; let it propagate.
-- `no-skipped-test` - a skip/todo/skipIf in a chain rooted at bare
-  `it` / `test` / `describe` (`it.skip`, `test.todo`, `it.skipIf(c)(...)`,
-  `it.skip.each(...)(...)`), or a bare `xit` / `xdescribe` / `xtest`,
-  silently drops coverage. Chained forms report once, on the inner call.
-  A deeper root (`queue.skip`, `foo.test.skip`) is out of scope. Escape
-  with a `// test-skip: <reason>` marker directly above the statement.
-  A skip reason is also accepted in the call itself: node:test options
-  (`{ skip: 'reason' }` / `{ todo: 'reason' }`) and Playwright's
-  `test.skip(cond, 'reason')` / `test.fixme(cond, 'reason')`.
+- `no-check-suppression` - flags `eslint-disable` and `oxlint-disable`
+  (including `-line` and `-next-line`), `@ts-ignore`, `@ts-nocheck`,
+  `@ts-expect-error`, `svelte-ignore`, and coverage exclusions for Istanbul,
+  c8, V8 and `node:coverage`, plus
+  [scanner ignores](../docs/suppression.md#inline-directives). Only directive comments count, not strings or
+  mentions in prose. Negative type tests need approval too: the compiler
+  checks for *an* error, not necessarily the intended one. Place
+  `// check-skip: <reason>` in the comment block directly above each
+  directive, or `<!-- check-skip: <reason> -->` above a Svelte template directive.
+  [Approval example](../docs/suppression.md#markers).
+- `no-skipped-test` - `skip`, `todo`, `skipIf`, `runIf`, `fixme`, `fail`,
+  `fails` or `failing` in a chain rooted at bare `it`, `test` or `describe`,
+  and bare `xit`, `xdescribe` or `xtest`. Chained forms report once, on
+  the inner call. Conditional choices such as `cond ? describe : describe.skip`
+  count too. The rule checks `skip` and `todo` on the context parameter of
+  an inline test or node:test subtest callback, including destructured
+  bindings such as `({ skip: omit }) => omit()`, Mocha's `this.skip()` in a
+  `function` callback,
+  Playwright's `skip`, `fixme` and `fail` on the second callback parameter
+  or `test.info()`, and node:test `skip` or `todo` options in an object
+  literal (`false` is not a skip). It does not infer context from a variable
+  name, a separately declared callback, a data parameter of `test.each`, or
+  unrelated objects such as `queue.skip()`.
+  Put an approved `// test-skip: <reason>` above the statement. Neither
+  a condition nor a reason in the call replaces approval.
 - `no-focused-test` - a `.only` in a chain rooted at bare `it` / `test` /
   `describe` (`it.only`, `describe.only`, `test.only.each(...)(...)`), or a
   bare `fit` / `fdescribe` / `ftest`, disables the rest of the suite. No
@@ -163,7 +187,8 @@ immediately above an element:
 <button onclick={...}>go</button>
 ```
 
-It suppresses a marker-honoring rule's finding anywhere inside that
+Except for `check-skip`, which covers only the next directive, the HTML
+marker suppresses a marker-honoring rule's finding anywhere inside that
 element - element-wide on purpose, since an inline handler can span
 lines (D011 A8) - and stops at the element boundary: following
 siblings still report. Recognition reads the enclosing element's

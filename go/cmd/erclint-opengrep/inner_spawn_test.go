@@ -27,7 +27,7 @@ func writeOpengrepStub(t *testing.T) string {
 		"for a in \"$@\"; do\n" +
 		"  if [ \"$skip\" = \"1\" ]; then skip=0; continue; fi\n" +
 		"  case \"$a\" in\n" +
-		"    scan|--error|--json) ;;\n" +
+		"    scan|--error|--json|--disable-nosem) ;;\n" +
 		"    --config) skip=1 ;;\n" +
 		"    *) printf '%s\\n' \"$a\" >> \"$rec\" ;;\n" +
 		"  esac\n" +
@@ -141,7 +141,7 @@ func writeOpengrepFindingStub(t *testing.T) string {
 		"  case \"$a\" in\n" +
 		"    --json) json=1 ;;\n" +
 		"    --config) skip=1 ;;\n" +
-		"    scan|--error) ;;\n" +
+		"    scan|--error|--disable-nosem) ;;\n" +
 		"    *) targets=\"$targets $a\" ;;\n" +
 		"  esac\n" +
 		"done\n" +
@@ -284,7 +284,7 @@ func main() {
 			continue
 		}
 		switch arg {
-		case "scan", "--error", "--json":
+		case "scan", "--error", "--json", "--disable-nosem":
 		case "--config":
 			skip = true
 		default:
@@ -313,7 +313,7 @@ func main() {
 			continue
 		}
 		switch arg {
-		case "scan", "--error":
+		case "scan", "--error", "--disable-nosem":
 		case "--config":
 			skip = true
 		case "--json":

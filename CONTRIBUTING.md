@@ -15,6 +15,7 @@ gate is [dev.py](dev.py), with text hygiene in [hygiene.py](hygiene.py).
 The following host toolchains must be on `PATH`:
 
 - Go, at the version `go.mod` requires;
+- Bash for the shell gate tests (on Windows, the Bash shipped with Git for Windows);
 - Node.js with npm, at the major version `.github/workflows/ci.yml` sets up;
 - a JDK with Maven, at the Java release `java/pom.xml` sets;
 - uv.

@@ -23,10 +23,11 @@ uvx tackbox@latest lint .
 | ERC005 | doublecapture | no capture and `return err` together |
 | ERC006 | fingerprint   | no raw input; static msg; dedupKey   |
 | ERC007 | recoverswallow| recover must report or re-panic      |
-| ERC008 | skiptest      | skipped test must state a reason     |
+| ERC008 | skiptest      | test skip needs approval             |
 | ERC009 | notifygate    | notify must be narrowed (condition)  |
 | ERC010 | unused        | remove unused unexported declarations |
 | ERC011 | unusedparams  | remove unused private-function parameters |
+| ERC012 | checkskip     | inline check directives need approval |
 
 Details per rule:
 
@@ -66,11 +67,10 @@ Details per rule:
 - ERC007 `recoverswallow` - a `recover()` must report the recovered
   value (to `go/report` or a declared sink that receives it) or
   re-panic; a bare recover-and-continue needs `// no-report: <reason>`.
-- ERC008 `skiptest` - in `_test.go`, a `Skip`/`Skipf` on
-  `testing.T`/`B`/`F` must carry a non-empty reason argument
-  (non-literal arguments are trusted); a bare `SkipNow()` needs
-  `// test-skip: <reason>` directly above. Resolution is by origin: a
-  local type's own `Skip` method is not a test skip.
+- ERC008 `skiptest` - `Skip`, `Skipf` and `SkipNow` on `testing.T`, `B`,
+  `F` or `TB` need an approved `// test-skip: <reason>` directly above
+  the method selection, even in a shared helper outside `_test.go` or
+  when saving a callback. A local type's own `Skip` does not count.
 - ERC009 `notifygate` - a `go/report.Notify` carrying the caught error
   may terminate an err-branch only when it sits under an additional
   condition (an `if`/`switch` inside the branch); an unconditional
@@ -78,9 +78,14 @@ Details per rule:
   user lane and blinds telemetry. The complement of a narrowed notify
   stays covered by ERC001; a `// no-report: <reason>` marker above the
   branch suppresses.
+- ERC012 `checkskip` - `//nolint`, `//lint:ignore`, `//lint:file-ignore`,
+  `//#nosec` and [scanner ignores](../docs/suppression.md#inline-directives)
+  need an approved `// check-skip: <reason>` above their line. Opengrep
+  ignores cannot disable tackbox's recover check.
 
 `_test.go` files are skipped by ERC001-007 and ERC009. ERC008 checks
-test skips, and ERC010-011 check unused declarations and parameters in tests.
+skips, ERC010-011 check unused declarations and parameters, and ERC012
+checks directives in tests.
 
 ### Unused declarations (ERC010)
 

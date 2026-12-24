@@ -15,11 +15,11 @@ func TestWhitespaceReason(t *testing.T) {
 }
 
 func TestWithReason(t *testing.T) {
-	t.Skip("flaky upstream, tracked in issue 42")
+	t.Skip("flaky upstream, tracked in issue 42") // want `ERC008:.*Skip`
 }
 
 func TestSkipfWithReason(t *testing.T) {
-	t.Skipf("unsupported on %s", "plan9")
+	t.Skipf("unsupported on %s", "plan9") // want `ERC008:.*Skipf`
 }
 
 func TestSkipfEmptyFormat(t *testing.T) {
@@ -48,12 +48,12 @@ func TestSkipNowMarkerNotAdjacent(t *testing.T) {
 
 func TestDynamicReason(t *testing.T) {
 	reason := "computed at runtime"
-	t.Skip(reason)
+	t.Skip(reason) // want `ERC008:.*Skip`
 }
 
 func TestErrValueReason(t *testing.T) {
 	err := doWork()
-	t.Skip(err)
+	t.Skip(err) // want `ERC008:.*Skip`
 }
 
 func BenchmarkNoReason(b *testing.B) {
@@ -61,7 +61,16 @@ func BenchmarkNoReason(b *testing.B) {
 }
 
 func BenchmarkWithReason(b *testing.B) {
-	b.Skip("allocation-bound, meaningless under race")
+	b.Skip("allocation-bound, meaningless under race") // want `ERC008:.*Skip`
+}
+
+func skipThroughInterface(t testing.TB) {
+	skip := t.SkipNow // want `ERC008:.*SkipNow`
+	skip()
+}
+
+func FuzzSkip(f *testing.F) {
+	(f.Skipf)("needs %s", "linux") // want `ERC008:.*Skipf`
 }
 
 type fakeT struct{}

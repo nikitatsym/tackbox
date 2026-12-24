@@ -52,7 +52,20 @@ def _stub_go_binary(monkeypatch):
     )
 
 
-def _write_empty_jscpd_stub(path: Path) -> None:
+def _write_empty_jscpd_stub(path: Path) -> Path:
+    if os.name == "nt":
+        path = path.with_suffix(".cmd")
+        path.write_text(
+            "@echo off\n"
+            ":next\n"
+            'if "%~1"=="" exit /b 1\n'
+            'if "%~1"=="--output" goto report\n'
+            "shift\ngoto next\n"
+            ":report\n"
+            '>"%~2\\jscpd-report.json" echo {"duplicates":[]}\n',
+            encoding="utf-8",
+        )
+        return path
     path.write_text(
         "#!/bin/sh\n"
         'out=""\n'
@@ -63,6 +76,7 @@ def _write_empty_jscpd_stub(path: Path) -> None:
         encoding="utf-8",
     )
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
 
 
 # -- go binaries: --paths-from list-file -----------------------------------
@@ -91,14 +105,10 @@ def test_dev_opengrep_argv_uses_paths_from_not_positional(monkeypatch, tmp_path)
     assert _after(argv, "--opengrep") == str(tmp_path / "store" / "opengrep")
 
 
-@pytest.mark.skipif(
-    os.name == "nt", reason="jscpd test stubs require POSIX shell execution"
-)
 def test_dev_jscpd_argv_uses_paths_from_not_positional(monkeypatch, tmp_path):
     _stub_go_binary(monkeypatch)
     jscpd = tmp_path / "jscpd"
-    _write_empty_jscpd_stub(jscpd)
-    _resolve_to(monkeypatch, jscpd)
+    _resolve_to(monkeypatch, _write_empty_jscpd_stub(jscpd))
     repo = tmp_path / "repo"
     repo.mkdir()
     argv = _dev("tackbox-jscpd").build_argv(
@@ -122,14 +132,10 @@ def test_hermetic_opengrep_argv_uses_paths_from(monkeypatch, tmp_path):
     assert _after(argv, "--opengrep") == str(tmp_path / "store" / "opengrep")
 
 
-@pytest.mark.skipif(
-    os.name == "nt", reason="jscpd test stubs require POSIX shell execution"
-)
 def test_hermetic_jscpd_argv_uses_paths_from(monkeypatch, tmp_path):
     jscpd = tmp_path / "store" / engines.exe_name("jscpd")
     jscpd.parent.mkdir()
-    _write_empty_jscpd_stub(jscpd)
-    _resolve_to(monkeypatch, jscpd)
+    _resolve_to(monkeypatch, _write_empty_jscpd_stub(jscpd))
     repo = tmp_path / "repo"
     repo.mkdir()
     argv = _herm("tackbox-jscpd").build_argv(
@@ -265,6 +271,7 @@ def test_jscpd_preparation_parses_only_unique_physical_endpoint_files(
 
 def test_jscpd_endpoint_extended_length_name_maps_to_repo_relative(tmp_path):
     if os.name != "nt":
+        # test-skip: only Windows resolves extended-length paths to the same file
         pytest.skip("extended-length prefixes are a windows path spelling")
     a = tmp_path / "sub" / "a.py"
     a.parent.mkdir()

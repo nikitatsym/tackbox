@@ -8,20 +8,92 @@ this file holds the details.
 A marker is `<keyword>: <reason>` carried by the language's
 ordinary comment token:
 
-- Go, Java, JS/TS: a `//` line comment. Block comments are never markers,
-  except for [`dup-ok`](rules.md#duplication-dup001-dup002-dup003).
+- Go, Java, JS/TS, [Rust](rules.md#rust): a `//` line comment. Block comments
+  are never markers, except for [`dup-ok`](rules.md#duplication-dup001-dup002-dup003).
 - Python: a `#` comment.
 - Svelte: inside `<script>` blocks the `//` form works as in JS/TS;
   the template adds two forms - a `//` comment inside a `{...}`
   expression (line-adjacent, as ever) and an HTML comment
-  immediately above an element (see
+  immediately above an element or a suppression directive (see
   [Svelte template markers](../js/README.md#svelte-template-markers)).
 
 The keywords that suppress a finding are `no-report`, `parse-skip`,
-`nil-return`, `test-skip`, and `dup-ok`. Placement per rule (above the `try`,
+`nil-return`, `test-skip`, `check-skip`, and `dup-ok`. Placement per rule (above the `try`,
 standalone above the block, directly above the statement) is each rule's own
 contract. A marker suppresses only with a reason of at least 10 characters
 (D009).
+
+For `test-skip` and `check-skip`, a reason may continue on adjacent
+standalone comment lines. The marker line itself must meet the minimum
+length and is the only line copied into the approval. A blank line or
+intervening code ends the comment block.
+
+A skip or expected failure needs `test-skip` above the call, mark,
+annotation or attribute in every language. Keep the framework reason for
+people reading the test output; it cannot replace the marker or its approval.
+For example, in `test_device.py`:
+
+```python
+def test_device():
+    if not device_available():
+        # test-skip: needs a physical USB device
+        pytest.skip("no device")
+```
+
+The approval line is `test_device.py#test_device: test-skip: needs a physical USB device`.
+
+### Inline directives
+
+`check-skip` covers one directive, not a block of directives. Put the marker
+in a standalone comment immediately above the line where the directive
+starts, even if the directive trails code. A reason in the directive does
+not replace the marker. In a Svelte template use an HTML comment above the
+directive. A file-wide disable needs the same approval as a one-line disable.
+
+```python
+# check-skip: exercise rejection of invalid input
+validate(42)  # type: ignore[arg-type]
+```
+
+```go
+// check-skip: external driver calls this entry point
+func entry() {} //nolint:unused
+```
+
+```java
+// check-skip: the library exposes only a raw class token
+@SuppressWarnings("unchecked")
+```
+
+```rust
+// check-skip: the plugin loader finds this symbol by name
+#[cfg_attr(test, allow(dead_code))]
+```
+
+For a negative type test:
+
+```ts
+// check-skip: the API must reject file paths
+// @ts-expect-error a byte array is required
+createSchema('file')
+```
+
+At file scope in `tests/schema.ts` the approval line is
+`tests/schema.ts: check-skip: the API must reject file paths`. Approval
+excuses the directive; it does not switch inline configuration back on.
+In particular, ESLint ignores `eslint-disable` for **all** rules in a run
+with `noInlineConfig: true`, including the project's own rules. A separate
+run follows that tool's configuration. See [direct ESLint integration](../js/README.md#direct-eslint-integration).
+
+The [language references](rules.md) list the recognized forms. Scanner
+ignores (`nosem`, `nosemgrep`, `noopengrep`, `ast-grep-ignore`, `NOSONAR`)
+are checked in Python, Go, Java, Rust, JS, TS and Svelte. Formatter switches
+are not suppressions. A directive can still work after an explanation in
+one comment, for example `# best effort  # noqa: BLE001`. Some scanners
+recognize a keyword anywhere in the comment, even in prose. The checks
+recognize syntax, not whether the project actually runs the tool.
+
+### Marker inventory
 
 The approvals check inventories every comment that contains one of those
 keywords, or `long-comment`, followed by a colon - anywhere in the comment,
@@ -35,9 +107,13 @@ in raw source instead ([escapes](escapes.md)).
 The format and example are in the [README](../README.md#approval-manifest);
 `--draft` and the exit codes are under [Commands](../README.md#commands).
 
-The chain walks functions, classes, methods, or Markdown headings,
-joined by `.`; an entry with no `#` sits at file scope. Anonymous
-scopes (lambdas, arrows, IIFEs) appear as 8-hex content hashes; Java
+The chain walks functions, classes, methods, Rust modules, traits and
+`impl` blocks, or Markdown headings, joined by `.`; an entry with no `#`
+sits at file scope. In Rust, `impl A` contributes `A` and `impl Close for A`
+contributes `<A as Close>`, so `lib.rs#io.A.close` and
+`lib.rs#io.<A as Close>.close` are distinct. Generic arguments stay in the
+address, with whitespace removed from the type and trait names.
+Anonymous scopes (lambdas, arrows, closures, IIFEs) appear as 8-hex content hashes; Java
 overloads carry a parameter-type signature; same-name siblings take
 an `@k` ordinal. Repeat the line for each identical occurrence.
 

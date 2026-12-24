@@ -138,6 +138,8 @@ def test_headers_stop_before_body_content_and_include_required_boundary() -> Non
     cases = [
         ("def f(x: int = call()) -> result():\n    body()\n", "python", ":", "body"),
         ("package p\nfunc f(x int) string { body(); return \"\" }\n", "go", "{", "body"),
+        ("pub fn f<T>(x: T) where T: Copy { body(); }", "rust", "{", "body"),
+        ("trait Reader { fn read(&self) -> u8; }", "rust", ";", ""),
         ("class C { String f(String x) throws E { body(); } }\n", "java", "{", "body"),
         ("const f = (x = call()) => body(x);\n", "javascript", "=>", "body"),
         ("class C { abstract f(x: T): R; }\n", "typescript", ";", ""),

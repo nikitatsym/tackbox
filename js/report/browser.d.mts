@@ -1,18 +1,8 @@
 import type { BrowserOptions } from '@sentry/browser'
-import type { BaseInitOptions, Notice } from './api.mjs'
+import type { Notice } from './api.mjs'
+import type { BaseInitOptions } from './init.mjs'
 
-export type { Notice, NoticeLevel, Tags } from './api.mjs'
-export {
-  isReady,
-  verify,
-  flush,
-  reportError,
-  reportWarn,
-  reportQuiet,
-  reportSynthError,
-  notify,
-  reportPanic,
-} from './api.mjs'
+export * from './api.mjs'
 
 type Integration = Extract<NonNullable<BrowserOptions['integrations']>, readonly unknown[]>[number]
 

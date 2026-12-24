@@ -742,6 +742,19 @@ def _block_edit(r: subprocess.CompletedProcess) -> str:
     return r.stderr
 
 
+def test_post_edit_rust_reports_the_added_discard_not_a_preexisting_skip(tmp_path):
+    _dev_py(tmp_path)
+    target = tmp_path / "case.rs"
+    before = "#[test]\n#[ignore]\nfn check() { work().unwrap(); }\n"
+    target.write_text(before)
+    _init(tmp_path)
+    old, new = "work().unwrap();", "work().ok();"
+    target.write_text(before.replace(old, new))
+    reason = _block_edit(_post_edit(tmp_path, target.name, old, new))
+    assert "case.rs:3" in reason and "RS001" in reason
+    assert "RS003" not in reason
+
+
 def test_post_edit_unapproved_marker_blocks(tmp_path):
     _dev_py(tmp_path)
     _init(tmp_path)

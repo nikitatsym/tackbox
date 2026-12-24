@@ -38,7 +38,7 @@ public final class MarkerIndex {
 
     public MarkerIndex(CompilationUnit cu) {
         List<LineComment> comments = new ArrayList<>();
-        for (Comment c : cu.getAllContainedComments()) {
+        for (Comment c : cu.getAllComments()) {
             if (!(c instanceof LineComment lc) || lc.getRange().isEmpty()) {
                 continue;
             }
@@ -71,7 +71,7 @@ public final class MarkerIndex {
                 groupMarker = null;
             }
             Marker m = Marker.parse(c.getContent(), begin);
-            if (m != null) {
+            if (m != null && m.kind() != Marker.Kind.CHECK_SKIP) {
                 groupMarker = m; // later comment wins: nearest the node
             }
             groupLast = end;
@@ -104,7 +104,7 @@ public final class MarkerIndex {
     /** True iff only whitespace precedes the comment on its own line: a
      *  comment trailing code must never join or start a standalone block,
      *  so it stays invisible to grouping and to marker lookup. */
-    private static boolean isStandalone(LineComment c) {
+    public static boolean isStandalone(LineComment c) {
         Optional<JavaToken> tok = c.getTokenRange().map(tr -> tr.getBegin());
         Optional<JavaToken> prev = tok.flatMap(JavaToken::getPreviousToken);
         while (prev.isPresent() && prev.get().getCategory() == JavaToken.Category.WHITESPACE_NO_EOL) {

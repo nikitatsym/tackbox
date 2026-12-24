@@ -324,7 +324,7 @@ def _npm_or_fail() -> str:
 
 
 @pytest.fixture
-def scripted_lock(tmp_path):
+def scripted_lock(tmp_path, monkeypatch):
     """A lockfile of one package with an install script, served by a local
     registry for the test's duration: (lock dir, npm, install-script marker)."""
     npm = _npm_or_fail()
@@ -341,6 +341,8 @@ def scripted_lock(tmp_path):
     lock_dir = tmp_path / "vendor"
     lock_dir.mkdir()
     with serve({packed: (tmp_path / packed).read_bytes()}) as upstream:
+        # npm 12 blocks direct tarball URLs, including this localhost fixture.
+        monkeypatch.setenv("npm_config_allow_remote", "all")
         (lock_dir / "package.json").write_text(json.dumps({
             "name": "vendor", "version": "0.0.0", "private": True,
             "dependencies": {"scripted": upstream.url(packed)},

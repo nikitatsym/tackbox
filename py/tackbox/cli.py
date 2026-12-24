@@ -932,7 +932,7 @@ _HOOK_TOOLS = frozenset({"Edit", "Write", "MultiEdit"})
 # matches against the tree inventory. The markdown chars marker is not a
 # suppression (D017), so it is deliberately absent here.
 _MARKER_RE = re.compile(
-    r"(?:no-report|parse-skip|nil-return|long-comment|test-skip|dup-ok):"
+    r"(?:no-report|parse-skip|nil-return|long-comment|test-skip|check-skip|dup-ok):"
 )
 
 # Pre: unverified must block before any ask; post: a policy result outranks a gap that only warns.

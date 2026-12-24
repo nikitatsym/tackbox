@@ -34,7 +34,7 @@ def serve(files: dict[str, bytes], chunk_delay: float = 0.0):
     upstream = Upstream(files, chunk_delay)
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802 - the http.server hook name
+        def do_GET(self):
             name = self.path.lstrip("/")
             upstream.hits[name] = upstream.hits.get(name, 0) + 1
             body = upstream.files.get(name)
