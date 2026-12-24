@@ -21,8 +21,6 @@ from tackbox.approvals import Entry
 from tackbox.cli import _MARKER_RE
 from tackbox.engines import Finding
 
-IS_LINTABLE = lambda rel: scopes.language_for(rel) is not None  # noqa: E731
-
 HEADER = "approvals (whole tree):"
 
 
@@ -40,7 +38,7 @@ def build(tmp_path: Path, files: dict[str, str], manifest: str | None = None) ->
 
 def check(root: Path) -> approvals.Report:
     files = [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
-    return approvals.check(root, files, _MARKER_RE, IS_LINTABLE)
+    return approvals.check(root, files, _MARKER_RE, lambda rel: scopes.language_for(rel) is not None)
 
 
 # -- parse + escaping-aware split
@@ -302,6 +300,78 @@ def test_cli_lint_approvals_is_whole_tree_even_when_scope_is_clean(tmp_path):
     assert HEADER in r.stdout, r.stdout + r.stderr
     assert "dirty.py:2:" in r.stdout
     assert r.returncode == 1
+
+
+def test_frontend_directives_and_skips_require_individual_approvals(tmp_path):
+    root = build(tmp_path, {
+        "tests/types/schema.mts": "// check-skip: assert the input is bytes only\n"
+                                  "// @ts-expect-error a path must be rejected\ncreateSchema('file')\n",
+        "spec.cts": "// test-skip: browser bug under investigation\ntest.fail()\n",
+        "App.svelte": "<!-- check-skip: focus handled by parent -->\n"
+                      "<!-- svelte-ignore a11y_autofocus -->\n<input autofocus />\n",
+    }, manifest="")
+    init_repo(root, commit=True)
+    lint = _run(root, "lint", ".")
+    assert lint.returncode == 1, lint.stdout + lint.stderr
+    assert HEADER in lint.stdout
+    assert "schema.mts:1: tackbox/no-check-suppression" in lint.stdout
+    assert "spec.cts:1: tackbox/no-skipped-test" in lint.stdout
+    assert "App.svelte:1: tackbox/no-check-suppression" in lint.stdout
+    (root / approvals.FILENAME).write_text(
+        "tests/types/schema.mts: check-skip: assert the input is bytes only\n"
+        "spec.cts: test-skip: browser bug under investigation\n"
+        "App.svelte: check-skip: focus handled by parent -->\n"
+    )
+    approved = _run(root, "lint", ".")
+    assert approved.returncode == 0, approved.stdout + approved.stderr
+
+
+def test_framework_reasons_do_not_replace_skip_approvals(tmp_path):
+    marker = "test-skip: needs a hardware device"
+    sources = {
+        "device_test.go": 'package device\nimport "testing"\nfunc TestDevice(t *testing.T) {\n'
+                          '    // MARKER\n    t.Skip("no device")\n}\n',
+        "test_device.py": 'import pytest\ndef test_device():\n    # MARKER\n    pytest.skip("no device")\n',
+        "Device.java": '// MARKER\n@org.junit.jupiter.api.Disabled("no device")\nclass Device {}\n',
+        "device.rs": '// MARKER\n#[ignore = "no device"]\n#[test] fn device() {}\n',
+        "device.ts": '// MARKER\ntest.skip(true, "no device")\n',
+    }
+    root = build(tmp_path, {"go.mod": "module example.org/device\n", **sources}, manifest="")
+    init_repo(root, commit=True)
+    lint = _run(root, "lint", ".")
+    assert lint.returncode == 1, lint.stdout + lint.stderr
+    for rule in ("ERC008", "python-test-skip", "JV007", "RS003", "tackbox/no-skipped-test"):
+        assert rule in lint.stdout, lint.stdout
+    assert lint.stdout.count("early return") == len(sources), lint.stdout
+
+    build(root, {name: src.replace("MARKER", marker) for name, src in sources.items()})
+    lint = _run(root, "lint", ".")
+    assert lint.returncode == 1, lint.stdout + lint.stderr
+    assert HEADER in lint.stdout
+    assert lint.stdout.count("suppressed by an unapproved test-skip marker") == len(sources), lint.stdout
+    (root / approvals.FILENAME).write_text("".join(
+        f"{address}: {marker}\n" for address in (
+            "device_test.go#TestDevice", "test_device.py#test_device", "Device.java", "device.rs", "device.ts"
+        )
+    ))
+    approved = _run(root, "lint", ".")
+    assert approved.returncode == 0, approved.stdout + approved.stderr
+
+
+def test_wrapped_markers_use_the_keyword_line_for_approval(tmp_path):
+    root = build(tmp_path, {
+        "lib.rs": "// test-skip: needs a device\n// connected over USB\n#[ignore]\n#[test] fn probe() {}\n",
+        "api.ts": "// check-skip: check invalid input\n// at the type boundary\n// @ts-expect-error\nf(1)\n",
+    }, manifest="")
+    init_repo(root, commit=True)
+    lint = _run(root, "lint", ".")
+    assert lint.returncode == 1, lint.stdout + lint.stderr
+    assert "lib.rs:1: RS003" in lint.stdout and "api.ts:1: tackbox/no-check-suppression" in lint.stdout
+    draft = _run(root, "approvals", "--draft")
+    assert draft.stdout == "api.ts: check-skip: check invalid input\nlib.rs: test-skip: needs a device\n"
+    (root / approvals.FILENAME).write_text(draft.stdout)
+    approved = _run(root, "lint", ".")
+    assert approved.returncode == 0, approved.stdout + approved.stderr
 
 
 def test_render_matches_suppressed_findings_to_the_exact_marker(tmp_path):

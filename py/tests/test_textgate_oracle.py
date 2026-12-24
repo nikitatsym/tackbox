@@ -18,18 +18,21 @@ from conftest import init_repo
 from tackbox.textgate import check
 
 
-def _bash() -> str | None:
-    # On Windows the bash.exe on PATH may be WSL's, which cannot reach the
-    # scratch directory; Git for Windows ships its own next to git.
-    if sys.platform != "win32":
-        return shutil.which("bash")
-    git = shutil.which("git")
-    bash = Path(git).resolve().parents[1] / "bin" / "bash.exe" if git else None
-    return str(bash) if bash is not None and bash.is_file() else None
+def _bash() -> str:
+    # WSL's bash.exe cannot reach the scratch directory; use Git for Windows.
+    if sys.platform == "win32":
+        git = shutil.which("git")
+        bash = Path(git).resolve().parents[1] / "bin" / "bash.exe" if git else None
+        if bash is None or not bash.is_file():
+            pytest.fail("The shell oracle needs Bash from Git for Windows; install Git for Windows on PATH")
+        return str(bash)
+    path = shutil.which("bash")
+    if path is None:
+        pytest.fail("The shell oracle needs bash on PATH; install Bash")
+    return path
 
 
 BASH = _bash()
-pytestmark = pytest.mark.skipif(BASH is None, reason="no bash")
 
 DECOYS = (".gitattributes", ".tackbox/approvals", ".tackbox/reporters", "sub/.gitattributes")
 # Where a decoy lives on a case-insensitive filesystem, and a new file elsewhere.

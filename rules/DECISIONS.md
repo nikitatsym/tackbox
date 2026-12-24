@@ -22,7 +22,9 @@ uniform in intent across languages:
 
 - failure-handling shape - how code handles an error (swallow, chain,
   terminal, capture recognition);
-- test integrity - a skipped or focused test must be declared;
+- test integrity - skipped tests and expected failures need approval;
+  focused tests are forbidden;
+- check integrity - inline suppression directives need approval (D026, D027);
 - duplication - copy-paste blocks across files (the DUP engine);
 - declared-charset conformance - a Markdown file whose codepoints must
   match the character repertoire it declares (D017);
@@ -220,19 +222,20 @@ test files in every engine - Go `_test.go`, Java `src/test/`, JS
 keys (per-worker keys in concurrency tests). The test-skip rules keep
 running in tests everywhere.
 
-## D009 - suppression-marker reasons have a minimum length (2026-07-15)
+## D009 - suppression-marker reasons have a minimum length (2026-12-24)
 
 Rules affected: the marker parsers of every engine (no-report /
-parse-skip / nil-return / test-skip / dup-ok markers).
+parse-skip / nil-return / test-skip / check-skip / dup-ok markers).
 
 Decision: a suppression marker's reason must be at least 10
 characters after trimming. Non-empty was too cheap: `ok` / `todo`
 passed as reasons. No keyword bans - a stop-word list is a content
 heuristic with false positives (a todo-list app: the D001 lesson);
 length is a structural nudge, and the substance is judged by review
-and the approval gate. In-call skip reasons (`t.Skip("...")`,
-`{ skip: '...' }`) keep the existing non-empty rule: they are visible
-strings in the test body, not lint escapes.
+and the approval gate. All languages require an approved `test-skip`
+marker for a skip or expected failure. A reason in the framework's own
+syntax can explain a missing test in the runner output but never enters
+D011's marker inventory. Accepting it instead would bypass approval.
 
 ## D010 - Python tier-1 recognition by import origin (2026-07-17)
 
@@ -478,10 +481,11 @@ and the ends stripped, lowercase hex, truncated to 8. The chain
 continues through anonymous segments; named declarations inside
 them keep their names.
 
-Name synthesis, exactly two rules: a Go method's receiver type
+Name synthesis: a Go method's receiver type
 prefixes its name (`Server.Handle`); a JS/TS anonymous function
 assigned directly in a `const`/`let`/`var` declarator takes the
-variable's name. Java method segments carry a parameter-type
+variable's name. Rust `impl` segments use the target type and, for trait
+implementations, the trait (D025). Java method segments carry a parameter-type
 signature `name(int,int)`, normalized by whitespace collapse only -
 types as written in source. Markdown chains are the heading outline
 (ATX + setext, built by a level stack); fenced code is inert.
@@ -1115,3 +1119,96 @@ goes unseen. (G4) Android's first run builds jscpd and ast-grep, which needs
 `pkg install rust` and takes minutes. (G5) under `TACKBOX_USE_INSTALLED`,
 findings follow the installed versions; the lint cache keys on them, the
 approval manifest does not.
+
+## D025 - Rust checks use syntax without a crate build (2026-12-24)
+
+Rules affected: RS001-006 and DUP001-003 on `.rs` files.
+
+Decision: use ast-grep for discarded Result values, empty general Err
+branches, direct and conditional ignore attributes, silent parse defaults
+and iterator adapters that drop errors.
+A discard needs an `ok()` conversion, a direct standard filesystem call
+(qualified or a visible `std::fs` module import), or an explicit Result
+type. A general Err pattern binds a name, `_` or `..`; a guard or specific
+error pattern is outside the rule. The adjacent standalone line marker is
+`parse-skip` for defaults, `test-skip` for ignored tests, `check-skip` for
+inline directives (D027) and `no-report` for other failures (D009, D011).
+Rust modules, traits, implementations,
+functions and closures participate in scope resolution. An `impl` contributes
+its type or `<Type as Trait>`, retaining generic arguments and removing
+whitespace within each name. Adding an implementation for another type
+cannot renumber methods with the same name. Native ast-grep ignores cannot
+silence the rules or remove markers. jscpd applies the common threshold and
+marker policy; function and trait method headers use D019.
+
+Rationale: these forms are visible in a single source file, including a new
+file outside a Cargo project. The parser and duplicate detector already
+ship with tackbox. Checking all wildcard assignments would mistake ordinary
+non-Result values and already propagated errors for lost failures. A direct
+parse default or Result filter loses errors without an explicit discard:
+the caller receives a plausible value or an incomplete collection.
+
+Named gaps: no type resolution, macro expansion, reporter checks or flow
+analysis. Same-named methods and shadowed names can match; aliases, other
+calls without an explicit Result type, macro-generated attributes and
+nonempty handlers can go unchecked. Multiple blocks for the same type and
+trait use the usual sibling ordinals (D014).
+
+## D026 - frontend check suppressions require approval (2026-12-24)
+
+Rules affected: `no-check-suppression`, `no-skipped-test` and
+`no-focused-test` in JS, TS and Svelte. The frontend source set includes
+both TypeScript module extensions, `.mts` and `.cts`.
+
+Decision: require an adjacent `check-skip` marker for each ESLint or oxlint
+disable directive, TypeScript suppression, Svelte ignore or coverage exclusion
+listed in the [frontend rules](../js/README.md#rules). A template marker
+covers only the next directive, not the enclosing element. Tackbox ignores
+inline ESLint configuration even when the directive has approval. Skips,
+conditional runs and expected failures require `test-skip` regardless of
+in-call reasons. Static bracket names count like dot properties for test
+modifiers. Conditional selections of a skip modifier count, as do calls
+on inline test callback parameters, Mocha's bound `this` and Playwright's
+`test.info()`. Destructured skip methods and nested node:test subtest
+contexts resolve through the callback binding, not the name. Focus has no
+exception. Both markers follow D009 and D011 and
+appear in the D013 inventory.
+
+Rationale: a reason in a comment or call alone bypasses review. A file can
+lose type checks, a branch can leave coverage, and a test can stop running
+or fail without making the suite fail. An expected TypeScript error can
+assert a negative case or conceal an unrelated error. Neither a test path
+nor the syntax proves which, so negative type tests also need approval.
+
+Named gaps: directive syntax does not prove a tool runs or a condition holds.
+One approved directive can affect a whole file. No project configuration,
+test alias, separately declared callback, dynamic property or indirect
+options analysis. A parameter of `test.each` can be arbitrary test data,
+so it is not assumed to be a test context. Scope-grained
+approvals do not bind the directive text itself (D011 A3).
+
+## D027 - inline check suppressions require approval across languages (2026-12-24)
+
+Rules affected: TBX013, ERC012, JV015, RS006, `no-check-suppression`,
+`go-exit-in-recover` and the marker inventory.
+
+Decision: require `check-skip` for lint, type-check, compiler warning,
+coverage and scanner suppressions listed in the [language references](../docs/rules.md).
+Match parsed comments, annotations and attributes, not source text. A
+directive after other text still counts when the tool obeys it. The
+standalone marker block ends immediately above the directive's first line,
+even for a trailing comment. One directive consumes its marker. Reasons and
+approvals follow D009 and D011. A native directive cannot silence tackbox:
+flake8 ignores `noqa`, Go ignores staticcheck and Opengrep suppressions,
+Java includes suppressed PMD findings, and ast-grep ignores cannot remove
+findings or approval records. The ESLint contract is in D026.
+
+Rationale: a switch at the site can remove the only check for a failure.
+A native explanation is not in the approval inventory. Formatter switches
+change layout, not which code gets checked.
+
+Named gaps: the check recognizes syntax, not the project's enabled rules.
+One comment, annotation or outer attribute can disable multiple checks.
+Java matches annotation names without symbol resolution. Go follows the
+native analyzer's build and file selection. Project configuration and
+macro expansion are outside this rule.

@@ -80,6 +80,7 @@ _EXT_LANG = {
     ".py": "python",
     ".go": "go",
     ".java": "java",
+    ".rs": "rust",
     ".ts": "typescript",
     ".mts": "typescript",
     ".cts": "typescript",
@@ -119,10 +120,13 @@ def _ast_scan(content: str, ruleset: str) -> list[dict]:
     stdin with the language fixed by the rules - ast-grep does not register the
     `.svelte` extension and silently matches nothing on such paths, so a path is
     never handed to it."""
+    # Native ignores must not hide findings or approvals in any language.
+    original = content.encode("utf-8")
+    source = original.replace(b"ast-grep-ignore", b"ast-grep-ignorX")
     try:
         completed = proc.run_bytes(
             [ast_grep_exe(), "scan", "--stdin", "--inline-rules", ruleset, "--json=compact"],
-            input=content.encode("utf-8"),
+            input=source,
             capture_output=True,
         )
     except OSError as e:
@@ -135,9 +139,14 @@ def _ast_scan(content: str, ruleset: str) -> list[dict]:
     if not out:
         return []
     try:
-        return json.loads(out)
+        matches = json.loads(out)
     except json.JSONDecodeError as e:
         raise ScopesError(f"parse ast-grep JSON: {e}") from e
+    if source is not original:
+        for match in matches:
+            start, end = _bspan(match)
+            match["text"] = original[start:end].decode("utf-8")
+    return matches
 
 
 def _bspan(m: dict) -> tuple[int, int]:
@@ -293,6 +302,7 @@ def _mask_code_spans(text: str) -> str:
 
 _DECL_KINDS = {
     "python": ["function_definition", "class_definition"],
+    "rust": ["mod_item", "trait_item", "function_item", "function_signature_item"],
     "go": ["function_declaration", "method_declaration", "method_elem", "type_spec"],
     "java": ["class_declaration", "interface_declaration", "enum_declaration",
              "record_declaration", "method_declaration", "constructor_declaration"],
@@ -304,6 +314,7 @@ _DECL_KINDS = {
 }
 _ANON_KINDS = {
     "python": ["lambda"],
+    "rust": ["closure_expression"],
     "go": ["func_literal"],
     "java": ["lambda_expression", "object_creation_expression", "static_initializer"],
     "typescript": ["arrow_function", "function_expression", "object", "generator_function"],
@@ -312,6 +323,7 @@ _ANON_KINDS = {
 }
 _COMMENT_KINDS = {
     "python": ["comment"],
+    "rust": ["line_comment", "block_comment"],
     "go": ["comment"],
     "java": ["line_comment", "block_comment"],
     "typescript": ["comment"],
@@ -338,6 +350,14 @@ def _code_ruleset(lang: str) -> str:
             "rule:\n  kind: variable_declarator\n  all:\n"
             "    - has: {field: name, pattern: $NAME}\n"
             "    - has: {field: value, pattern: $VAL}"))
+    if lang == "rust":
+        rules.append(_rule("impl", lang, """rule:
+  kind: impl_item
+  all:
+    - has: {field: type, pattern: $TYPE}
+    - any:
+        - has: {field: trait, pattern: $TRAIT}
+        - not: {has: {field: trait, regex: '.'}}"""))
     if lang == "go":
         rules.append(_rule("method", lang,
             "rule:\n  kind: method_declaration\n  all:\n"
@@ -393,6 +413,13 @@ def _resolve_code(content: str, lang: str, marker_re: re.Pattern[str]) -> _Sub:
         s = _Scope(sp[0], sp[1], escape_segment(_mv(d, "NAME")["text"]))
         scopes.append(s)
         span_to_scope[sp] = s
+
+    for impl in by_rule.get("impl", []):
+        target = "".join(_mv(impl, "TYPE")["text"].split())
+        trait = impl["metaVariables"]["single"].get("TRAIT")
+        if trait:
+            target = f"<{target} as {''.join(trait['text'].split())}>"
+        scopes.append(_Scope(*_bspan(impl), escape_segment(target)))
 
     obj_spans = {_bspan(o) for o in by_rule.get("obj", [])}
     anon_spans: dict[tuple[int, int], _Scope] = {}

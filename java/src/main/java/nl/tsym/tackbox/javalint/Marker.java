@@ -12,7 +12,9 @@ public record Marker(Kind kind, String reason, int line) {
     public enum Kind {
         NO_REPORT("no-report:"),
         PARSE_SKIP("parse-skip:"),
-        NIL_RETURN("nil-return:");
+        NIL_RETURN("nil-return:"),
+        TEST_SKIP("test-skip:"),
+        CHECK_SKIP("check-skip:");
 
         final String prefix;
 

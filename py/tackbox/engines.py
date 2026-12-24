@@ -981,21 +981,21 @@ def _java_argfile_argv(
 # --- Dev-mode engine specs ------------------------------------------------
 
 _JS_EXTS = frozenset(
-    [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".svelte"]
+    [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".svelte"]
 )
 _MD_EXTS = frozenset([".md"])
 _GO_EXTS = frozenset([".go"])
 _PY_EXTS = frozenset([".py"])
 _JAVA_EXTS = frozenset([".java"])
+_RUST_EXTS = frozenset([".rs"])
 # Extensions matched by any bundled opengrep rule. Go-only now: the sole
 # surviving rule is exceptions-go (go-exit-in-recover). Every other language's
 # rules handle reporter recognition in their own engine - erclint (Go ERC006,
 # by origin), eslint (JS/TS, by origin), pyrules (Python, by declared name) -
 # so opengrep no longer scans py/js/ts.
 _OPENGREP_EXTS = _GO_EXTS
-# jscpd tokenizes go/py/java and the JS family (svelte included); markdown is
-# excluded as noise (prose duplication is not a defect).
-_JSCPD_EXTS = _GO_EXTS | _PY_EXTS | _JAVA_EXTS | _JS_EXTS
+# Prose duplication is not a defect, so leave Markdown out.
+_JSCPD_EXTS = _GO_EXTS | _PY_EXTS | _JAVA_EXTS | _JS_EXTS | _RUST_EXTS
 
 
 def _built_go_binary(tackbox_root: Path, name: str) -> Path:
@@ -1326,6 +1326,18 @@ def _pyrules_argv(
     ]
 
 
+def _rustlint_argv(
+    _repo_root: Path, _tackbox_root: Path, files: list[str], reporters=(), paths_dir: Path | None = None
+) -> list[str]:
+    return [sys.executable, "-I", "-m", "tackbox.rustlint", "--files-from", _write_paths_file(paths_dir, files)]
+
+
+_RUSTLINT = EngineSpec(
+    id="rustlint", extensions=_RUST_EXTS, build_argv=_rustlint_argv,
+    machine_flag=True, tools=("ast-grep",),
+)
+
+
 def _drop_go_testdata(path: str) -> bool:
     """Go convention: `testdata/` at any level is not part of any package."""
     if path.endswith(".go") and "testdata" in path.split("/")[:-1]:
@@ -1387,6 +1399,7 @@ DEV_ENGINES: list[EngineSpec] = [
         build_argv=_pyrules_argv,
         machine_flag=True,
     ),
+    _RUSTLINT,
 ]
 
 
@@ -1513,6 +1526,7 @@ HERMETIC_ENGINES: list[EngineSpec] = [
         build_argv=_pyrules_argv,
         machine_flag=True,
     ),
+    _RUSTLINT,
 ]
 
 

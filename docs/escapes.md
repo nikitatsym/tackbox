@@ -7,7 +7,10 @@ It lists:
 - **suppression markers** - every marker keyword
   ([keywords](suppression.md#markers)) followed by a colon, each with its
   reason. Matching is textual over the raw source, so a keyword inside a
-  string is listed too, though it is no marker and needs no approval;
+  string is listed too, though it is no marker and needs no approval.
+  Inline directives and native test skips are not markers. Look for
+  `check-skip` and `test-skip` here; use `tackbox lint` to find unmarked
+  directives, skips and expected failures;
 - **`.tackbox/reporters` declarations** - the tier-2 sinks;
 - **notify / quiet lane choices** - the call sites of the user-lane-only
   `notify` and the telemetry-only `quiet` verbs;

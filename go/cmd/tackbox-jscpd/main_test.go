@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/nikitatsym/tackbox/go/internal/wrapcli"
@@ -530,7 +532,13 @@ func TestCallableHeaderPathsUseCanonicalPhysicalIdentity(t *testing.T) {
 		a, b := writeSrcPair(t, dir, "physical")
 		aliasDir := filepath.Join(dir, "alias")
 		if err := os.Symlink(filepath.Dir(a), aliasDir); err != nil {
-			t.Skipf("symlinks unavailable: %v", err)
+			const privilegeNotHeld = syscall.Errno(1314)
+			if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOTSUP) ||
+				(runtime.GOOS == "windows" && errors.Is(err, privilegeNotHeld)) {
+				// test-skip: the alias needs permission and filesystem support for symlinks
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			t.Fatal(err)
 		}
 		aliasA := filepath.Join(aliasDir, filepath.Base(a))
 		aliasB := filepath.Join(aliasDir, filepath.Base(b))
@@ -758,6 +766,7 @@ func TestMachineFindingFilesUsePosixSeparators(t *testing.T) {
 // the whole absolute path would ride into the machine finding.
 func TestExtendedLengthEndpointNamesBecomeRepoRelative(t *testing.T) {
 	if runtime.GOOS != "windows" {
+		// test-skip: only Windows resolves extended-length paths to the same file
 		t.Skip("extended-length prefixes are a windows path spelling")
 	}
 	dir := t.TempDir()

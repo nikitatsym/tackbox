@@ -251,6 +251,7 @@ def test_dev_engines_registry_order_locked():
         "tackbox-eslint",
         "tackbox-mdlint",
         "pyrules",
+        "rustlint",
     ]
 
 

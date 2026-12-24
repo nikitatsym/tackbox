@@ -6,6 +6,7 @@ package analyzers
 import (
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/nikitatsym/tackbox/go/analyzers/checkskip"
 	"github.com/nikitatsym/tackbox/go/analyzers/doublecapture"
 	"github.com/nikitatsym/tackbox/go/analyzers/errcheck"
 	"github.com/nikitatsym/tackbox/go/analyzers/fingerprint"
@@ -20,7 +21,7 @@ import (
 )
 
 // All returns every native Go analyzer in the ruleset, ordered to match
-// rule codes ERC001..ERC011.
+// rule codes ERC001..ERC012.
 func All() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
 		errcheck.Analyzer,
@@ -34,5 +35,6 @@ func All() []*analysis.Analyzer {
 		notifygate.Analyzer,
 		unused.Analyzer,
 		unusedparams.Analyzer,
+		checkskip.Analyzer,
 	}
 }

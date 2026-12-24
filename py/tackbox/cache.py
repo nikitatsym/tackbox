@@ -11,7 +11,7 @@ Semantics per plan:
 - `mark_clean` is best-effort; cache is an optimisation, never a hard error.
 
 Unit granularity:
-- eslint / mdlint / opengrep -> unit = file, digest = sha256(repo-relative path +
+- eslint / rustlint / pyrules / javalint / opengrep -> unit = file, digest = sha256(repo-relative path +
   file content + reporter policy). Path folds in so identical content at two
   paths digests apart (a test-exempt path vs a production path); policy folds in
   so a `.tackbox/reporters` change invalidates.
@@ -23,10 +23,10 @@ Unit granularity:
   each module with `go env GOVERSION`, honoring PATH and GOTOOLCHAIN.
 
 engines-hash:
-- Dev mode digests Go, Java, frontend, and pyrules engine sources plus their
+- Dev mode digests Go, Java, frontend, pyrules and rustlint sources plus their
   dependency manifests, so rule and dependency changes invalidate prior markers.
   Python engine result normalization is also payload; unrelated orchestration
-  is not. Hermetic wheels include pyrules sources and analyzer pins in their digest.
+  is not. Hermetic wheels include Python rule sources and analyzer pins in their digest.
 - Unit digests also include the running Python implementation/version and
   installed flake8/pyflakes dependencies for pyrules, and the system Java runtime
   version for javalint. In dev mode, Node and installed ESLint versions salt
@@ -95,6 +95,8 @@ _DEV_PAYLOAD = (
     "go.mod",
     "go.sum",
     "py/tackbox/pyrules",
+    "py/tackbox/rustlint.py",
+    "py/tackbox/scopes.py",
     "py/tackbox/engines.py",
     "py/setup.py",
     "engines/manifest.json",
@@ -188,6 +190,8 @@ def engine_runtime_version(engine_id: str, repo_root: Path, tackbox_root: Path) 
         return json.dumps([sys.implementation.name, sys.version, dependencies])
     if engine_id == "javalint":
         return required_tool_version(["java", "-version"], repo_root, stderr=True)
+    if engine_id == "rustlint":
+        return tool("ast-grep").version
     if engine_id == "erclint-opengrep":
         opengrep = tool("opengrep")
         return opengrep.version if opengrep.origin == "installed" else ""

@@ -1,14 +1,8 @@
-// Package skiptest enforces ERC008: a skipped test must say why. In
-// *_test.go files a Skip/Skipf on testing.T/B/F needs a non-empty reason
-// argument, and a bare SkipNow needs a test-skip marker in the comment
-// block directly above.
+// Package skiptest enforces ERC008 on testing skip methods, including shared helpers.
 package skiptest
 
 import (
 	"go/ast"
-	"go/token"
-	"strconv"
-	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
@@ -18,21 +12,18 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "skiptest",
-	Doc:  "ERC008: a skipped test must carry a non-empty reason (Skip/Skipf argument or `// test-skip: <reason>`)",
+	Doc:  "ERC008: a skipped test requires an approved test-skip marker",
 	Run:  run,
 }
 
 var skipMethods = map[string]bool{"Skip": true, "Skipf": true, "SkipNow": true}
 
 func run(pass *analysis.Pass) (interface{}, error) {
-	astutil.EachTestFile(pass, func(f *ast.File) {
-		idx := markers.Build(pass.Fset, f)
+	check := func(f *ast.File) {
+		var idx *markers.Index
 		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
+			// Check the method selection so assigning t.Skip to a callback also counts.
+			sel, ok := n.(*ast.SelectorExpr)
 			if !ok || !skipMethods[sel.Sel.Name] {
 				return true
 			}
@@ -43,39 +34,15 @@ func run(pass *analysis.Pass) (interface{}, error) {
 			if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != "testing" {
 				return true
 			}
-			if hasReason(call, sel.Sel.Name) {
-				return true
+			if idx == nil {
+				idx = markers.Build(pass.Fset, f)
 			}
-			markers.AbovePass(pass, idx, call, markers.TestSkip).Reportf(call.Pos(),
-				"ERC008: skipped test must state a reason: pass it to %s",
-				sel.Sel.Name)
+			markers.AbovePass(pass, idx, sel, markers.TestSkip).Reportf(sel.Pos(),
+				"ERC008: run the test or approve test-skip above %s; an early return counts as a pass", sel.Sel.Name)
 			return true
 		})
-	})
+	}
+	astutil.EachFile(pass, check)
+	astutil.EachTestFile(pass, check)
 	return nil, nil
-}
-
-// hasReason reports whether the skip call itself carries a non-empty
-// reason. Non-literal arguments are trusted; only a missing argument
-// list or all-empty string literals fail.
-func hasReason(call *ast.CallExpr, method string) bool {
-	if method == "SkipNow" {
-		return false
-	}
-	if len(call.Args) == 0 {
-		return false
-	}
-	for _, a := range call.Args {
-		lit, ok := a.(*ast.BasicLit)
-		if !ok {
-			return true
-		}
-		if lit.Kind != token.STRING {
-			return true
-		}
-		if s, err := strconv.Unquote(lit.Value); err == nil && strings.TrimSpace(s) != "" {
-			return true
-		}
-	}
-	return false
 }

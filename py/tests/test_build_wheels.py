@@ -1,15 +1,9 @@
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
 
-REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "scripts"))
-import build_wheels  # noqa: E402
-
-from tackbox import engines, store  # noqa: E402
+import build_wheels
+from tackbox import engines, store
 
 
 @pytest.mark.parametrize("tools,refusal", [

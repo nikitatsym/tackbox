@@ -19,7 +19,7 @@ import tokenize
 from tackbox import __version__ as _version
 
 from .codes import CODE_TO_ID, MESSAGES, PYFLAKES_CODES
-from .markers import MarkerIndex, TEST_SKIP
+from .markers import MarkerIndex, TEST_SKIP, check_suppressions
 from . import origin
 from .unused_private import findings as unused_private_findings
 from . import reporters as _reporters
@@ -395,74 +395,26 @@ def _suppress_allowlisted(call: ast.Call) -> bool:
     return len(call.args) == 1 and _dotted_name(call.args[0]) == "asyncio.CancelledError"
 
 
-def _chain_ends(dotted: str, suffix: str) -> bool:
-    """Origin-aware suffix match: `pytest.mark.skip` and `mark.skip` (from `from
-    pytest import mark`) both end in `mark.skip`."""
-    return dotted == suffix or dotted.endswith("." + suffix)
+_SKIP_MARKS = frozenset({
+    "pytest.mark.skip", "pytest.mark.skipif", "pytest.mark.xfail",
+    "unittest.skip", "unittest.skipIf", "unittest.skipUnless", "unittest.expectedFailure",
+})
+_SKIP_PROPERTIES = frozenset(name.rsplit(".", 1)[1] for name in _SKIP_MARKS)
+_SKIP_CALLS = frozenset({"pytest.skip", "pytest.importorskip", "pytest.xfail"})
+_SKIP_EXCEPTIONS = frozenset({"unittest.SkipTest", "pytest.skip.Exception", "pytest.xfail.Exception"})
 
 
-def _kw_value(call: ast.Call, name: str) -> ast.expr | None:
-    for kw in call.keywords:
-        if kw.arg == name:
-            return kw.value
-    return None
-
-
-def _reason_expr_ok(expr: ast.expr) -> bool:
-    """A non-literal reason (variable, f-string) is trusted; only an empty or
-    whitespace-only string literal fails."""
-    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
-        return expr.value.strip() != ""
-    return True
-
-
-def _reason_present(call: ast.Call | None, positional: bool, kw: bool) -> bool:
-    """True iff an acceptable reason is given via the allowed source(s). A bare
-    decorator (no call) or an absent/empty reason -> False."""
-    if call is None:
-        return False
-    expr: ast.expr | None = None
-    if positional and call.args:
-        expr = call.args[0]
-    if expr is None and kw:
-        expr = _kw_value(call, "reason")
-    if expr is None:
-        return False
-    return _reason_expr_ok(expr)
-
-
-def _skip_decorator_flag(dec: ast.expr, has_unittest_skip: bool) -> bool:
-    """True iff `dec` is a skip/xfail decorator whose reason is missing/empty.
-    Bare-name `@skip` counts only when `from unittest import skip` is in the
-    file (origin gate)."""
-    call = dec if isinstance(dec, ast.Call) else None
-    dotted = _dotted_name(call.func if call else dec)
-    if _chain_ends(dotted, "mark.skip"):
-        return not _reason_present(call, positional=True, kw=True)
-    if _chain_ends(dotted, "mark.skipif"):
-        return not _reason_present(call, positional=False, kw=True)
-    if _chain_ends(dotted, "mark.xfail"):
-        return not _reason_present(call, positional=False, kw=True)
-    if _chain_ends(dotted, "unittest.skip"):
-        return not _reason_present(call, positional=True, kw=False)
-    if dotted == "skip" and has_unittest_skip:
-        return not _reason_present(call, positional=True, kw=False)
-    return False
-
-
-def _is_pytest_skip_call(call: ast.Call) -> bool:
-    return _chain_ends(_dotted_name(call.func), "pytest.skip")
-
-
-def _imports_unittest_skip(tree: ast.AST) -> bool:
-    """True iff the file binds the bare name `skip` to unittest's skip; an
-    aliased import (`skip as s`) binds a different name and does not gate."""
+def _skip_imports(tree: ast.AST) -> dict[str, str]:
+    aliases = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "unittest":
+        if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "skip" and alias.asname in (None, "skip"):
-                    return True
-    return False
+                if alias.asname and alias.name in ("unittest", "pytest", "unittest.case"):
+                    aliases[alias.asname] = alias.name
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module in ("unittest", "pytest", "unittest.case"):
+            for alias in node.names:
+                aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return aliases
 
 
 def _is_test_file(filename: str) -> bool:
@@ -491,7 +443,7 @@ class _Visitor(ast.NodeVisitor):
         markers: MarkerIndex,
         skip_markers: MarkerIndex,
         reporter_names: frozenset[str],
-        unittest_skip: bool,
+        skip_imports: dict[str, str],
         resolve: dict[int, str | None],
         owner: bool = False,
         in_test_file: bool = False,
@@ -503,7 +455,7 @@ class _Visitor(ast.NodeVisitor):
         # id(ast.Call) -> the tier-1 verb it origin-resolves to, or None (D010).
         self.resolve = resolve
         self.owner = owner
-        self.unittest_skip = unittest_skip
+        self.skip_imports = skip_imports
         self.in_test_file = in_test_file
         self.findings: list[tuple[int, int, str, str, str | None, int | None]] = []
         self._func_depth = 0
@@ -513,25 +465,52 @@ class _Visitor(ast.NodeVisitor):
         self.findings.append((node.lineno, node.col_offset, code, detail,
                               marker_kind if marker_line else None, marker_line))
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._check_skip_decorators(node)
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._func_depth += 1
         self.generic_visit(node)
         self._func_depth -= 1
 
-    visit_AsyncFunctionDef = visit_FunctionDef  # type: ignore[assignment]
+    visit_AsyncFunctionDef = visit_FunctionDef
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._check_skip_decorators(node)
+    def _skip_name(self, expr: ast.expr) -> str:
+        name = _dotted_name(expr)
+        root, dot, rest = name.partition(".")
+        if root in self.skip_imports:
+            name = self.skip_imports[root] + dot + rest
+        if name.startswith("unittest.case."):
+            return "unittest." + name.removeprefix("unittest.case.")
+        return name
+
+    def _is_skip_call(self, node: ast.Call) -> bool:
+        if isinstance(node.func, ast.Attribute):
+            if node.func.attr == "skipTest":
+                return True
+            if node.func.attr == "add_marker":
+                mark = _arg_expr(node, 0, "marker")
+                return isinstance(mark, ast.Constant) and mark.value in ("skip", "skipif", "xfail")
+            if node.func.attr not in ("skip", "importorskip", "xfail"):
+                return False
+        return self._skip_name(node.func) in _SKIP_CALLS
+
+    def _flag_skip(self, node: ast.AST) -> None:
+        self._add(node, "TBX008", marker_line=self.skip_markers.above(node.lineno),
+                  marker_kind="test-skip")
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        # A mark is also usable without a call in pytestmark, param and add_marker.
+        if node.attr in _SKIP_PROPERTIES and isinstance(node.ctx, ast.Load) and self._skip_name(node) in _SKIP_MARKS:
+            self._flag_skip(node)
         self.generic_visit(node)
 
-    def _check_skip_decorators(self, node: ast.AST) -> None:
-        # The flagged decorator, not the first decorator, owns its marker.
-        for dec in node.decorator_list:
-            if not _skip_decorator_flag(dec, self.unittest_skip):
-                continue
-            self._add(dec, "TBX008", marker_line=self.skip_markers.above(dec.lineno),
-                      marker_kind="test-skip")
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id in self.skip_imports and isinstance(node.ctx, ast.Load) and self._skip_name(node) in _SKIP_MARKS:
+            self._flag_skip(node)
+
+    def visit_Raise(self, node: ast.Raise) -> None:
+        exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+        if exc and self._skip_name(exc) in _SKIP_EXCEPTIONS:
+            self._flag_skip(node)
+        self.generic_visit(node)
 
     def visit_Import(self, node: ast.Import) -> None:
         if self._func_depth > 0:
@@ -546,9 +525,8 @@ class _Visitor(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         if _is_suppress_call(node) and not _suppress_allowlisted(node):
             self._add(node, "TBX002")
-        if _is_pytest_skip_call(node) and not _reason_present(node, positional=True, kw=True):
-            self._add(node, "TBX008", marker_line=self.skip_markers.above(node.lineno),
-                      marker_kind="test-skip")
+        if self._is_skip_call(node):
+            self._flag_skip(node)
         if not self.in_test_file and not self.owner:
             self._check_reporter_args(node)  # TBX011 skips tests (D008 amend) + owner (D010)
         self.generic_visit(node)
@@ -637,13 +615,14 @@ class Plugin:
             MarkerIndex(self.file_tokens),
             MarkerIndex(self.file_tokens, prefix=TEST_SKIP),
             type(self)._reporter_names,
-            _imports_unittest_skip(self.tree),
+            _skip_imports(self.tree),
             origin.resolve_map(self.tree, owner=owner),
             owner,
             _is_test_file(self.filename),
         )
         visitor.visit(self.tree)
         visitor.findings.extend(unused_private_findings(self.tree))
+        visitor.findings.extend(check_suppressions(self.file_tokens))
         return visitor.findings
 
     def run(self):

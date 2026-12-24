@@ -16,6 +16,7 @@ CODE_TO_ID: dict[str, str] = {
     "TBX010": "python-notify-lane",
     "TBX011": "python-reporter-args",
     "TBX012": "python-unused-private",
+    "TBX013": "python-check-suppression",
     "F401": "python-unused-import",
     "F841": "python-unused-variable",
 }
@@ -31,7 +32,7 @@ MESSAGES: dict[str, str] = {
     "TBX005": "except that only re-raises is a no-op; remove the try/except",
     "TBX006": "Import inside a function; move it to module top",
     "TBX007": "sys.exit inside except masks the original error; let the exception propagate",
-    "TBX008": "Skipped/xfailed test without a reason is a silent hole in the suite; pass a non-empty reason",
+    "TBX008": "Run the test or approve a test-skip marker; an early return counts as a pass",
     # TBX010 default arm = the notify narrowing gate; the double-lane arm passes
     # its own message via the finding detail.
     "TBX010": (
@@ -42,4 +43,5 @@ MESSAGES: dict[str, str] = {
     # TBX011 default arm = msg-static (D007); the dedup_key arms (D008) pass their
     # own message via the finding detail.
     "TBX011": "msg must be a static string literal; dynamic data belongs in cause and tags",
+    "TBX013": "remove the directive or approve a check-skip marker above its line",
 }

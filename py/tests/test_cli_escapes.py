@@ -156,6 +156,14 @@ def test_full_inventory_every_kind(tmp_path):
     assert keys == sorted(keys)
 
 
+def test_check_skip_inventory_includes_the_directive_in_context(tmp_path):
+    _write(tmp_path, "types.mts", "// check-skip: negative type assertion\n// @ts-expect-error\nrun(null)\n")
+    init_repo(tmp_path, commit=True)
+    marker = _find(_doc(_run(tmp_path)), "marker", "types.mts", "check-skip:")
+    assert marker["reason"] == "negative type assertion"
+    assert marker["context"][1] == "// @ts-expect-error"
+
+
 def test_lintable_scope_only(tmp_path):
     """ADVERSARIAL: a marker in an unlintable file (.py.txt) and in a Go
     testdata/ path is absent (D013 scope = the lintable predicate); the same

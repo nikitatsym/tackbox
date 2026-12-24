@@ -85,15 +85,14 @@ MD_NON_ASCII = "<!-- tackbox: chars=ascii -->\n# Title \u2014 dash goes here\n"
 # The agent hook acts only on a repo with a root dev.py.
 DEV_PY = '"""Fixture dev script."""\n'
 
-# (check_name, path) of each planted violation in a `tackbox lint --codequality`
-# report: ERC001 from erclint, the opengrep rule, JV001 from javalint, the ESLint
-# rule and the Markdown rule.
+# (check_name, path) of each planted violation in a `tackbox lint --codequality` report.
 EXPECTED_FINDINGS = frozenset({
     ("errcheck", "pkga/violate.go"),
     ("go-exit-in-recover", "pkgb/recover.go"),
     ("JV001", "Handler.java"),
     ("JV001", "javasub/Deep.java"),
     ("tackbox/no-swallow-catch", "swallow.js"),
+    ("RS001", "discard.rs"),
     ("MD-CHARS", "notes.md"),
 })
 
@@ -109,6 +108,7 @@ def materialize(root: Path) -> None:
     (root / "pkgb").mkdir()
     (root / "pkgb" / "recover.go").write_text(GO_EXIT_IN_RECOVER)
     (root / "swallow.js").write_text(JS_SWALLOW)
+    (root / "discard.rs").write_text('fn cleanup() { let _ = std::fs::remove_file("tmp"); }\n')
     (root / "Handler.java").write_text(JAVA_SWALLOW)
     (root / "javasub").mkdir()
     (root / "javasub" / "Deep.java").write_text(JAVA_SWALLOW_NESTED)

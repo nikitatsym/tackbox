@@ -199,6 +199,7 @@ def test_first_binding_anchors_one_finding():
 
 def test_pep695_alias_candidates_and_self_reference():
     if not hasattr(ast, "TypeAlias"):
+        # test-skip: Python before 3.12 cannot parse type alias statements
         pytest.skip("PEP 695 requires Python 3.12")
     assert len(_findings("type _T = list[_T]\n")) == 1
     assert len(_findings("type _ = int\n")) == 1

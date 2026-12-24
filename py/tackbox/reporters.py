@@ -31,7 +31,7 @@ KIND_USAGE = "usage"
 
 _KIND_RE = re.compile(r"^(?P<fn>.*\S)\s+\[(?P<kind>[a-z]+)\]$")
 
-_JS_EXTS = frozenset([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".svelte"])
+_JS_EXTS = frozenset([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".svelte"])
 _GO_EXTS = frozenset([".go"])
 # python -> pyrules, java -> javalint; symbol existence is the engine's job.
 # .java stays a known decl extension (javalint resolves the tier-2 symbol); the

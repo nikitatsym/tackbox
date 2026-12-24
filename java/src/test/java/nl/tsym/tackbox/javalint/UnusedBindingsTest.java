@@ -48,8 +48,9 @@ class UnusedBindingsTest {
                 + "    int local = 0; // NOPMD\n"
                 + "  }\n}";
         List<Finding> findings = Javalint.analyze("S.java", source);
-        assertEquals(Set.of("JV012", "JV013", "JV011"), new HashSet<>(findings.stream().map(Finding::rule).toList()));
-        assertEquals(3, findings.size());
+        assertEquals(Set.of("JV012", "JV013", "JV011", "JV015"), new HashSet<>(findings.stream().map(Finding::rule).toList()));
+        assertEquals(List.of(1, 2, 3, 6), findings.stream().filter(f -> f.rule().equals("JV015")).map(Finding::line).toList());
+        assertEquals(7, findings.size());
         assertTrue(findings.stream().noneMatch(Finding::suppressed));
     }
 

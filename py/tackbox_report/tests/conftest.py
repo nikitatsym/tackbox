@@ -31,7 +31,9 @@ def log() -> logging.Logger:
 
 
 def records(lg: logging.Logger) -> list[logging.LogRecord]:
-    return lg.handlers[0].records  # type: ignore[attr-defined]
+    handler = lg.handlers[0]
+    assert isinstance(handler, ListHandler)
+    return handler.records
 
 @pytest.fixture(autouse=True)
 def reset_report_state():

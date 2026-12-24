@@ -23,8 +23,7 @@ from _upstream import fake_tool
 
 from tackbox import engines, store
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from build_wheels import compute_payload_sha, load_manifest, python_rule_entries  # noqa: E402
+from build_wheels import compute_payload_sha, load_manifest, python_rule_entries
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD_SCRIPT = REPO / "scripts" / "build_wheels.py"
@@ -38,14 +37,20 @@ def test_hermetic_hash_changes_with_only_python_rule_or_dependency_pin(tmp_path)
     pyrules.mkdir(parents=True)
     checker = pyrules / 'checker.py'
     checker.write_text('first rule\n')
+    rust = pyrules.parent / 'rustlint.py'
+    rust.write_text('first rust rule\n')
+    (pyrules.parent / 'scopes.py').write_text('scanner\n')
     setup = tmp_path / 'setup.py'
     setup.write_text('flake8==7.3.0; pyflakes==3.4.0\n')
     before = compute_payload_sha(python_rule_entries(tmp_path))
     checker.write_text('second rule\n')
     after_rule = compute_payload_sha(python_rule_entries(tmp_path))
     assert after_rule != before
+    rust.write_text('second rust rule\n')
+    after_rust = compute_payload_sha(python_rule_entries(tmp_path))
+    assert after_rust != after_rule
     setup.write_text('flake8==7.3.0; pyflakes==next\n')
-    assert compute_payload_sha(python_rule_entries(tmp_path)) != after_rule
+    assert compute_payload_sha(python_rule_entries(tmp_path)) != after_rust
 
 
 def _needs(cmd: str) -> None:

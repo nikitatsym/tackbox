@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import string
 import subprocess
 from pathlib import Path
@@ -87,7 +86,6 @@ def _boundary_corpus() -> list[str]:
     return corpus
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="no node on PATH")
 def test_the_js_prefilter_finds_a_gate_name_exactly_where_the_core_does():
     corpus = [case["text"] for case in REPRODUCERS] + _boundary_corpus()
     script = (

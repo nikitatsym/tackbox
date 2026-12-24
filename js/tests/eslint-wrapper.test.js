@@ -7,10 +7,6 @@ const assert = require('node:assert/strict')
 
 const WRAPPER = path.resolve(__dirname, '..', '..', 'bin', 'tackbox-eslint.js')
 
-// An empty catch defeated by an inline eslint-disable. The hermetic wrapper must
-// ignore the directive (allowInlineConfig: false) so the swallow still fails the
-// run: an inline disable is an uninventoried, ungated bypass of every JS rule,
-// invisible to `tackbox escapes` and the approval gate.
 const DISABLED_SWALLOW = [
   'function handler() {',
   '  try {',

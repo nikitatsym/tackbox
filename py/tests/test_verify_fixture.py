@@ -8,9 +8,8 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-import verify_fixture  # noqa: E402
-from materialize_fixture import EXPECTED_FINDINGS  # noqa: E402
+import verify_fixture
+from materialize_fixture import EXPECTED_FINDINGS
 
 # A tackbox stand-in: `lint` writes the spec's report and exits with its code;
 # `hook-protocol` answers each request from the spec, keyed by text or phase.

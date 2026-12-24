@@ -41,4 +41,4 @@ dev = ["pytest>=8", "pyyaml>=6", "flake8", "markdown-it-py>=4.3"]
 # project that dev.py discovers and runs separately, so a bare pytest here must
 # not descend into it.
 testpaths = ["tests"]
-pythonpath = [".", "tests"]
+pythonpath = [".", "tests", "../scripts"]

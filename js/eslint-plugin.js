@@ -14,6 +14,7 @@ const validDedupKey = require('./rules/valid-dedup-key')
 const tsRethrowWithoutCause = require('./rules/ts-rethrow-without-cause')
 const tsUselessCatch = require('./rules/ts-useless-catch')
 const tsExitInCatch = require('./rules/ts-exit-in-catch')
+const noCheckSuppression = require('./rules/no-check-suppression')
 const noSkippedTest = require('./rules/no-skipped-test')
 const noFocusedTest = require('./rules/no-focused-test')
 
@@ -30,6 +31,7 @@ const rules = {
   'ts-rethrow-without-cause': tsRethrowWithoutCause,
   'ts-useless-catch': tsUselessCatch,
   'ts-exit-in-catch': tsExitInCatch,
+  'no-check-suppression': noCheckSuppression,
   'no-skipped-test': noSkippedTest,
   'no-focused-test': noFocusedTest,
 }
