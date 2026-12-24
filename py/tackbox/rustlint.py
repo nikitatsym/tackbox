@@ -72,7 +72,7 @@ utils:
                 - has: {field: path, pattern: std}
                 - has: {field: list, has: {kind: identifier, regex: '^fs$'}}
             - all:
-                - has: {field: path, pattern: 'std::fs'}
+                - has: {field: path, regex: '^std::fs$'}
                 - has: {field: list, has: {kind: self}}
 rule:
   any:
