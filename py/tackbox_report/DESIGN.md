@@ -5,10 +5,9 @@ shared cross-language behavior lives in
 [../../docs/report-contracts.md](../../docs/report-contracts.md); this file
 records only what is specific to the `sentry-sdk` implementation.
 
-## sentry-sdk 2.x scope forking
+## sentry-sdk scope forking
 
-`sentry-sdk` 2.x replaced the Hub/scope-stack model with a forking scope API.
-The helper relies on it in two places:
+The helper relies on the forking scope API of `sentry-sdk` in two places:
 
 - `sentry_sdk.new_scope()` forks the current scope, applies changes, and
   restores on exit. Every capture site (error / warn / quiet / panic / verify)
@@ -19,15 +18,15 @@ The helper relies on it in two places:
   there is no `set_fingerprint` method. Level, tags, and context use
   `set_level` / `set_tag` / `set_context`.
 
-The `<3.0` dependency cap is deliberate: this forking scope API is exactly what
-changed across the major version, so per-capture isolation is a 2.x contract.
+The `<4` dependency cap is deliberate: a major version can remove an option that
+a caller passes through `init`, and `sentry_sdk.init` raises on an unknown one.
 
 ## Default integrations disabled
 
-`init` passes `default_integrations=False`. This is load-bearing: the default
-`LoggingIntegration` would turn the helper's own log-before-drop lines (which
-log at ERROR) into a second, un-rate-limited Sentry event. Disabling defaults
-keeps this helper the sole capture funnel.
+`init` passes `default_integrations=False`. This is load-bearing: the defaults
+capture uncaught exceptions past the rate limit, and `DedupeIntegration` drops a
+second report of the same exception. Disabling defaults keeps this helper the
+sole capture funnel.
 
 ## Local sink and levels
 

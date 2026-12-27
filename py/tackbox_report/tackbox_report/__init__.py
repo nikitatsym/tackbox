@@ -148,9 +148,8 @@ def init(
         _ready = False
         return
 
-    # default_integrations=False: this helper owns capture and grouping, so the
-    # LoggingIntegration must not turn our own log-before-drop lines into a
-    # second, un-rate-limited event.
+    # default_integrations=False: the defaults capture past the rate limit and
+    # drop a second report of the same exception.
     sentry_sdk.init(
         dsn=dsn,
         release=release,

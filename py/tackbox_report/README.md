@@ -17,7 +17,7 @@ pip install tackbox-report
 ```
 
 Distribution `tackbox-report`, import package `tackbox_report`. Requires
-Python 3.11+ and `sentry-sdk` 2.x.
+Python 3.11+ and `sentry-sdk` 3.x, from 3.1 on.
 
 ## Use
 
