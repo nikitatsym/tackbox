@@ -16,9 +16,6 @@ distribution; installing this helper does not pull the linter, and vice versa.
 pip install tackbox-report
 ```
 
-Distribution `tackbox-report`, import package `tackbox_report`. Requires
-Python 3.11+ and `sentry-sdk` 3.x, from 3.1 on.
-
 ## Use
 
 ```python
