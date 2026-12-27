@@ -387,7 +387,7 @@ def test_render_matches_suppressed_findings_to_the_exact_marker(tmp_path):
     lines = approvals.render_blocks(report, findings)
     assert len(lines) == 3
     assert any("a.py:1: rule-one: fix the real violation" in line for line in lines)
-    assert any("a.py:2: unapproved parse-skip marker suppresses nothing here" in line for line in lines)
+    assert any("a.py:2: unapproved parse-skip marker: check whether it is needed" in line for line in lines)
     assert any(".tackbox/approvals:1: approval has no matching marker" in line for line in lines)
     assert not any(text in "\n".join(lines) for text in ("wrong file", "wrong marker", "not suppressed", "unused marker"))
 

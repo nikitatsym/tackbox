@@ -168,8 +168,8 @@ def render_blocks(report: Report, findings=()) -> list[str]:
             )
         else:
             lines.append(
-                location + f"unapproved {kind} marker suppresses nothing here: remove it, "
-                + f"or the owner approves it in {FILENAME}"
+                location + f"unapproved {kind} marker: check whether it is needed "
+                + f"before removing it or asking the owner to approve it in {FILENAME}"
             )
     lines.extend(f"{FILENAME}:{orphan.line}: approval has no matching marker: remove the line"
                  for orphan in report.orphans)

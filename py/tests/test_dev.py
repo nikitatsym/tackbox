@@ -120,6 +120,13 @@ def test_run_pins_the_repo_root_as_cwd(monkeypatch):
     assert calls == [(["tool", "arg"], {"cwd": dev._ROOT, "env": None})]
 
 
+def test_fixture_failures_do_not_reach_the_callers_project(monkeypatch):
+    monkeypatch.setenv("SENTRY_DSN", "sentry")
+    monkeypatch.setenv("GLITCHTIP_DSN", "glitchtip")
+    child = dev._fixture_env()
+    assert "SENTRY_DSN" not in child and "GLITCHTIP_DSN" not in child
+
+
 def test_fixture_git_leaves_the_hook_repository_untouched(tmp_path, monkeypatch):
     real = tmp_path / "real"
     subprocess.run(["git", "init", "-q", str(real)], check=True)

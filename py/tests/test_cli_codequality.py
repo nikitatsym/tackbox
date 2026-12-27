@@ -16,10 +16,11 @@ import hashlib
 import json
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
-from conftest import init_repo, tackbox_env
+from conftest import GO_MODULE_FAILURES, init_repo, run_lint, tackbox_env
 from test_cli_fixture import REDUNDANT_DUP_MARKER, callable_header_pair
 
 from tackbox import approvals, cli, engines
@@ -161,6 +162,7 @@ def test_broken_go_package_report_preserves_other_package_findings(tmp_path, no_
     ("tackbox-eslint", ".js", "not json", 7),
     ("tackbox-eslint", ".js", "[]", 1),
     ("tackbox-eslint", ".js", '{"rule": [], "line": "bad"}', 1),
+    ("tackbox-eslint", ".js", '{"file": "src/a.js", "line": 1, "rule": null, "message": "m"}', 1),
     ("pyrules", ".py", "invalid output", 1),
     ("tackbox-eslint", ".js", "", 7),
 ])
@@ -244,6 +246,202 @@ def test_module_crash_does_not_hide_another_modules_findings(tmp_path, monkeypat
     assert [(issue["check_name"], issue["location"]["path"]) for issue in issues] == [
         ("tackbox-engine-error", "broken"), ("errcheck", "clean/p.go"),
     ]
+
+
+@pytest.mark.parametrize(("failure", "no_cache"), [
+    (failure, no_cache) for failure in GO_MODULE_FAILURES for no_cache in (False, True)
+    if not (no_cache and failure == "package digest")
+])
+def test_failed_go_module_keeps_another_modules_findings(go_modules, capsys, tmp_path, failure, no_cache):
+    go_modules.fail(failure)
+    out = tmp_path / "quality.json"
+    for _run in ("cold", "warm"):
+        assert cli._run_lint(".", no_cache, False, None, str(out)) >= 2
+        console = capsys.readouterr()
+        assert console.out.count("== erclint ==") == 1
+        assert "unchecked error" in console.out
+        assert GO_MODULE_FAILURES[failure] in console.err
+        assert "erclint failed in module broken" in console.err
+        issues = {issue["check_name"]: issue for issue in json.loads(out.read_text())}
+        assert issues.keys() == {"errcheck", "tackbox-engine-error"}
+        assert issues["errcheck"]["location"] == {"path": "healthy/p.go", "lines": {"begin": 3}}
+        assert issues["tackbox-engine-error"]["location"]["path"] == "broken"
+        assert GO_MODULE_FAILURES[failure] in issues["tackbox-engine-error"]["description"]
+
+
+@pytest.mark.parametrize("failure", ["start", "exit", "exit after a streamed finding"])
+def test_failed_go_module_is_never_cached_as_clean(go_modules, capsys, failure):
+    go_modules.dirty = ("broken",)
+    go_modules.fail(failure)
+    assert cli._run_lint(".", False, False, None) >= 2
+    go_modules.failure = None
+    capsys.readouterr()
+    assert cli._run_lint(".", False, False, None) == 1
+    assert "unchecked error" in capsys.readouterr().out
+
+
+def test_report_keeps_a_module_failure_even_when_the_second_run_succeeds(go_modules, monkeypatch, tmp_path):
+    real_lint = go_modules.lint
+
+    def fail_once(argv, module):
+        if module == "broken":
+            monkeypatch.setattr(go_modules, "lint", real_lint)
+            raise FileNotFoundError(2, "temporary launch failure", argv[0])
+        return real_lint(argv, module)
+
+    monkeypatch.setattr(go_modules, "lint", fail_once)
+    out = tmp_path / "quality.json"
+    assert cli._run_lint(".", True, False, None, str(out)) == 2
+    [failure] = _engine_errors(out)
+    assert "temporary launch failure" in failure and "module broken" in failure
+    assert any(i["check_name"] == "errcheck" for i in json.loads(out.read_text()))
+
+
+def test_js_syntax_error_is_a_located_finding_not_an_engine_error(tmp_path):
+    (tmp_path / "broken.js").write_text("const a = 1\nconst = 2\n")
+    (tmp_path / "swallow.js").write_text("try { work() } catch {}\n")
+    init_repo(tmp_path, commit=True)
+    out = tmp_path / "quality.json"
+    result = _run(tmp_path, out)
+    assert result.returncode == 1, result.stdout + result.stderr
+    issues = {issue["check_name"]: issue for issue in json.loads(out.read_text())}
+    assert issues.keys() == {"tackbox/syntax-error", "tackbox/no-swallow-catch"}
+    assert issues["tackbox/syntax-error"]["location"] == {"path": "broken.js", "lines": {"begin": 2}}
+    assert "Parsing error" in issues["tackbox/syntax-error"]["description"]
+
+
+# -- an engine whose dependency is unavailable
+
+
+PY_MARKED = PY_SWALLOW.replace("        pass\n", "        # no-report: the caller retries\n        pass\n")
+
+
+def _engine_errors(report: Path) -> list[str]:
+    return [issue["description"] for issue in json.loads(report.read_text())
+            if issue["check_name"] == "tackbox-engine-error"]
+
+
+def test_unavailable_engine_keeps_other_findings_in_console_and_report(tmp_path, unavailable_jscpd):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "swallow.py").write_text(PY_SWALLOW)
+    (repo / "marked.py").write_text(PY_MARKED)
+    init_repo(repo, commit=True)
+    out = tmp_path / "quality.json"
+    result = run_lint(repo, tmp_path / "cache", "--codequality", str(out))
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "python-swallowed-exception" in result.stdout
+    assert "suppressed by an unapproved no-report marker" in result.stdout
+    assert result.stderr.count(unavailable_jscpd) == 1, result.stderr
+    issues = json.loads(out.read_text())
+    assert Counter(issue["check_name"] for issue in issues) == {
+        "python-swallowed-exception": 1, "tackbox-approvals": 1, "tackbox-engine-error": 1,
+    }
+    [error] = _engine_errors(out)
+    assert "tackbox-jscpd" in error and unavailable_jscpd in error
+
+
+def test_unavailable_engine_is_never_green_on_a_warm_cache(tmp_path, unavailable_jscpd):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "clean.py").write_text("def run():\n    return 1\n")
+    init_repo(repo, commit=True)
+    out = tmp_path / "quality.json"
+    for section in (True, False):
+        result = run_lint(repo, tmp_path / "cache", "--codequality", str(out))
+        assert ("== pyrules ==" in result.stdout) is section, "the second run takes pyrules from the cache"
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert unavailable_jscpd in result.stderr
+        [error] = _engine_errors(out)
+        assert unavailable_jscpd in error
+
+
+@pytest.mark.parametrize("no_cache", [False, True])
+@pytest.mark.parametrize(("engine", "source", "program"), [
+    ("erclint", "p.go", "go"),
+    ("javalint", "A.java", "java"),
+])
+def test_missing_toolchain_keeps_other_findings(
+    tmp_path, monkeypatch, capsys, engine, source, program, no_cache
+):
+    (tmp_path / "swallow.py").write_text(PY_SWALLOW)
+    (tmp_path / "go.mod").write_text("module fixture\n")
+    (tmp_path / source).write_text("")
+    init_repo(tmp_path, commit=True)
+    spec = engines.EngineSpec(engine, frozenset({Path(source).suffix}), lambda *_: [program],
+                              package_mode=engine == "erclint")
+    pyrules = next(e for e in engines.DEV_ENGINES if e.id == "pyrules")
+    monkeypatch.setattr(cli, "active_engines", lambda: [spec, pyrules])
+    monkeypatch.setattr(cli, "_print_banner", lambda *_: None)
+    for name in ("run", "run_bytes"):
+        def spawn(argv, _real=getattr(engines.proc, name), **kwargs):
+            if argv[0] == program:
+                raise FileNotFoundError(2, "No such file or directory", program)
+            return _real(argv, **kwargs)
+
+        monkeypatch.setattr(engines.proc, name, spawn)
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "quality.json"
+    assert cli._run_lint(".", no_cache, False, None, str(out)) == 2
+    console = capsys.readouterr()
+    assert "python-swallowed-exception" in console.out
+    assert engine in console.err and program in console.err
+    issues = json.loads(out.read_text())
+    assert [issue["check_name"] for issue in issues if issue["location"]["path"] == "swallow.py"] == [
+        "python-swallowed-exception"
+    ]
+    [error] = _engine_errors(out)
+    assert engine in error and "No such file or directory" in error
+
+
+@pytest.mark.parametrize("streamed", [b"", json.dumps({
+    "file": "a.js", "line": 2, "rule": "fixture-rule", "suppressed": True,
+    "marker_kind": "no-report", "marker_line": 1,
+}).encode()])
+def test_failure_met_only_while_naming_a_markers_rule_is_reported(tmp_path, monkeypatch, capsys, streamed):
+    """The console pass takes the file from the cache, so only the marker pass runs the engine."""
+    (tmp_path / "a.js").write_text("// no-report: the caller retries\nrun()\n")
+    init_repo(tmp_path, commit=True)
+    spec = engines.EngineSpec("fixture-engine", frozenset({".js"}), lambda *_: ["fixture-engine"],
+                              machine_flag=True)
+    monkeypatch.setattr(cli, "active_engines", lambda: [spec])
+    monkeypatch.setattr(cli, "_print_banner", lambda *_: None)
+    real_run = engines.proc.run_bytes
+    outcome = {"code": 0, "stderr": b""}
+
+    def run(argv, **kwargs):
+        if argv[0] == "fixture-engine":
+            return subprocess.CompletedProcess(argv, outcome["code"], streamed, outcome["stderr"])
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(engines.proc, "run_bytes", run)
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "quality.json"
+    assert cli._run_lint(".", False, False, None, str(out)) == 1
+    assert _engine_errors(out) == []
+    capsys.readouterr()
+    outcome.update(code=2, stderr=b"engine crashed")
+    assert cli._run_lint(".", False, False, None, str(out)) == 2
+    assert capsys.readouterr().err.count("engine crashed") == 1
+    [error] = _engine_errors(out)
+    assert "fixture-engine" in error and "engine crashed" in error
+
+
+def test_unavailable_approvals_check_keeps_findings_in_the_report(
+    tmp_path, monkeypatch, capsys, unavailable_ast_grep
+):
+    (tmp_path / "swallow.py").write_text(PY_SWALLOW)
+    (tmp_path / "marked.py").write_text(PY_MARKED)
+    init_repo(tmp_path, commit=True)
+    monkeypatch.setattr(cli, "_print_banner", lambda *_: None)
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "quality.json"
+    assert cli._run_lint(".", True, False, None, str(out)) == 2
+    console = capsys.readouterr()
+    assert "python-swallowed-exception" in console.out
+    assert unavailable_ast_grep in console.err
+    assert "python-swallowed-exception" in {issue["check_name"] for issue in json.loads(out.read_text())}
+    assert any("approvals" in error and unavailable_ast_grep in error for error in _engine_errors(out))
 
 
 # -- approvals findings + fingerprint override seam

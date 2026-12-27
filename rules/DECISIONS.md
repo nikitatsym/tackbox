@@ -791,7 +791,7 @@ change which forms have reliable zones; the same-run report/zone handoff has a
 normal edit race; silent filtering has no operational inventory by product
 choice.
 
-## D020 - hooks enforce session debt, not existing tree debt (2026-12-18)
+## D020 - hooks enforce session debt, not existing tree debt (2026-12-27)
 
 Rules affected: none. Marker semantics and the whole-tree approvals
 consistency gates in `tackbox lint`, `tackbox approvals`, pre-commit, and CI
@@ -827,8 +827,9 @@ suppressed flag, marker kind, and marker line. These are not ordinary
 diagnostics and do not affect lint output, exit status, or codequality.
 Their sole presentation channel is the shared approvals renderer, matched
 by file, marker line, and kind: one actionable line per inconsistency.
-It names the rule being suppressed, or says the marker suppresses nothing
-when no finding is available, and never prints an approval entry to copy.
+It names the rule being suppressed when known, otherwise asks whether the
+marker is needed. A missing finding is not evidence that the marker is unused:
+the engine may not have run. It never prints an approval entry to copy.
 Multiple rules suppressed by one marker share one line. Markdown code spans
 are examples, not HTML-comment markers; an unclosed backtick run is literal.
 
@@ -959,7 +960,7 @@ the reference ([pmd#7579](https://github.com/pmd/pmd/issues/7579)). A dead
 method can remain undiagnosed around such uncertain uses; fully resolved uses do
 not hide dead methods. None of these checks proves reflective reachability.
 
-The [hook contract](../docs/agent-hook.md) and [D020](#d020---hooks-enforce-session-debt-not-existing-tree-debt-2026-12-18)
+The [hook contract](../docs/agent-hook.md) and [D020](#d020---hooks-enforce-session-debt-not-existing-tree-debt-2026-12-27)
 define diff-scoped presentation. Pure deletions and whole-file writes lint
 the whole file; replacements with nonempty additions can miss newly unused
 declarations on untouched lines. Go package analysis can find an unused

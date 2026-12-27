@@ -65,6 +65,26 @@ test('--files-from list is linted like positional paths', () => lintViaList('bad
 // A list-file written on Windows carries CRLF; a trailing \r on a path is ENOENT.
 test('--files-from strips CRLF line endings', () => lintViaList('bad.js\r\n'))
 
+for (const [ext, source, line] of [
+  ['js', 'const a = 1\nconst = 2\n', 2],
+  ['ts', 'const a: number = 1\nconst = 2\n', 2],
+  ['svelte', '<script>\nconst a = 1\nconst = 2\n</script>\n', 3],
+]) {
+  test(`machine output names and locates a .${ext} syntax error next to other findings`, () => {
+    inTmpDir(dir => {
+      const broken = `broken.${ext}`
+      fs.writeFileSync(path.join(dir, broken), source)
+      const r = runWrapper(dir, ['--machine', broken])
+      assert.equal(r.status, 1, r.stdout + r.stderr)
+      const records = r.stdout.trim().split('\n').map(record => JSON.parse(record))
+      const [syntax, ...others] = records.filter(record => record.file === broken)
+      assert.deepEqual([syntax.line, syntax.rule, others], [line, 'tackbox/syntax-error', []])
+      assert.match(syntax.message, /^Parsing error: ./)
+      assert.ok(records.some(record => record.file === 'bad.js' && record.rule === 'tackbox/no-swallow-catch'), r.stdout)
+    })
+  })
+}
+
 test('machine output preserves suppressed findings without failing human lint', () => {
   inTmpDir(dir => {
     fs.writeFileSync(path.join(dir, 'bad.js'),

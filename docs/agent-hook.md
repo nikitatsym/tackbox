@@ -24,8 +24,12 @@ import to silence the finding.
   error carrying the findings. The mutation has already landed; this is
   not a block or rollback. Debt includes a new uncovered marker, a new
   orphaned approval, and an approval whose marker was deleted.
-  Writes and pure deletions lint the whole file. A linter that fails is
-  reported next to any finding or debt, never hidden by it.
+  Writes and pure deletions lint the whole file. A linter that fails, or
+  cannot start because its engine or toolchain is unavailable, does not stop
+  the others; it is reported next to any finding or debt, never hidden by it.
+  The same holds for each Go module of a multi-module repository. A
+  JavaScript, TypeScript, or Svelte file that does not parse is a finding even
+  when the parser stops outside the added lines: no rule has checked the file.
   A post event that cannot be verified reports three facts: the mutation may
   already have landed, why verification did not complete, and that the
   mutation must not be repeated before `dev.py check`. OMP appends that
@@ -234,7 +238,9 @@ supports that OMP.
   notification.
 - An unverified pre event blocks, including a check that does not answer
   within 20 seconds. An unverified post event keeps the tool's own result and
-  adds the warning described under Post-edit.
+  adds the warning described under Post-edit. OMP receives one final reply,
+  not a stream: if it times out while a tool is downloading or a check is
+  running, it cannot show partial findings. Run `dev.py check` for the result.
 - Every unverified event, and every verification gap that accompanies a
   finding, is shown to the user as an OMP notification at once.
 - A session without a UI, such as a subagent, notifies through the last

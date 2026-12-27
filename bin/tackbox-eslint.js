@@ -111,7 +111,9 @@ function validateDeclarations(decls) {
 
 // Machine contract for the hook: one {file, line, rule, message} JSON per error.
 // Human (stylish) output is unchanged. A message with no line emits line: null -
-// the caller over-reports, never drops it.
+// the caller over-reports, never drops it. ESLint gives a file it cannot parse a
+// fatal message without a rule id; any other missing id stays null, an invalid
+// record to the caller.
 function emitMachine(results) {
   for (const r of results) {
     // Contract paths are POSIX; path.relative yields `\` on Windows. Split on
@@ -119,7 +121,8 @@ function emitMachine(results) {
     const file = path.relative(process.cwd(), r.filePath).split(path.sep).join('/')
     for (const m of r.messages) {
       if (m.severity !== 2) continue
-      process.stdout.write(JSON.stringify({ file, line: m.line ?? null, rule: m.ruleId, message: m.message }) + '\n')
+      const rule = m.fatal ? 'tackbox/syntax-error' : m.ruleId
+      process.stdout.write(JSON.stringify({ file, line: m.line ?? null, rule, message: m.message }) + '\n')
     }
   }
 }

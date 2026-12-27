@@ -278,7 +278,7 @@ def gc_soft_cap(engines_hash: str, cap: int, root: Path) -> None:
 # -- erclint package digest -----------------------------------------------
 
 
-class GoListError(RuntimeError):
+class GoListError(EnginesStoreError):
     """`go list` failed; message carries the module dir and go's stderr."""
 
 

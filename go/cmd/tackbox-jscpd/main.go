@@ -6,7 +6,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -41,7 +40,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		return 0, err
 	}
 	if reportPath == "" {
-		return 0, errors.New("missing --report <path> (raw jscpd JSON report)")
+		return 0, wrapcli.UsageError("missing --report <path> (raw jscpd JSON report)")
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -53,7 +52,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		return 0, err
 	}
 	if len(rep.Duplicates) > 0 && zonesPath == "" {
-		return 0, errors.New("raw jscpd report has clone endpoints but --callable-zones was not provided")
+		return 0, wrapcli.UsageError("raw jscpd report has clone endpoints but --callable-zones was not provided")
 	}
 	zones := callableZones{}
 	if zonesPath != "" {
@@ -108,7 +107,7 @@ func parseArgs(args []string) (machine bool, reportPath, zonesPath string, files
 			machine = true
 		case a == "--report":
 			if i+1 >= len(args) {
-				return false, "", "", nil, errors.New("--report requires a path argument")
+				return false, "", "", nil, wrapcli.UsageError("--report requires a path argument")
 			}
 			i++
 			reportPath = args[i]
@@ -116,7 +115,7 @@ func parseArgs(args []string) (machine bool, reportPath, zonesPath string, files
 			reportPath = strings.TrimPrefix(a, "--report=")
 		case a == "--callable-zones":
 			if i+1 >= len(args) {
-				return false, "", "", nil, errors.New("--callable-zones requires a path argument")
+				return false, "", "", nil, wrapcli.UsageError("--callable-zones requires a path argument")
 			}
 			i++
 			zonesPath = args[i]
@@ -124,7 +123,7 @@ func parseArgs(args []string) (machine bool, reportPath, zonesPath string, files
 			zonesPath = strings.TrimPrefix(a, "--callable-zones=")
 		case a == "--paths-from":
 			if i+1 >= len(args) {
-				return false, "", "", nil, errors.New("--paths-from requires a path argument")
+				return false, "", "", nil, wrapcli.UsageError("--paths-from requires a path argument")
 			}
 			i++
 			// The file set rides a list-file, not positional argv (ARG_MAX safety).

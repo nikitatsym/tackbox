@@ -80,9 +80,14 @@ func TestSemgrepIgnoreInRepoRootFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Setenv("SENTRY_DSN", "")
+	t.Setenv("GLITCHTIP_DSN", "")
 	stdout, stderr, runErr := runWrapper(t, bin, repo, "any.go")
 	if runErr == nil {
 		t.Fatalf("expected rejection when repo has .semgrepignore, got clean exit\nstdout=%s\nstderr=%s", stdout, stderr)
+	}
+	if strings.Contains(stderr, "wrapper failed") {
+		t.Fatalf("policy refusal reported as a wrapper failure: %s", stderr)
 	}
 	if !strings.Contains(stderr, ".semgrepignore") {
 		t.Fatalf("stderr should mention .semgrepignore:\n%s", stderr)

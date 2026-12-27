@@ -17,16 +17,18 @@ call into the host repo instead of the test's tmp repo.
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
-from tackbox import engines
+from tackbox import cli, engines, store
 
 # Repo `py/` dir - what tests put on a subprocess PYTHONPATH so a fresh
 # interpreter imports the in-tree tackbox.
@@ -69,6 +71,96 @@ def pytest_configure(config):
 def _fresh_tool_resolution(monkeypatch):
     """engines.tool() resolves once per process; each test resolves in its own env."""
     monkeypatch.setattr(engines, "_tools", {})
+
+
+@pytest.fixture
+def unavailable_jscpd(tmp_path_factory, monkeypatch) -> str:
+    """Select a store whose jscpd entry lacks its install record, for this process
+    and its children; return the start of the refusal it causes."""
+    monkeypatch.setenv(store.STORE_ENV, str(tmp_path_factory.mktemp("store")))
+    pin = engines.tool_pins()["jscpd"]
+    entry = store.entry_dir("jscpd", pin["version"], pin)
+    entry.mkdir()
+    return f"{entry} is incomplete: it has no install record"
+
+
+@pytest.fixture
+def unavailable_ast_grep(monkeypatch) -> str:
+    """Make ast-grep unresolvable in this process; return the reason given."""
+    reason = "ast-grep is not beside the Python interpreter"
+    resolve = engines._resolve
+
+    def without_ast_grep(name):
+        if name == "ast-grep":
+            raise engines.EnginesStoreError(reason)
+        return resolve(name)
+
+    monkeypatch.setattr(engines, "_resolve", without_ast_grep)
+    return reason
+
+
+# How the `broken` module of `go_modules` fails -> what its diagnosis must say.
+GO_MODULE_FAILURES = {
+    "start": "No such file or directory",
+    "exit": "analyzer crashed",
+    "exit after a streamed finding": "analyzer crashed",
+    "package listing": "unknown directive",
+    "package digest": "absent",
+}
+
+
+@dataclass
+class GoModules:
+    """A repo of the Go modules `broken` and `healthy`, under a fake erclint
+    that finds an unchecked error on line 3 of each module in `dirty`."""
+
+    root: Path
+    dirty: tuple[str, ...] = ("healthy",)
+    failure: str | None = None
+
+    def fail(self, failure: str) -> None:
+        self.failure = failure
+        if failure == "package listing":
+            (self.root / "broken/go.mod").write_text("garbage directive\n")
+        if failure == "package digest":
+            (self.root / "broken/p.go").write_text('package broken\n\nimport _ "broken/absent"\n')
+
+    def lint(self, argv: list[str], module: str) -> subprocess.CompletedProcess:
+        finding = {"posn": f"{self.root / module / 'p.go'}:3:1", "message": "unchecked error"}
+        if module == "broken" and self.failure == "start":
+            raise FileNotFoundError(2, "No such file or directory", argv[0])
+        if module == "broken" and self.failure == "exit":
+            return subprocess.CompletedProcess(argv, 3, b"", b"analyzer crashed")
+        if module == "broken" and self.failure == "exit after a streamed finding":
+            streamed = {module: {"errcheck": [{**finding, "suppressed": True}]}}
+            return subprocess.CompletedProcess(argv, 2, json.dumps(streamed).encode(), b"analyzer crashed")
+        found = {module: {"errcheck": [finding]}} if module in self.dirty else {}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(found).encode(), b"")
+
+
+@pytest.fixture
+def go_modules(tmp_path, monkeypatch) -> GoModules:
+    modules = GoModules(tmp_path / "repo")
+    for module in ("broken", "healthy"):
+        (modules.root / module).mkdir(parents=True)
+        (modules.root / module / "go.mod").write_text(f"module {module}\n\ngo 1.24\n")
+        (modules.root / module / "p.go").write_text(f"package {module}\n\nfunc Run() {{}}\n")
+    (modules.root / "dev.py").write_text("")
+    init_repo(modules.root, commit=True)
+    spec = engines.EngineSpec("erclint", frozenset({".go"}), lambda *_: ["fixture-erclint"], package_mode=True)
+    monkeypatch.setattr(cli, "active_engines", lambda: [spec])
+    monkeypatch.setattr(cli, "_print_banner", lambda *_: None)
+    monkeypatch.setenv("TACKBOX_CACHE_HOME", str(tmp_path / "cache"))
+    real_run = engines.proc.run_bytes
+
+    def run(argv, **kwargs):
+        if argv[0] == "fixture-erclint":
+            return modules.lint(argv, Path(kwargs["cwd"]).name)
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(engines.proc, "run_bytes", run)
+    monkeypatch.chdir(modules.root)
+    return modules
 
 
 # -- shared scaffolding for CLI/hook tests (imported: `from conftest import ...`)

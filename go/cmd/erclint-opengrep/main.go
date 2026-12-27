@@ -122,26 +122,31 @@ func scanBatch(opengrep string, targets []string, rulesDir, scanCwd string, mach
 	cmd.Stderr = &errBuf
 
 	runErr := cmd.Run()
+	var exitErr *exec.ExitError
+	exited := runErr == nil || errors.As(runErr, &exitErr) && exitErr.Exited()
 
 	// Opengrep sees absolute paths; rewrite them back so consumers see the
 	// same shape they would if opengrep ran directly in origCwd. Machine mode
 	// translates opengrep's stable JSON into the internal one-finding-per-line
-	// {file, line, rule} contract instead of the decorative text.
-	if machine {
+	// {file, line, rule} contract instead of the decorative text; the JSON of a
+	// killed opengrep can be cut off anywhere, so it is dropped.
+	if !machine {
+		if _, err := io.WriteString(stdout, rewritePaths(outBuf.String(), origCwd)); err != nil {
+			return 0, fmt.Errorf("write stdout: %w", err)
+		}
+	} else if exited {
 		if err := emitMachine(stdout, outBuf.Bytes(), origCwd); err != nil {
 			return 0, fmt.Errorf("translate opengrep json: %w", err)
 		}
-	} else if _, err := io.WriteString(stdout, rewritePaths(outBuf.String(), origCwd)); err != nil {
-		return 0, fmt.Errorf("write stdout: %w", err)
 	}
 	if _, err := io.WriteString(stderr, rewritePaths(errBuf.String(), origCwd)); err != nil {
 		return 0, fmt.Errorf("write stderr: %w", err)
 	}
 
-	// A non-ExitError means opengrep could not be invoked - a real failure.
-	// An ExitError (or nil) means it ran; its exit code is data (0 clean, 1
-	// findings, 2 opengrep error) that we propagate as our own via ProcessState.
-	if runErr != nil && !errors.As(runErr, new(*exec.ExitError)) {
+	// The exit code is data (0 clean, 1 findings, 2 opengrep error) that we
+	// propagate as our own; an opengrep that could not start or that a signal
+	// killed has none.
+	if !exited {
 		return 0, fmt.Errorf("invoke %s: %w", opengrep, runErr)
 	}
 	return cmd.ProcessState.ExitCode(), nil
@@ -181,12 +186,9 @@ func rejectSemgrepignore(dir string) error {
 	if fi.IsDir() {
 		return nil
 	}
-	return fmt.Errorf(
-		".semgrepignore in %s is not supported: tackbox does not allow "+
-			"configurable engine excludes; use suppression markers "+
-			"(// no-report: ..., // parse-skip: ..., // nil-return: ...) instead",
-		dir,
-	)
+	return wrapcli.UsageError(".semgrepignore in " + dir + " is not supported: tackbox does not allow " +
+		"configurable engine excludes; use suppression markers " +
+		"(// no-report: ..., // parse-skip: ..., // nil-return: ...) instead")
 }
 
 func rewritePaths(s, cwd string) string {
@@ -239,7 +241,7 @@ func expandPathsFrom(args []string) ([]string, error) {
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--paths-from" {
 			if i+1 >= len(args) {
-				return nil, errors.New("--paths-from requires a file argument")
+				return nil, wrapcli.UsageError("--paths-from requires a file argument")
 			}
 			i++
 			paths, err := wrapcli.ReadPathList(args[i])
@@ -265,16 +267,16 @@ func splitOpengrep(args []string) (string, []string, error) {
 			continue
 		}
 		if i+1 >= len(args) {
-			return "", nil, errors.New("--opengrep requires the opengrep executable's path")
+			return "", nil, wrapcli.UsageError("--opengrep requires the opengrep executable's path")
 		}
 		i++
 		opengrep = args[i]
 	}
 	if opengrep == "" {
-		return "", nil, errors.New("--opengrep <path> is required: the opengrep executable to run")
+		return "", nil, wrapcli.UsageError("--opengrep <path> is required: the opengrep executable to run")
 	}
 	if !filepath.IsAbs(opengrep) {
-		return "", nil, fmt.Errorf("--opengrep needs an absolute path, got %q", opengrep)
+		return "", nil, wrapcli.UsageError(fmt.Sprintf("--opengrep needs an absolute path, got %q", opengrep))
 	}
 	return opengrep, out, nil
 }

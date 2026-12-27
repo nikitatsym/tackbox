@@ -137,9 +137,10 @@ only reads it, a guardrail on literal names
 still reaches the tree, where the whole-tree check establishes that markers and
 entries agree, not that the owner approved them.
 
-Approvals messages carry the suppressed rule's text, or say the marker
-suppresses nothing when no finding is available, such as in the standalone
-`approvals` command. Each inconsistency takes one line; no message supplies
+Approvals messages carry the suppressed rule's text when available. Otherwise
+check whether the marker is needed: a failed engine or the standalone
+`approvals` command cannot tell you what it suppresses.
+Each inconsistency takes one line; no message supplies
 an approval entry to copy. Suppressed findings stay out of ordinary lint
 output, its exit status, and codequality.
 

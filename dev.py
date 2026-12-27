@@ -64,7 +64,9 @@ def _repository_variables() -> frozenset[str]:
 
 def _fixture_env() -> dict[str, str]:
     # Fixture git must not address the checkout a hook exports (GIT_DIR, GIT_INDEX_FILE).
-    return {name: value for name, value in os.environ.items() if name not in _repository_variables()}
+    # Wrapper fixtures must never send their intentional failures to a real project.
+    excluded = _repository_variables() | {"SENTRY_DSN", "GLITCHTIP_DSN"}
+    return {name: value for name, value in os.environ.items() if name not in excluded}
 
 
 def _checkout_env() -> dict[str, str] | None:

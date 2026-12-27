@@ -11,8 +11,11 @@ import stat
 import subprocess
 import sys
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum
+from itertools import groupby
+from operator import attrgetter
 from pathlib import Path
 
 from . import (
@@ -29,6 +32,7 @@ from . import (
     textgate,
 )
 from .engines import (
+    JS_SYNTAX_ERROR,
     EngineResult,
     EnginesStoreError,
     EngineSpec,
@@ -43,11 +47,15 @@ from .engines import (
     iter_json_objects,
     lintable,
     located_findings,
+    merge_results,
+    only_compile_breaks,
     parse_erclint_findings,
     prepare_tools,
+    recorded_failure,
     resolve_dev_versions,
     resolve_hermetic_versions,
     run_engines,
+    run_failed,
 )
 from .gitfiles import (
     AttributeResolutionError,
@@ -164,7 +172,6 @@ def _dispatch(argv: list[str] | None) -> int:
         except (
             PathspecMagicError,
             ChangedScopeError,
-            cache.GoListError,
             reporters.ReportersError,
             approvals.ApprovalsError,
             scopes.ScopesError,
@@ -313,10 +320,11 @@ def _lint_results(
 
     results is None when the scope matched no candidates (nothing to lint), []
     when candidates matched but no engine applies (an all-excluded scope lands
-    here too), else the EngineResult list. `snapshot` is the whole-tree
-    inventory; when omitted one is resolved. Prints nothing - callers own the
-    banner / warning / findings output. Infra failures (PathspecMagicError,
-    GoListError, ReportersError, AttributeResolutionError, git) propagate.
+    here too), else the EngineResult list. An engine whose dependency is
+    unavailable gets a failing result there; the others run. `snapshot` is the
+    whole-tree inventory; when omitted one is resolved. Prints nothing - callers
+    own the banner / warning / findings output. Infra failures of the whole run
+    (PathspecMagicError, ReportersError, AttributeResolutionError, git) propagate.
     """
     if snapshot is None:
         snapshot = collect_snapshot(repo_root)
@@ -333,10 +341,12 @@ def _lint_results(
     excluded = snapshot.excluded_files
     files = [f for f in scope_candidates if f not in excluded]
 
+    failed: list[EngineResult] = []
     plan = dispatch(files, active_engines())
-    plan, go_orphans = _drop_go_orphans(plan, repo_root)
+    plan, go_orphans = _drop_go_orphans(plan, repo_root, failed)
+    plan = prepare_tools(plan, failed)
     if not plan:
-        return [], snapshot.warnings, go_orphans
+        return _merged_by_engine(failed), snapshot.warnings, go_orphans
 
     # The Markdown link rule needs the whole-tree target inventory (built from the
     # raw git listing before source-set filtering, since that drops the symlinks /
@@ -345,8 +355,6 @@ def _lint_results(
     link_targets: tuple[tuple[str, str], ...] = ()
     if any(engine.wants_link_targets for engine, _ in plan):
         link_targets = tuple(collect_link_targets(repo_root))
-
-    prepare_tools(plan)
 
     # Self-lint: tackbox never self-caches its own bugs.
     if tackbox_root.resolve() == repo_root.resolve():
@@ -359,7 +367,9 @@ def _lint_results(
         engines_hash = engines_hash_hermetic() if is_hermetic() else cache.engines_hash_dev(tackbox_root)
         cache.gc_stale_engines(engines_hash, cache_root)
 
-        filtered_plan, pending = _apply_cache(plan, repo_root, tackbox_root, engines_hash, cache_root, policy)
+        filtered_plan, pending = _apply_cache(
+            plan, repo_root, tackbox_root, engines_hash, cache_root, policy, failed
+        )
         results = run_engines(filtered_plan, repo_root, tackbox_root, reporter_pairs, machine, link_targets)
         # Cache attribution reads RAW erclint truth, BEFORE the exclusion filter:
         # a mixed package whose only findings sit in excluded files is not marked
@@ -373,7 +383,22 @@ def _lint_results(
     # here. A compile/type error is not filtered (the package cannot build without
     # the file) - it stays loud.
     results = _filter_excluded_findings(results, repo_root, excluded)
-    return results, snapshot.warnings, go_orphans
+    return _merged_by_engine([*failed, *results]), snapshot.warnings, go_orphans
+
+
+def _merged_by_engine(results: list[EngineResult]) -> list[EngineResult]:
+    """One result per engine, by id: erclint can fail for one Go module before
+    the run that checks the others."""
+    ordered = sorted(results, key=attrgetter("engine_id"))
+    return [merge_results(engine_id, list(parts))
+            for engine_id, parts in groupby(ordered, key=attrgetter("engine_id"))]
+
+
+def _print_result(r: EngineResult) -> None:
+    sys.stdout.write(f"== {r.engine_id} ==\n")
+    for stream, text in ((sys.stdout, r.stdout), (sys.stderr, r.stderr)):
+        if text:
+            stream.write(text if text.endswith("\n") else text + "\n")
 
 
 def _run_lint(
@@ -419,15 +444,7 @@ def _run_lint(
         for r in results:
             if r.engine_id in _JSON_FINDING_ENGINES:
                 r = _filter_erclint_result(r, repo_root, frozenset(), drop_suppressed=True)
-            sys.stdout.write(f"== {r.engine_id} ==\n")
-            if r.stdout:
-                sys.stdout.write(r.stdout)
-                if not r.stdout.endswith("\n"):
-                    sys.stdout.write("\n")
-            if r.stderr:
-                sys.stderr.write(r.stderr)
-                if not r.stderr.endswith("\n"):
-                    sys.stderr.write("\n")
+            _print_result(r)
 
         # Flush inside the guarded region so a closed downstream pipe surfaces as
         # a caught BrokenPipeError (exit 141), not an interpreter-shutdown crash.
@@ -448,10 +465,19 @@ def _run_lint(
     # The approvals predicate always covers the whole tree, regardless of lint
     # scope - a scope-following check would be a bypass for scoped CI. Its
     # inconsistencies count as findings (nonzero exit), same wall as the engines.
-    report = _approvals_report(repo_root, snapshot=snapshot)
-    details = _approval_details(
+    report = approvals.Report()
+    unfinished: list[EngineResult] = []
+    with recorded_failure("approvals", ["."], unfinished):
+        report = _approvals_report(repo_root, snapshot=snapshot)
+    details, unnamed = _approval_details(
         repo_root, report, snapshot, set(narrow_files(snapshot.included, scope, changed_scope))
     )
+    unfinished.extend(unnamed)
+    printed = "".join(r.stderr for r in results)
+    for failure in unfinished:
+        if not failure.stderr or failure.stderr not in printed:
+            _print_result(failure)
+        exit_code = max(exit_code, failure.exit_code)
     if not report.ok():
         sys.stdout.write(approvals.HEADER + "\n")
     for line in approvals.render_blocks(report, details):
@@ -464,12 +490,8 @@ def _run_lint(
     # located_findings needs machine-mode output, hence a second pass; the
     # console pass above stays byte-identical.
     if codequality_path is not None:
-        findings = (
-            _codequality_findings(
-                repo_root, tackbox_root, scope, no_cache, changed_scope, snapshot
-            )
-            if results
-            else []
+        findings = _codequality_findings(
+            repo_root, tackbox_root, scope, no_cache, changed_scope, snapshot, results, unfinished
         )
         appr_findings, fingerprints = _approvals_findings(report, details)
         codequality.write_report(
@@ -493,16 +515,21 @@ def _approvals_report(repo_root: Path, snapshot: Snapshot | None = None) -> appr
 
 def _approval_details(
     root: Path, report: approvals.Report, snapshot: Snapshot, scope_files: set[str]
-) -> list:
+) -> tuple[list[Finding], list[EngineResult]]:
+    """The findings in uncovered markers' files, and each engine that failed to
+    look for them. The console pass can have taken such a file from the cache."""
     files = {uncovered.file for uncovered in report.uncovered}
     files &= scope_files
     if not files:
-        return []
+        return [], []
     results, _warnings, _orphans = _lint_results(
         root, _tackbox_root(), ".", no_cache=True, changed_scope=files,
         snapshot=snapshot, machine=True,
     )
-    return _located(results or [], root)
+    results = results or []
+    unfinished = [EngineResult(r.engine_id, run.exit_code, "", run.stderr, (run,))
+                  for r in results for run in r.runs() if run_failed(r.engine_id, run)]
+    return _located(results, root), unfinished
 
 
 def _excluded_in_scope(
@@ -564,25 +591,49 @@ def _codequality_findings(
     scope: str,
     no_cache: bool,
     changed_scope: set[str] | None,
-    snapshot: Snapshot | None = None,
-) -> list:
-    results, _warnings, _orphans = _lint_results(
-        repo_root, tackbox_root, scope, no_cache, changed_scope,
-        snapshot=snapshot, machine=True,
-    )
-    if not results:
-        return []
-    return [finding for result in results
-            for finding in codequality.engine_findings(result, repo_root) if not finding.suppressed]
+    snapshot: Snapshot,
+    console: list[EngineResult],
+    unfinished: list[EngineResult],
+) -> list[Finding]:
+    machine = []
+    if console:
+        machine, _warnings, _orphans = _lint_results(
+            repo_root, tackbox_root, scope, no_cache, changed_scope,
+            snapshot=snapshot, machine=True,
+        )
+    findings = []
+    failed = set()
+    for result in machine or ():
+        findings.extend(f for f in codequality.engine_findings(result, repo_root) if not f.suppressed)
+        failed.update((result.engine_id, run.scope) for run in result.runs()
+                      if run_failed(result.engine_id, run))
+    # A successful rerun must not erase a failure in the console pass.
+    for result in console:
+        for run in result.runs():
+            if not run.exit_code or (result.engine_id, run.scope) in failed:
+                continue
+            if result.engine_id not in _JSON_FINDING_ENGINES:
+                if run.exit_code == 1:
+                    continue  # Findings, not an engine failure. The console text is not JSON.
+                run = replace(run, stdout="")
+            failure = EngineResult(result.engine_id, run.exit_code, "", run.stderr, (run,))
+            findings.extend(codequality.engine_findings(failure, repo_root))
+    # The marker pass covers a subset of files, so the same failure may have a narrower scope.
+    if unfinished:
+        known = {(f.rule, f.message) for f in findings}
+        findings.extend(f for result in unfinished for f in codequality.engine_findings(result, repo_root)
+                        if (f.rule, f.message) not in known)
+    return findings
 
 
 def _drop_go_orphans(
-    plan: list[tuple[EngineSpec, list[str]]], repo_root: Path
+    plan: list[tuple[EngineSpec, list[str]]], repo_root: Path, failed: list[EngineResult]
 ) -> tuple[list[tuple[EngineSpec, list[str]]], list[str]]:
     """Drop orphan directories and erclint targets outside the current Go build.
 
     Filtering before cache attribution keeps excluded directories out of both
-    go list digest queries and analyzer invocations.
+    go list digest queries and analyzer invocations. `failed` receives a result
+    for each module whose packages the Go toolchain cannot list.
     """
     filtered: list[tuple[EngineSpec, list[str]]] = []
     orphans: set[str] = set()
@@ -592,14 +643,14 @@ def _drop_go_orphans(
                 args, lambda d: (repo_root / d / "go.mod").is_file()
             )
             orphans.update(orphan)
-            if engine.id == "erclint":
-                groups = {
-                    module: _build_selected_go_dirs(repo_root, module, packages)
-                    for module, packages in groups.items()
-                }
-            args = sorted(p for pkgs in groups.values() for p in pkgs)
+            args = []
+            for module, packages in groups.items():
+                with recorded_failure(engine.id, packages, failed, module):
+                    args += (_build_selected_go_dirs(repo_root, module, packages)
+                             if engine.id == "erclint" else packages)
             if not args:
                 continue
+            args.sort()
         filtered.append((engine, args))
     return filtered, sorted(orphans)
 
@@ -633,8 +684,11 @@ def _apply_cache(
     engines_hash: str,
     cache_root: Path,
     policy: str,
+    failed: list[EngineResult],
 ) -> tuple[list[tuple[EngineSpec, list[str]]], dict[str, dict]]:
-    """Filter cached units out of each engine's args.
+    """Filter cached units out of each engine's args. `failed` receives the result
+    of an engine, or of one Go module of erclint, whose units have no key because
+    the toolchain is unavailable or rejects them.
 
     Returns:
     - filtered_plan: engines that still have uncached args.
@@ -653,34 +707,42 @@ def _apply_cache(
             # pending so _mark_clean_units never writes a clean marker for it.
             filtered_plan.append((engine, args))
             continue
-        arg_digest, extras = _digests_for_engine(engine, args, repo_root, policy)
-        runtime = cache.engine_runtime_version(engine.id, repo_root, tackbox_root)
-        if runtime:
-            arg_digest = [(arg, cache.with_runtime_digest(digest, runtime) if digest is not None else None)
-                          for arg, digest in arg_digest]
-        uncached: list[tuple[str, str]] = []
-        for arg, digest in arg_digest:
-            if digest is None:
-                uncached.append((arg, digest))
-                continue
-            key = cache.CacheKey(engines_hash, digest, engine.id)
-            if not cache.is_cached(key, cache_root):
-                uncached.append((arg, digest))
-        pending[engine.id] = {"arg_digest": uncached, **extras}
-        if uncached:
-            filtered_plan.append((engine, [a for a, _ in uncached]))
+        with recorded_failure(engine.id, args, failed):
+            arg_digest, extras = _digests_for_engine(engine, args, repo_root, policy, failed)
+            runtime = cache.engine_runtime_version(engine.id, repo_root, tackbox_root)
+            if runtime:
+                arg_digest = [(arg, cache.with_runtime_digest(digest, runtime) if digest is not None else None)
+                              for arg, digest in arg_digest]
+            uncached: list[tuple[str, str]] = []
+            for arg, digest in arg_digest:
+                if digest is None:
+                    uncached.append((arg, digest))
+                    continue
+                key = cache.CacheKey(engines_hash, digest, engine.id)
+                if not cache.is_cached(key, cache_root):
+                    uncached.append((arg, digest))
+            pending[engine.id] = {"arg_digest": uncached, **extras}
+            if uncached:
+                filtered_plan.append((engine, [a for a, _ in uncached]))
     return filtered_plan, pending
 
 
 def _digests_for_engine(
-    engine: EngineSpec, args: list[str], repo_root: Path, policy: str
+    engine: EngineSpec, args: list[str], repo_root: Path, policy: str, failed: list[EngineResult]
 ) -> tuple[list[tuple[str, str]], dict]:
     if engine.id == "erclint":
-        digest_map = cache.erclint_package_digests(repo_root, args, policy)
-        ip_map = cache.erclint_import_paths(repo_root, args)
+        groups, orphans = group_go_packages_by_module(
+            args, lambda d: (repo_root / d / "go.mod").is_file()
+        )
         # digest None = lint always, cache never; dropping the arg instead
         # would silently skip linting the package.
-        arg_digest = [(a, digest_map.get(a)) for a in args]
+        arg_digest = [(a, None) for a in orphans]
+        ip_map: dict[str, str] = {}
+        for module, packages in groups.items():
+            with recorded_failure(engine.id, packages, failed, module):
+                digest_map = cache.erclint_package_digests(repo_root, packages, policy)
+                ip_map |= cache.erclint_import_paths(repo_root, packages)
+                arg_digest += [(a, digest_map.get(a)) for a in packages]
         return arg_digest, {"arg_ip": ip_map}
     arg_digest = [
         (a, cache.non_go_unit_digest(a, cache.sha256_file(repo_root / a), policy))
@@ -1394,33 +1456,31 @@ def _hook_pre_decision(
     refusals, asks = _pre_gates(root, event)
     debt, gaps = _pre_debt(root, event)
     if debt or refusals:
-        return _with_gaps(
-            hookproto.Outcome(hookproto.OutcomeKind.VIOLATION, "\n".join([*debt, *refusals, *asks])),
-            gaps,
+        outcome = hookproto.Outcome(
+            hookproto.OutcomeKind.VIOLATION, "\n".join([*debt, *refusals, *asks])
         )
-    if asks:
-        return hookproto.Outcome(hookproto.OutcomeKind.APPROVAL_REQUIRED, "\n".join(asks))
-    return hookproto.Outcome(hookproto.OutcomeKind.ALLOW)
+    elif asks and not gaps:
+        outcome = hookproto.Outcome(hookproto.OutcomeKind.APPROVAL_REQUIRED, "\n".join(asks))
+    else:
+        outcome = hookproto.Outcome(hookproto.OutcomeKind.ALLOW)
+    return _with_gaps(outcome, gaps)
 
 
-def _pre_debt(root: Path, event: hookproto.Event) -> tuple[list[str], tuple[str, ...]]:
-    """Session debt lines that block this call, and any linter failure met naming their rules."""
+def _pre_debt(root: Path, event: hookproto.Event) -> tuple[list[str], list[str]]:
+    """Session debt lines that block this call, and any failure met reading the
+    debt or naming its rules."""
+    gaps: list[str] = []
     if all(_same_path(target.path, root / approvals.FILENAME) for target in event.targets):
-        return [], ()
-    debt = _hook_session_report(root)
+        return [], gaps
+    debt = _hook_session_report(root, gaps)
     if debt.ok():
-        return [], ()
+        return [], gaps
     fix_files = {u.file for u in debt.uncovered} | set(debt.unresolvable)
     fix_files.update(approvals.split_address(o.entry.address)[0] for o in debt.orphans)
     fix_files.add(approvals.FILENAME)
     if all(_hook_rel_strict(target.path, root) in fix_files for target in event.targets):
-        return [], ()
-    results: list[EngineResult] = []
-    if debt.uncovered:
-        results = _hook_lint_results(
-            root, None, {u.file: None for u in debt.uncovered}, no_cache=True,
-        )[0] or []
-    findings, _broken, gaps = _checked_findings(results, root)
+        return [], gaps
+    findings, _broken = _hook_lint(root, {u.file for u in debt.uncovered}, True, gaps)
     return approvals.render_blocks(debt, findings), gaps
 
 
@@ -1605,7 +1665,8 @@ def _hook_post_decision(
     root: Path, event: hookproto.Event
 ) -> hookproto.Outcome:
     """Check landed file edits without attributing existing tree debt to them."""
-    debt = _hook_session_report(root)
+    gaps: list[str] = []
+    debt = _hook_session_report(root, gaps)
     touched = {_hook_rel_strict(target.path, root) for target in event.targets}
     if approvals.FILENAME not in touched:
         debt = approvals.Report(
@@ -1614,22 +1675,10 @@ def _hook_post_decision(
             unresolvable=[path for path in debt.unresolvable if path in touched],
         )
     scope = _post_scope(root, event)
-    try:
-        results = (
-            _hook_lint_results(root, None, scope.files, no_cache=bool(debt.uncovered))[0] or []
-        ) if scope.files else []
-        findings, broken, engine_gaps = _checked_findings(results, root)
-    except HookInfrastructureError as e:
-        raise _scoped_hook_error(e, scope) from e
-    gaps = (*scope.failures, *engine_gaps)
-    if broken:
-        return _with_gaps(
-            hookproto.Outcome(
-                hookproto.OutcomeKind.VIOLATION,
-                "\n".join([*approvals.render_blocks(debt), *broken]),
-            ), gaps,
-        )
+    gaps.extend(scope.failures)
+    findings, broken = _hook_lint(root, set(scope.files), bool(debt.uncovered), gaps)
     blocks = approvals.render_blocks(debt, findings)
+    blocks.extend(broken)
     visible = [finding for finding in findings if not finding.suppressed]
     lint = _hook_findings_outcome(visible, scope.files)
     if lint.kind is hookproto.OutcomeKind.VIOLATION:
@@ -1641,67 +1690,55 @@ def _hook_post_decision(
     return _with_gaps(hookproto.Outcome(hookproto.OutcomeKind.ALLOW), gaps)
 
 
-def _scoped_hook_error(
-    error: HookInfrastructureError, scope: HookPostScope
-) -> HookInfrastructureError:
-    """Attach prior target uncertainty before it reaches the shared boundary."""
-    if not scope.failures:
-        return error
-    return HookInfrastructureError(
-        f"{error}\nverification uncertainty: {'; '.join(scope.failures)}"
-    )
-
-
-def _hook_session_report(root: Path) -> approvals.Report:
-    """Read only the changed files' marker inventory on the pre green path."""
+@contextmanager
+def _recorded_gap(gaps: list[str], action: str):
+    """Turn a known dependency failure in the block into a verification gap, so
+    that it does not discard the violations established without it."""
     try:
+        yield
+    except (
+        HookInfrastructureError,
+        PathspecMagicError,
+        reporters.ReportersError,
+        approvals.ApprovalsError,
+        scopes.ScopesError,
+        AttributeResolutionError,
+        EnginesStoreError,
+        OSError,
+        UnicodeDecodeError,
+        subprocess.SubprocessError,
+        proc.ChildStreamError,
+    ) as e:
+        # no-report: the gap reaches the host as the outcome's unverified text
+        gaps.append(f"cannot {action}: {e}")
+
+
+def _hook_session_report(root: Path, gaps: list[str]) -> approvals.Report:
+    """The approvals debt of the changed files alone; empty, with a gap, when it
+    cannot be read."""
+    report = approvals.Report()
+    with _recorded_gap(gaps, "inspect the worktree"):
         engines = active_engines()
-        return approvals.session_report(root, _MARKER_RE, lambda rel: lintable(rel, engines))
-    except (
-        PathspecMagicError,
-        cache.GoListError,
-        reporters.ReportersError,
-        approvals.ApprovalsError,
-        scopes.ScopesError,
-        AttributeResolutionError,
-        EnginesStoreError,
-        OSError,
-        UnicodeDecodeError,
-        subprocess.SubprocessError,
-        proc.ChildStreamError,
-    ) as e:
-        raise HookInfrastructureError(f"cannot inspect the worktree: {e}") from e
+        report = approvals.session_report(root, _MARKER_RE, lambda rel: lintable(rel, engines))
+    return report
 
 
-def _hook_lint_results(
-    root: Path, snapshot: Snapshot | None, scope: dict[str, set[int] | None], no_cache: bool = False
-):
-    """Run hook-scoped engines and translate known runtime dependencies."""
-    try:
-        return _lint_results(
-            root,
-            _tackbox_root(),
-            ".",
-            no_cache=no_cache,
-            changed_scope=set(scope),
-            snapshot=snapshot,
-            machine=True,
+def _hook_lint(
+    root: Path, files: set[str], no_cache: bool, gaps: list[str]
+) -> tuple[list[Finding], list[str]]:
+    """Located findings and Go compile-break lines in `files`; `gaps` receives
+    every failure that left them unchecked."""
+    findings: list[Finding] = []
+    broken: list[str] = []
+    if not files:
+        return findings, broken
+    with _recorded_gap(gaps, "lint landed files"):
+        results, _warnings, _orphans = _lint_results(
+            root, _tackbox_root(), ".", no_cache=no_cache, changed_scope=files, machine=True,
         )
-    except (
-        PathspecMagicError,
-        ChangedScopeError,
-        cache.GoListError,
-        reporters.ReportersError,
-        approvals.ApprovalsError,
-        scopes.ScopesError,
-        AttributeResolutionError,
-        EnginesStoreError,
-        OSError,
-        UnicodeDecodeError,
-        subprocess.SubprocessError,
-        proc.ChildStreamError,
-    ) as e:
-        raise HookInfrastructureError(f"cannot lint landed files: {e}") from e
+        findings, broken, engine_gaps = _checked_findings(results or [], root)
+        gaps.extend(engine_gaps)
+    return findings, broken
 
 
 def _post_scope(root: Path, event: hookproto.Event) -> HookPostScope:
@@ -1772,7 +1809,7 @@ def _span_lines(content: str, substrings: list[str]) -> tuple[set[int], bool]:
 
 
 def _with_gaps(
-    outcome: hookproto.Outcome, gaps: tuple[str, ...]
+    outcome: hookproto.Outcome, gaps: list[str]
 ) -> hookproto.Outcome:
     """Keep every verification gap visible without letting it hide a known violation."""
     if not gaps:
@@ -1814,7 +1851,8 @@ def _partition_by_scope(
     on_diff: list = []
     elsewhere: list = []
     for finding in findings:
-        if finding.file is None:
+        # The parser stops anywhere past the edit, and no rule has checked the file.
+        if finding.file is None or finding.rule == JS_SYNTAX_ERROR:
             on_diff.append(finding)
         elif finding.file not in scope:
             elsewhere.append(finding)
@@ -1852,18 +1890,19 @@ def _located(results: list, root: Path) -> list:
 def _checked_findings(
     results: list[EngineResult], root: Path
 ) -> tuple[list[Finding], list[str], tuple[str, ...]]:
-    """Located findings, Go compile-break lines, and the failure of each engine
-    that exited nonzero with neither to show for it."""
+    """Located findings, Go compile-break lines, and the failure of each run
+    that ended on anything else, whatever the other runs found."""
     try:
         broken = _hook_compile_break(results)
-        findings: list[Finding] = []
+        findings = _located(results, root)
         gaps: list[str] = []
         for result in results:
-            located = located_findings(result.engine_id, result.stdout, root)
-            findings.extend(located)
-            explained = located or (result.engine_id == "erclint" and broken)
-            if result.exit_code != 0 and not explained:
-                detail = result.stderr.rstrip() or f"exit {result.exit_code} without a diagnostic"
+            for run in result.runs():
+                if not run_failed(result.engine_id, run) or (
+                    result.engine_id == "erclint" and only_compile_breaks(run)
+                ):
+                    continue
+                detail = run.stderr.rstrip() or f"exit {run.exit_code} without a diagnostic"
                 gaps.append(f"{result.engine_id} did not finish: {detail}")
     except ValueError as e:
         raise HookInfrastructureError(f"cannot parse linter output: {e}") from e
@@ -1889,11 +1928,13 @@ def _hook_compile_break(results: list) -> list[str]:
     erc = next((r for r in results if r.engine_id == "erclint"), None)
     if erc is None:
         return []
-    pkgs = erclint_compile_broken_pkgs(erc.stdout)
-    if not pkgs:
-        return []
-    first = _first_go_compile_error(erc.stderr)
-    return [f"package {p} does not compile; first error: {first}" for p in pkgs]
+    lines = []
+    for run in erc.runs():
+        packages = erclint_compile_broken_pkgs(run.stdout)
+        if packages:
+            first = _first_go_compile_error(run.stderr)
+            lines.extend(f"package {p} does not compile; first error: {first}" for p in packages)
+    return lines
 
 
 # -- shared path helpers --------------------------------------------------

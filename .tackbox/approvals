@@ -38,6 +38,7 @@ py/tackbox/cli.py#_hook_event_outcome: no-report: shared host boundary renders t
 py/tackbox/cli.py#_hook_repository: no-report: repository discovery returns its explicit three-state result
 py/tackbox/cli.py#_hook_stdin_payload: no-report: raw stdin boundary emits the documented one-line diagnostic
 py/tackbox/cli.py#_post_scope: no-report: retain other targets while recording partial verification failure
+py/tackbox/cli.py#_recorded_gap: no-report: the gap reaches the host as the outcome's unverified text
 py/tackbox/cli.py#_run_hook_protocol: no-report: malformed protocol has no safe phase to classify
 py/tackbox/cli.py#main: no-report: best-effort devnull redirect for the atexit flush; nothing to report
 py/tackbox/cli.py#main: no-report: downstream pipe closed (lint | head) - exit 141, no traceback
@@ -49,6 +50,7 @@ py/tackbox/engines.py#_erclint_dev_version: no-report: no go toolchain - the dev
 py/tackbox/engines.py#_version_from_binary: no-report: binary missing or non-zero exit - the version banner degrades to "?"
 py/tackbox/engines.py#_version_from_npm_manifest: no-report: manifest missing or unparseable - the version banner degrades to "?"
 py/tackbox/engines.py#normalize_erclint_result: no-report: malformed engine output returns a failing result with the parse error on stderr
+py/tackbox/engines.py#recorded_failure: no-report: the failing result carries the reason to every lint and hook verdict
 py/tackbox/pyrules/unused_private.py#_Uses.visit_Constant: no-report: invalid forward-reference strings are values, not type references
 py/tests/test_engines_listfile.py#test_jscpd_endpoint_extended_length_name_maps_to_repo_relative: test-skip: only Windows resolves extended-length paths to the same file
 py/tests/test_publish_workflow.py#_find_matrix_job: no-report: malformed matrix entry in the scanned workflow yaml - skip it

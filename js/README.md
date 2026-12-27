@@ -200,7 +200,8 @@ same rule text plus `suppressed`, `marker_kind`, and `marker_line`.
 Human ESLint output and its exit status ignore them. Only the shared
 approvals renderer presents them (D020 in
 [../rules/DECISIONS.md](../rules/DECISIONS.md)); a marker that excuses
-no violation produces no suppressed finding.
+no violation produces no suppressed finding. A file that does not parse
+yields one `tackbox/syntax-error` finding where the parser stopped.
 
 ## Markdown
 

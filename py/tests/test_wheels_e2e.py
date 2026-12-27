@@ -240,7 +240,9 @@ def test_an_incomplete_store_entry_is_refused_and_no_path_tool_runs(tmp_path, he
     result = _run([str(_tackbox(hermetic_venv)), "lint", "pkgb", "--no-cache"], cwd=fixture_repo,
                   env={**hermetic_env, store.STORE_ENV: str(copied)})
     assert result.returncode == 2, result.stdout + result.stderr
-    assert f"tackbox: {incomplete} is incomplete: it has no install record" in result.stderr
+    reason = f"{incomplete} is incomplete: it has no install record"
+    assert any("erclint-opengrep" in line and reason in line
+               for line in result.stderr.splitlines()), result.stderr
     assert not decoys["log"].exists(), decoys["log"].read_text()
 
 

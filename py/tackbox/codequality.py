@@ -24,6 +24,7 @@ from .engines import (
     erclint_base_import_path,
     iter_json_objects,
     located_findings,
+    run_failed,
 )
 from .source_set import module_relative
 
@@ -93,9 +94,8 @@ def _package_paths(output: EngineOutput, root: Path) -> dict[str, str]:
 def engine_findings(result: EngineResult, root: Path) -> list[Finding]:
     """Located diagnostics plus one critical issue per failed engine scope."""
     findings = located_findings(result.engine_id, result.stdout, root)
-    outputs = result.outputs or (EngineOutput(".", (), result.exit_code, result.stdout, result.stderr),)
     errors: list[Finding] = []
-    for output in outputs:
+    for output in result.runs():
         reasons: dict[str, list[str]] = {}
         if result.engine_id in ("erclint", "javalint"):
             packages = {}
@@ -109,8 +109,8 @@ def engine_findings(result: EngineResult, root: Path) -> list[Finding]:
             for package, details in packages.items():
                 path = paths.get(package, output.scope) if result.engine_id == "erclint" else package
                 reasons.setdefault(path, []).extend(details)
-        if output.exit_code and not reasons and not located_findings(result.engine_id, output.stdout, root):
-            reasons[output.scope] = [output.stderr or output.stdout or f"exit {output.exit_code} without findings"]
+        if not reasons and run_failed(result.engine_id, output):
+            reasons[output.scope] = [output.stderr or f"exit {output.exit_code} without a diagnostic"]
         errors.extend(Finding(_ENGINE_ERROR, path or ".", 1,
                               f"{result.engine_id}: {'; '.join(dict.fromkeys(details))}")
                       for path, details in reasons.items())

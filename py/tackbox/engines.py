@@ -22,11 +22,12 @@ import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
-from . import callable_zones, proc, store
+from . import callable_zones, proc, scopes, store
 from .hashing import sha256_file, sha256_tree
 from .pyrules.codes import CODE_TO_ID, PYFLAKES_CODES
 from .source_set import (
@@ -77,7 +78,7 @@ class Tool:
     entry: Path | None = None
 
 
-_tools: dict[str, Tool] = {}
+_tools: dict[str, Tool | EnginesStoreError] = {}
 _tools_lock = threading.RLock()
 
 
@@ -136,19 +137,34 @@ def _vendor_dir() -> Path:
 
 def tool(name: str) -> Tool:
     """Resolve one engine once per process - opengrep, jscpd, node, ast-grep, or
-    the pinned npm-packages - fetching its store entry on first use."""
+    the pinned npm-packages - fetching its store entry on first use. A failure is
+    kept too: a dead download is not retried for every engine and lint pass."""
     with _tools_lock:
         if name not in _tools:
-            _tools[name] = _resolve(name)
-        return _tools[name]
+            try:
+                _tools[name] = _resolve(name)
+            except EnginesStoreError as error:
+                _tools[name] = error
+                raise
+        resolved = _tools[name]
+        if isinstance(resolved, EnginesStoreError):
+            raise resolved
+        return resolved
 
 
-def prepare_tools(plan: list[tuple["EngineSpec", list[str]]]) -> None:
+def prepare_tools(
+    plan: list[tuple["EngineSpec", list[str]]], failed: list["EngineResult"]
+) -> list[tuple["EngineSpec", list[str]]]:
     """Resolve the dispatched engines' tools before the parallel run, so a
-    first-run fetch happens once and the worker threads find it in place."""
-    for engine, _args in plan:
-        for name in engine.tools:
-            tool(name)
+    first-run fetch happens once and the worker threads find it in place. Return
+    the engines that can run; `failed` receives a result for each other one."""
+    ready = []
+    for engine, args in plan:
+        with recorded_failure(engine.id, args, failed):
+            for name in engine.tools:
+                tool(name)
+            ready.append((engine, args))
+    return ready
 
 
 def tool_env(names: tuple[str, ...]) -> dict[str, str] | None:
@@ -376,6 +392,57 @@ class EngineResult:
     stderr: str
     outputs: tuple[EngineOutput, ...] = ()
 
+    def runs(self) -> tuple[EngineOutput, ...]:
+        """The separate runs behind this result: one per Go module, else one."""
+        return self.outputs or (EngineOutput(".", (), self.exit_code, self.stdout, self.stderr),)
+
+
+def merge_results(engine_id: str, parts: list[EngineResult]) -> EngineResult:
+    """One result of an engine whose Go modules succeeded and failed apart."""
+    return EngineResult(
+        engine_id,
+        max((part.exit_code for part in parts), default=0),
+        "".join(part.stdout for part in parts),
+        "".join(part.stderr if part.stderr.endswith("\n") else part.stderr + "\n"
+                for part in parts if part.stderr),
+        tuple(run for part in parts for run in part.runs()),
+    )
+
+
+def run_failed(engine_id: str, run: EngineOutput) -> bool:
+    """Whether a machine-mode run exited with more than findings to report:
+    erclint and javalint exit 0 with findings, every other engine 1."""
+    if run.exit_code != 1 or engine_id in ("erclint", "javalint"):
+        return run.exit_code != 0
+    return all(f.suppressed for f in located_findings(engine_id, run.stdout, Path(".")))
+
+
+@contextmanager
+def recorded_failure(
+    engine_id: str, args: list[str], failed: list[EngineResult], module: str | None = None
+):
+    """Turn a missing or broken dependency met in the block into a failing result
+    of `engine_id`, so that it neither stops the other engines, or the engine's
+    other Go modules when the block serves one `module`, nor reads as clean."""
+    try:
+        yield
+    except (
+        EnginesStoreError,
+        scopes.ScopesError,
+        OSError,
+        subprocess.SubprocessError,
+        proc.ChildStreamError,
+    ) as error:
+        # no-report: the failing result carries the reason to every lint and hook verdict
+        where = "" if module is None else f" in module {module}"
+        stderr = f"tackbox: {engine_id} failed{where}: {error}\n"
+        output = EngineOutput(module or _common_scope(args), tuple(args), 2, "", stderr)
+        failed.append(EngineResult(engine_id, 2, "", stderr, (output,)))
+
+
+def _common_scope(args: list[str]) -> str:
+    return os.path.commonpath(args).replace(os.sep, "/") or "."
+
 
 def normalize_exit_code(rc: int) -> int:
     if rc < 0:
@@ -451,15 +518,18 @@ def run_engines(
     """
     if not plan:
         return []
+    results: list[EngineResult] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(plan)) as pool:
-        futures = {
+        futures = [
             pool.submit(
                 _run_one,
                 EngineRun(engine, args, repo_root, tackbox_root, reporters, machine, link_targets),
-            ): engine.id
+            )
             for engine, args in plan
-        }
-        results = [fut.result() for fut in concurrent.futures.as_completed(futures)]
+        ]
+        for (engine, args), future in zip(plan, futures):
+            with recorded_failure(engine.id, args, results):
+                results.append(future.result())
     return sorted(results, key=lambda r: r.engine_id)
 
 
@@ -504,11 +574,10 @@ def _run_one(run: EngineRun) -> EngineResult:
         )
     stdout, stderr = proc.decode(completed.stdout), proc.decode(completed.stderr)
     code = normalize_exit_code(completed.returncode)
-    scope = os.path.commonpath(run.args).replace(os.sep, "/") or "."
     result = EngineResult(run.engine.id, code, stdout, stderr)
     if run.machine or run.engine.id in ("javalint", "pyrules"):
         result = normalize_erclint_result(result)
-    return replace(result, outputs=(EngineOutput(scope, tuple(run.args), result.exit_code,
+    return replace(result, outputs=(EngineOutput(_common_scope(run.args), tuple(run.args), result.exit_code,
                                                result.stdout, result.stderr),))
 
 
@@ -516,54 +585,46 @@ def _run_per_module(run: EngineRun) -> EngineResult:
     """One subprocess per Go module, cwd at the module root.
 
     `go list`-style patterns resolve against the module containing cwd,
-    so packages from different modules cannot share one invocation.
+    so packages from different modules cannot share one invocation. A module
+    whose run fails or cannot start leaves the others' results in place.
     """
     groups, orphans = group_go_packages_by_module(
         run.args, lambda d: (run.repo_root / d / "go.mod").is_file()
     )
     env = tool_env(run.engine.tools)
-    max_code = 0
-    outs: list[str] = []
-    errs: list[str] = []
-    outputs: list[EngineOutput] = []
+    parts: list[EngineResult] = []
     # One temp dir for the whole per-module fan-out; each module drops its own
     # list-file into it (mkstemp keeps names unique), all torn down at the end.
     with tempfile.TemporaryDirectory(prefix="tackbox-argv-") as paths_dir:
         for module in sorted(groups):
-            rel = [module_relative(module, p) for p in groups[module]]
-            argv = _machine_argv(
-                run.engine,
-                run.engine.build_argv(
-                    run.repo_root, run.tackbox_root, rel, run.reporters, Path(paths_dir)
-                ),
-                run.machine,
-            )
-            completed = proc.run_bytes(
-                argv,
-                cwd=run.repo_root / module,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            result = normalize_erclint_result(EngineResult(
-                run.engine.id, normalize_exit_code(completed.returncode),
-                proc.decode(completed.stdout), proc.decode(completed.stderr),
-            ))
-            max_code = max(max_code, result.exit_code)
-            outs.append(result.stdout)
-            errs.append(result.stderr)
-            outputs.append(EngineOutput(module, tuple(groups[module]), result.exit_code,
-                                        result.stdout, result.stderr))
-    for pkg in orphans:
-        errs.append(f"no enclosing go.mod, skipped: {pkg}\n")
-    result = EngineResult(
-        engine_id=run.engine.id,
-        exit_code=max_code,
-        stdout="".join(outs),
-        stderr="".join(errs),
-        outputs=tuple(outputs),
-    )
-    return result
+            with recorded_failure(run.engine.id, groups[module], parts, module):
+                rel = [module_relative(module, p) for p in groups[module]]
+                argv = _machine_argv(
+                    run.engine,
+                    run.engine.build_argv(
+                        run.repo_root, run.tackbox_root, rel, run.reporters, Path(paths_dir)
+                    ),
+                    run.machine,
+                )
+                completed = proc.run_bytes(
+                    argv,
+                    cwd=run.repo_root / module,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                result = normalize_erclint_result(EngineResult(
+                    run.engine.id, normalize_exit_code(completed.returncode),
+                    proc.decode(completed.stdout), proc.decode(completed.stderr),
+                ))
+                if result.exit_code != 0 and not only_compile_breaks(result):
+                    where = f"tackbox: {run.engine.id} failed in module {module} (exit {result.exit_code})\n"
+                    result = replace(result, stderr=where + result.stderr)
+                parts.append(replace(result, outputs=(EngineOutput(
+                    module, tuple(groups[module]), result.exit_code, result.stdout, result.stderr),)))
+    result = merge_results(run.engine.id, parts)
+    skipped = "".join(f"no enclosing go.mod, skipped: {pkg}\n" for pkg in orphans)
+    return replace(result, stderr=result.stderr + skipped)
 
 
 def normalize_erclint_result(result: EngineResult) -> EngineResult:
@@ -635,9 +696,7 @@ def normalize_erclint_result(result: EngineResult) -> EngineResult:
                        stderr=result.stderr + f"tackbox: invalid {result.engine_id} output: {error}\n")
     stderr = result.stderr
     for pkg, failures in errors.items():
-        if result.engine_id == "erclint" and all(
-            error == COMPILE_SKIP or error.startswith("failed prerequisites:") for error in failures
-        ):
+        if result.engine_id == "erclint" and all(map(_compile_caused, failures)):
             stderr += f"tackbox: erclint skipped {pkg}: package does not compile\n"
             continue
         details = "; ".join(f"{', '.join(sorted(analyzers))}: {' '.join(error.split())}"
@@ -677,6 +736,19 @@ def parse_erclint_findings(raw: str, *, allow_errors: bool = False) -> list[dict
 
 
 COMPILE_SKIP = "analysis skipped due to errors in package"
+
+
+def _compile_caused(error: str) -> bool:
+    return error == COMPILE_SKIP or error.startswith("failed prerequisites:")
+
+
+def only_compile_breaks(run: EngineOutput | EngineResult) -> bool:
+    """Whether an erclint run fell short only of packages that do not compile."""
+    errors = [
+        payload["error"] for doc in iter_json_objects(run.stdout) for analyzers in doc.values()
+        for payload in analyzers.values() if isinstance(payload, dict) and "error" in payload
+    ]
+    return run.exit_code == 1 and COMPILE_SKIP in errors and all(map(_compile_caused, errors))
 
 
 def erclint_base_import_path(pkg: str) -> str:
@@ -978,6 +1050,9 @@ def _java_argfile_argv(
     return ["java", "@" + _write_java_argfile(paths_dir, ["-jar", str(jar), *flag, *files])]
 
 
+# The rule id bin/tackbox-eslint.js gives a file ESLint cannot parse.
+JS_SYNTAX_ERROR = "tackbox/syntax-error"
+
 # --- Dev-mode engine specs ------------------------------------------------
 
 _JS_EXTS = frozenset(
@@ -1029,7 +1104,7 @@ def _banner_version(name: str) -> str:
     """The version of the tool this run resolved, else, resolving and probing
     nothing: `unresolved` under the opt-in, the pin as metadata otherwise."""
     resolved = _tools.get(name)
-    if resolved is not None:
+    if isinstance(resolved, Tool):
         return resolved.version
     if os.environ.get(USE_INSTALLED_ENV) == "1":
         return "unresolved"

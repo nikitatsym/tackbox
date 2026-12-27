@@ -14,15 +14,16 @@ import (
 	"github.com/nikitatsym/tackbox/go/report"
 )
 
-// Run is a wrapper's core: parse args, do the work, return an exit code. A
-// non-nil error is an infra failure (spawn/parse) surfaced as exit 2, never a
-// silent clean.
+// UsageError is an expected refusal, not an incident for the developer.
+type UsageError string
+
+func (e UsageError) Error() string { return string(e) }
+
+// Run returns an exit code or an error to diagnose with exit 2.
 type Run func(args []string, stdout, stderr io.Writer) (int, error)
 
-// Main is the shared wrapper entrypoint: name is the command/release name,
-// version its build-stamped version, run its core. Handles --version, optional
-// Sentry init from the env DSN, and turns run's (code, err) into the process
-// exit - err becomes a Sentry capture, a stderr line, and exit 2.
+// Main reports operational failures to Sentry when configured. Usage errors
+// go only to stderr.
 func Main(name, version string, run Run) {
 	for _, a := range os.Args[1:] {
 		if a == "--version" || a == "-version" {
@@ -39,16 +40,23 @@ func Main(name, version string, run Run) {
 		}); err != nil {
 			fmt.Fprintln(os.Stderr, name+": report init:", err)
 		}
-		defer report.Flush()
-	}
-	code, err := run(os.Args[1:], os.Stdout, os.Stderr)
-	if err != nil {
-		report.Error(context.Background(), "wrapper failed", err, map[string]string{"area": "wrapcli.run", "bin": name}, "wrapcli.run")
-		fmt.Fprintln(os.Stderr, name+":", err)
-		os.Exit(2)
 	}
 	// no-report: normal exit
-	os.Exit(code)
+	os.Exit(runAndFlush(name, run))
+}
+
+// runAndFlush is apart from Main because os.Exit skips deferred calls.
+func runAndFlush(name string, run Run) int {
+	defer report.Flush()
+	code, err := run(os.Args[1:], os.Stdout, os.Stderr)
+	if err == nil {
+		return code
+	}
+	if _, expected := err.(UsageError); !expected {
+		report.Error(context.Background(), "wrapper failed", err, map[string]string{"area": "wrapcli.run", "bin": name}, "wrapcli.run")
+	}
+	fmt.Fprintln(os.Stderr, name+":", err)
+	return 2
 }
 
 // ReadPathList reads a newline-separated list-file (UTF-8), returning its

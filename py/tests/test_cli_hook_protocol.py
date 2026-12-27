@@ -8,14 +8,16 @@ import sys
 import pytest
 from pathlib import Path
 
-from conftest import commit_all, git, init_repo, tackbox_env
+from conftest import GO_MODULE_FAILURES, commit_all, git, init_repo, tackbox_env
 
-from tackbox import cli, hookproto
+from tackbox import cli, engines, hookproto
 
 TACKBOX_ROOT = Path(__file__).resolve().parents[2]
 
 SVELTE_SWALLOW = "<script>\ntry { f() } catch (e) {}\n</script>\n"
 SVELTE_CLEAN = "<script>\nexport let name = 'x'\n</script>\n"
+PY_SWALLOW = "def run():\n    try:\n        work()\n    except ValueError:\n        pass\n"
+PY_MARKED = PY_SWALLOW.replace("        pass\n", "        # no-report: the caller retries\n        pass\n")
 
 MANIFEST_ENTRY = "app/svc.py#Handler.process: no-report: legacy path, covered upstream"
 
@@ -1221,3 +1223,143 @@ def test_linter_failure_stays_visible_next_to_session_debt(tmp_path, phase):
     assert "README.md:1: unapproved no-report marker" in payload["reason"]
     assert "tackbox-mdlint did not finish" in payload["unverified"], payload
     assert "not-a-real-node-option" in payload["unverified"], payload
+
+
+@pytest.mark.parametrize(("phase", "edited"), [("pre", "other.py"), ("post", "marked.py")])
+def test_unavailable_engine_stays_visible_next_to_session_debt(tmp_path, unavailable_jscpd, phase, edited):
+    _repo(tmp_path)
+    (tmp_path / "marked.py").write_text(PY_MARKED)
+    payload = _decide(_event(phase, "edit", [_edit_target(tmp_path, edited)]))
+    assert payload["decision"] == "block", payload
+    assert "marked.py:5: python-swallowed-exception" in payload["reason"]
+    assert "suppressed by an unapproved no-report marker" in payload["reason"]
+    assert "tackbox-jscpd" in payload["unverified"] and unavailable_jscpd in payload["unverified"], payload
+    assert unavailable_jscpd in payload["reason"]
+
+
+@pytest.mark.parametrize(("phase", "edited"), [("pre", "other.py"), ("post", "marked.py")])
+def test_lint_that_cannot_run_keeps_session_debt(tmp_path, phase, edited):
+    (tmp_path / ".tackbox").mkdir()
+    (tmp_path / ".tackbox/reporters").write_text("gone.py#report: its file was deleted\n")
+    _repo(tmp_path)
+    (tmp_path / "marked.py").write_text(PY_MARKED)
+    payload = _decide(_event(phase, "edit", [_edit_target(tmp_path, edited)]))
+    assert payload["decision"] == "block", payload
+    assert "marked.py:5: unapproved no-report marker: check whether it is needed" in payload["reason"]
+    assert "no such file: gone.py" in payload["unverified"], payload
+
+
+@pytest.mark.parametrize(("source", "decision"), [(PY_SWALLOW, "block"), ("x = 1\n", "warn")])
+def test_post_unavailable_engine_keeps_findings_and_is_never_green(
+    tmp_path, unavailable_jscpd, source, decision
+):
+    _repo(tmp_path)
+    (tmp_path / "a.py").write_text(source)
+    payload = _decide(_event("post", "edit", [_edit_target(tmp_path, "a.py")]))
+    assert payload["decision"] == decision, payload
+    assert unavailable_jscpd in payload["unverified"], payload
+    if decision == "block":
+        assert "a.py:2: python-swallowed-exception" in payload["reason"]
+    else:
+        assert "Do not repeat the mutation" in payload["reason"]
+
+
+def _decide_here(event: dict) -> hookproto.WireDecision:
+    return hookproto.wire_decision(cli._hook_outcome(hookproto.parse_request(event)), event["phase"])
+
+
+def test_post_reports_each_modules_compile_error_alongside_other_findings(tmp_path):
+    _repo(tmp_path)
+    targets = [_edit_target(tmp_path, "other.py")]
+    (tmp_path / "other.py").write_text(PY_SWALLOW)
+    for name in ("first", "second"):
+        module = tmp_path / name
+        module.mkdir()
+        (module / "go.mod").write_text(f"module {name}\n\ngo 1.24\n")
+        (module / "p.go").write_text(f"package {name}\nfunc Run() {{ missing_{name}() }}\n")
+        targets.append(_edit_target(tmp_path, f"{name}/p.go"))
+    payload = _decide(_event("post", "edit", targets))
+    assert payload["decision"] == "block", payload
+    lines = payload["reason"].splitlines()
+    for name in ("first", "second"):
+        assert any(f"package {name} does not compile" in line and f"missing_{name}" in line
+                   for line in lines), payload
+    assert "other.py:2: python-swallowed-exception" in payload["reason"]
+
+
+@pytest.mark.parametrize(("added_line", "expected"), [(3, "block"), (1, "warn")])
+@pytest.mark.parametrize("failure", GO_MODULE_FAILURES)
+def test_post_names_a_failed_go_module_next_to_another_modules_finding(
+    go_modules, failure, added_line, expected
+):
+    go_modules.fail(failure)
+    decision = _decide_here(_event("post", "edit", [
+        _edit_target(go_modules.root, "broken/p.go", addedLines=[1]),
+        _edit_target(go_modules.root, "healthy/p.go", addedLines=[added_line]),
+    ]))
+    assert decision.decision == expected, decision
+    assert "erclint failed in module broken" in decision.unverified
+    assert GO_MODULE_FAILURES[failure] in decision.unverified
+    assert ("healthy/p.go:3: errcheck: unchecked error" in decision.reason) is (expected == "block")
+
+
+@pytest.mark.parametrize(("code", "suppressed", "expected"), [
+    (1, False, "allow"), (2, False, "warn"), (1, True, "warn"),
+])
+def test_post_finding_outside_the_edit_excuses_only_the_findings_exit(
+    tmp_path, monkeypatch, code, suppressed, expected
+):
+    _repo(tmp_path)
+    (tmp_path / "a.go").write_text("package a\n\nfunc Run() {}\n")
+    record = json.dumps({"file": "a.go", "line": 3, "rule": "go-exit-in-recover", "suppressed": suppressed})
+    script = f"import sys; print({record!r}); sys.stderr.write('scanner died'); sys.exit({code})"
+    spec = engines.EngineSpec("erclint-opengrep", frozenset({".go"}), lambda *_: [sys.executable, "-c", script])
+    monkeypatch.setattr(cli, "active_engines", lambda: [spec])
+    decision = _decide_here(_event("post", "edit", [_edit_target(tmp_path, "a.go", addedLines=[1])]))
+    assert decision.decision == expected, decision
+    assert ("scanner died" in decision.reason) is (expected == "warn")
+
+
+def test_post_js_syntax_error_is_a_violation_wherever_the_parser_stops(tmp_path):
+    _repo(tmp_path)
+    (tmp_path / "broken.js").write_text("function run() {\n  work()\n\nrun()\n")
+    (tmp_path / "swallow.js").write_text("try { work() } catch {}\n")
+    payload = _decide(_event("post", "edit", [
+        _edit_target(tmp_path, "broken.js", addedLines=[1]), _edit_target(tmp_path, "swallow.js"),
+    ]))
+    assert payload["decision"] == "block", payload
+    assert "broken.js:5: tackbox/syntax-error: Parsing error: " in payload["reason"]
+    assert "swallow.js:1: tackbox/no-swallow-catch" in payload["reason"]
+    assert "unverified" not in payload, payload
+
+
+def test_post_reports_findings_when_the_session_debt_cannot_be_read(tmp_path, unavailable_ast_grep):
+    _repo(tmp_path)
+    (tmp_path / "marked.py").write_text(PY_MARKED + PY_SWALLOW.replace("run", "again"))
+    decision = _decide_here(_event("post", "edit", [_edit_target(tmp_path, "marked.py")]))
+    assert decision.decision == "block", decision
+    assert "marked.py:8: python-swallowed-exception" in decision.reason
+    assert "cannot inspect the worktree" in decision.unverified
+    assert unavailable_ast_grep in decision.unverified
+
+
+@pytest.mark.parametrize("gate_edit", [False, True])
+def test_pre_blocks_when_the_session_debt_cannot_be_read(tmp_path, unavailable_ast_grep, gate_edit):
+    _repo(tmp_path)
+    (tmp_path / "marked.py").write_text(PY_MARKED)
+    targets = [_edit_target(tmp_path, "other.py")]
+    if gate_edit:
+        targets.append(_edit_target(tmp_path, ".tackbox/approvals"))
+    decision = _decide_here(_event("pre", "edit", targets))
+    assert decision.decision == "block", decision
+    assert unavailable_ast_grep in decision.reason and unavailable_ast_grep in decision.unverified
+    assert ("replace it with `write`" in decision.reason) is gate_edit
+
+
+def test_pre_unread_session_debt_is_not_weakened_into_an_ask(tmp_path, unavailable_ast_grep):
+    _repo(tmp_path)
+    (tmp_path / "marked.py").write_text(PY_MARKED)
+    delete = {"path": str(tmp_path / "dev.py"), "op": "delete", "expectedPresent": False}
+    decision = _decide_here(_event("pre", "edit", [delete]))
+    assert decision.decision == "block", decision
+    assert unavailable_ast_grep in decision.unverified

@@ -178,7 +178,7 @@ def test_runtime_version_change_invalidates_warm_cache(monkeypatch, tmp_path, en
     engine = next(e for e in DEV_ENGINES if e.id == engine_id)
     monkeypatch.setattr(cli, "_digests_for_engine", lambda *args: ([("source", "digest")], {}))
     monkeypatch.setattr(tackbox_cache, "engine_runtime_version", lambda *args: versions[0])
-    args = ([(engine, ["source"])], tmp_path, tmp_path, "payload", tmp_path / "cache", "policy")
+    args = ([(engine, ["source"])], tmp_path, tmp_path, "payload", tmp_path / "cache", "policy", [])
     cold, pending = cli._apply_cache(*args)
     assert cold == [(engine, ["source"])]
     digest = pending[engine_id]["arg_digest"][0][1]
@@ -202,7 +202,7 @@ def test_go_version_change_invalidates_warm_cache(go_repo, tmp_path, monkeypatch
     monkeypatch.setattr(tackbox_cache, "engine_runtime_version", lambda *args: "")
     engine = next(e for e in DEV_ENGINES if e.id == "erclint")
     args = ([(engine, ["pkg_a", "pkg_b", "pkg_c"])], go_repo,
-            Path(__file__).resolve().parents[2], "payload", tmp_path / "cache", "policy")
+            Path(__file__).resolve().parents[2], "payload", tmp_path / "cache", "policy", [])
     cold, pending = cli._apply_cache(*args)
     for _, digest in pending["erclint"]["arg_digest"]:
         tackbox_cache.mark_clean(tackbox_cache.CacheKey("payload", digest, "erclint"), tmp_path / "cache")
@@ -350,6 +350,7 @@ def test_missing_digest_still_lints_and_never_caches(monkeypatch, tmp_path):
     Dropping it from the plan would silently skip enforcement - the exact
     failure class tackbox exists to prevent.
     """
+    (tmp_path / "go.mod").write_text("module m\n")
     monkeypatch.setattr(
         tackbox_cache, "erclint_package_digests", lambda root, dirs, policy: {"pkg_a": "d1"}
     )
@@ -360,7 +361,7 @@ def test_missing_digest_still_lints_and_never_caches(monkeypatch, tmp_path):
     cache_root = tmp_path / "cacheroot"
 
     filtered, pending = cli._apply_cache(
-        [(erclint, ["pkg_a", "pkg_b"])], tmp_path, tmp_path, "h", cache_root, "p"
+        [(erclint, ["pkg_a", "pkg_b"])], tmp_path, tmp_path, "h", cache_root, "p", []
     )
     assert [(e.id, args) for e, args in filtered] == [
         ("erclint", ["pkg_a", "pkg_b"])

@@ -156,8 +156,10 @@ lint:
 
 - `tackbox lint [path]` - `0` clean, `1` findings, `2` a scope matching no
   files, an unusable `--changed` / `--since` (an unknown ref, or a repo with
-  no commits), or an engine or setup failure. A closed downstream pipe
-  (`lint | head`) exits `141`.
+  no commits), or an engine or setup failure. An engine that cannot run does
+  not stop the others, nor does a Go module that erclint cannot check stop the
+  other modules: their findings are reported next to the failure. A closed
+  downstream pipe (`lint | head`) exits `141`.
 - `tackbox approvals` - check the approval manifest against the tree: `0`
   consistent, `2` inconsistent (uncovered markers, orphaned entries, or
   unresolvable files), `1` infra.

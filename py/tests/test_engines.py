@@ -615,6 +615,25 @@ def test_the_banner_resolves_and_probes_only_what_the_run_used(isolated, monkeyp
     assert engines.resolve_hermetic_versions()["node"] == "24.1.0"
 
 
+def test_a_failed_tool_is_resolved_once_for_every_engine_and_pass(monkeypatch):
+    """A failing `npm ci` or download can take minutes; a hook has seconds."""
+    attempts = []
+
+    def offline(name):
+        attempts.append(name)
+        raise engines.EnginesStoreError("cannot reach the npm registry")
+
+    monkeypatch.setattr(engines, "_resolve", offline)
+    shared = [EngineSpec(id_, frozenset({".js"}), lambda *_: [id_], tools=("npm-packages",))
+              for id_ in ("tackbox-eslint", "tackbox-mdlint")]
+    for _pass in range(2):
+        failed = []
+        assert engines.prepare_tools([(spec, ["a.js"]) for spec in shared], failed) == []
+        assert [(r.engine_id, r.exit_code) for r in failed] == [("tackbox-eslint", 2), ("tackbox-mdlint", 2)]
+        assert all("cannot reach the npm registry" in r.stderr for r in failed)
+    assert attempts == ["npm-packages"]
+
+
 
 # -- resolve_dev_versions ---------------------------------------------------
 
