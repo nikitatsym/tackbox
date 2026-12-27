@@ -132,7 +132,9 @@ def init(
     Raises ``ReportError`` when ``verify`` is set and the healthcheck cannot be
     shipped. Extra ``**sentry_options`` are forwarded verbatim to
     ``sentry_sdk.init`` (e.g. ``before_send``, ``transport``, ``sample_rate``);
-    the tests use this too.
+    the tests use this too. ``data_collection`` goes over a default that masks
+    local variables named like a credential, such as ``password``;
+    ``{"stack_frame_variables": False}`` sends no variables.
     """
     global _ready, _rate_window, _flush_timeout, _logger
 
@@ -148,8 +150,7 @@ def init(
         _ready = False
         return
 
-    # default_integrations=False: the defaults capture past the rate limit and
-    # drop a second report of the same exception.
+    # The default integrations bypass our rate limit; Dedupe drops a repeated report.
     sentry_sdk.init(
         dsn=dsn,
         release=release,
@@ -157,6 +158,8 @@ def init(
         debug=debug,
         default_integrations=False,
         integrations=sentry_options.pop("integrations", []),
+        data_collection={"stack_frame_variables": {"mode": "denylist"}}
+        | sentry_options.pop("data_collection", {}),
         **sentry_options,
     )
     _ready = True
@@ -342,7 +345,7 @@ def crumb(
     category: str, message: str, data: Optional[Mapping[str, Any]] = None
 ) -> None:
     """A breadcrumb toward the next capture; not itself an event and no local
-    line."""
+    line. ``data`` is sent as it is, credentials included."""
     if not _ready:
         return
     sentry_sdk.add_breadcrumb(

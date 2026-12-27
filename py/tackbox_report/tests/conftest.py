@@ -50,8 +50,7 @@ def reset_report_state():
 
 
 
-@pytest.fixture
-def events(log: logging.Logger):
+def capture(log: logging.Logger, **options) -> list[dict]:
     """Init capture against a fake DSN with a before_send that records every
     event and drops it (returns None), so nothing hits the network."""
     captured: list[dict] = []
@@ -66,6 +65,12 @@ def events(log: logging.Logger):
         environment="test",
         logger=log,
         before_send=before_send,
+        **options,
     )
-    yield captured
+    return captured
+
+
+@pytest.fixture
+def events(log: logging.Logger):
+    yield capture(log)
     report.flush(0.1)

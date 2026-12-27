@@ -6,13 +6,15 @@ fingerprints, the user lane, and concurrency isolation.
 
 from __future__ import annotations
 
+import json
 import logging
+import secrets
 import threading
 
 import pytest
 
 import tackbox_report as report
-from conftest import records
+from conftest import capture, records
 
 
 # -- public surface: reporting verbs only
@@ -89,6 +91,37 @@ def test_report_panic_fingerprint_and_fatal(events):
 def test_report_panic_non_exception_value(events):
     report.report_panic("worker", "string-panic")
     assert events[0]["fingerprint"] == ["panic:worker"]
+
+
+# -- local variables in the frames
+def _report_from_a_frame_with_variables() -> tuple[str, str]:
+    # Made at runtime: the frames also have the lines of this code.
+    password, city = secrets.token_hex(), secrets.token_hex()
+    try:
+        raise RuntimeError("refused")
+    except RuntimeError as exc:
+        report.report_error("login failed", exc)
+    report.verify()
+    return password, city
+
+
+@pytest.mark.parametrize("options", [{}, {"data_collection": {"frame_context_lines": 1}}])
+def test_a_variable_named_password_is_masked(log, options):
+    events = capture(log, **options)
+    password, city = _report_from_a_frame_with_variables()
+    assert len(events) == 2
+    for event in events:
+        assert city in json.dumps(event, default=str)
+        assert password not in json.dumps(event, default=str)
+
+
+def test_a_caller_can_leave_out_all_variables(log):
+    events = capture(log, data_collection={"stack_frame_variables": False})
+    _report_from_a_frame_with_variables()
+    assert len(events) == 2
+    for event in events:
+        assert '"lineno"' in json.dumps(event, default=str)
+        assert '"vars"' not in json.dumps(event, default=str)
 
 
 # -- log-before-drop invariant
