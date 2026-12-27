@@ -131,8 +131,8 @@ def init(
 
     Raises ``ReportError`` when ``verify`` is set and the healthcheck cannot be
     shipped. Extra ``**sentry_options`` are forwarded verbatim to
-    ``sentry_sdk.init`` (e.g. ``before_send``, ``transport``, ``sample_rate``);
-    the tests use this too. ``data_collection`` goes over a default that masks
+    ``sentry_sdk.init`` (e.g. ``before_send``, ``transport``, ``sample_rate``).
+    ``data_collection`` goes over a default that masks
     local variables named like a credential, such as ``password``;
     ``{"stack_frame_variables": False}`` sends no variables.
     """
