@@ -94,34 +94,34 @@ def test_report_panic_non_exception_value(events):
 
 
 # -- local variables in the frames
-def _report_from_a_frame_with_variables() -> tuple[str, str]:
-    # Made at runtime: the frames also have the lines of this code.
-    password, city = secrets.token_hex(), secrets.token_hex()
+def _report_with(
+    password, set_cookie, symfony, ip_address, remote_addr, x_forwarded_for, x_real_ip, city
+):
+    # With `exc` nine variables: sentry-sdk sends no more than ten of a frame.
     try:
         raise RuntimeError("refused")
     except RuntimeError as exc:
         report.report_error("login failed", exc)
     report.verify()
-    return password, city
 
 
-@pytest.mark.parametrize("options", [{}, {"data_collection": {"frame_context_lines": 1}}])
-def test_a_variable_named_password_is_masked(log, options):
+@pytest.mark.parametrize(
+    ("options", "from_error", "from_verify"),
+    [
+        ({}, True, False),
+        ({"data_collection": {"frame_context_lines": 1}}, True, False),
+        ({"attach_stacktrace": True}, True, True),
+        ({"attach_stacktrace": True, "data_collection": {"stack_frame_variables": False}}, False, False),
+    ],
+)
+def test_which_variables_are_sent(log, options, from_error, from_verify):
     events = capture(log, **options)
-    password, city = _report_from_a_frame_with_variables()
-    assert len(events) == 2
-    for event in events:
-        assert city in json.dumps(event, default=str)
-        assert password not in json.dumps(event, default=str)
-
-
-def test_a_caller_can_leave_out_all_variables(log):
-    events = capture(log, data_collection={"stack_frame_variables": False})
-    _report_from_a_frame_with_variables()
-    assert len(events) == 2
-    for event in events:
-        assert '"lineno"' in json.dumps(event, default=str)
-        assert '"vars"' not in json.dumps(event, default=str)
+    # Made at runtime: the frames also have the lines of this code.
+    secret, city = secrets.token_hex(), secrets.token_hex()
+    _report_with(*[secret] * 7, city)
+    error, verify = (json.dumps(event, default=str) for event in events)
+    assert secret not in error + verify
+    assert (city in error, city in verify) == (from_error, from_verify)
 
 
 # -- log-before-drop invariant

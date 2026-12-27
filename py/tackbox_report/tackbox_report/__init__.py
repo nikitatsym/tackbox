@@ -47,6 +47,12 @@ _SENTRY_FATAL = "fatal"
 _SENTRY_INFO = "info"
 _NOTICE_NOTICE = "notice"
 
+# The terms are what the list of sentry-sdk itself lacks.
+_MASKED_VARIABLES = {
+    "mode": "denylist",
+    "terms": ["cookie", "symfony", "ip_address", "remote_addr", "x_forwarded_for", "x_real_ip"],
+}
+
 
 class ReportError(Exception):
     """Raised when ``init`` or ``verify`` cannot start capture."""
@@ -132,9 +138,10 @@ def init(
     Raises ``ReportError`` when ``verify`` is set and the healthcheck cannot be
     shipped. Extra ``**sentry_options`` are forwarded verbatim to
     ``sentry_sdk.init`` (e.g. ``before_send``, ``transport``, ``sample_rate``).
-    ``data_collection`` goes over a default that masks
-    local variables named like a credential, such as ``password``;
+    ``data_collection`` goes over a default that masks local variables named
+    like a credential or a client address, such as ``password``;
     ``{"stack_frame_variables": False}`` sends no variables.
+    ``attach_stacktrace`` is off by default.
     """
     global _ready, _rate_window, _flush_timeout, _logger
 
@@ -158,7 +165,9 @@ def init(
         debug=debug,
         default_integrations=False,
         integrations=sentry_options.pop("integrations", []),
-        data_collection={"stack_frame_variables": {"mode": "denylist"}}
+        # On, verify() would send the variables of its callers.
+        attach_stacktrace=sentry_options.pop("attach_stacktrace", False),
+        data_collection={"stack_frame_variables": _MASKED_VARIABLES}
         | sentry_options.pop("data_collection", {}),
         **sentry_options,
     )
