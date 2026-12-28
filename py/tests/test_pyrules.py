@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from _fixtures import PY_ONE_PER_RULE
 
 _PY_DIR = str(Path(__file__).resolve().parents[1])
@@ -191,6 +193,42 @@ def test_bare_except_is_bare_not_swallowed(tmp_path):
     _write(tmp_path, "b.py", src)
     r = _flake8(tmp_path, "b.py")
     assert "TBX003" in r.stdout and "TBX001" not in r.stdout, r.stdout
+
+
+# --- useless re-raise: only the last except of a try (D031) ---
+
+CANCEL = "except Cancelled:\n    raise\n"
+WRAP = "except Exception as error:\n    raise RuntimeError('step failed') from error\n"
+
+
+@pytest.mark.parametrize("handlers, expected", [
+    pytest.param(CANCEL + WRAP, [], id="earlier re-raise bypasses a broader except"),
+    pytest.param("except Cancelled as e:\n    raise e\n" + WRAP, [], id="earlier named re-raise"),
+    pytest.param(CANCEL, [(3, "TBX005")], id="only except"),
+    pytest.param("except Cancelled as e:\n    raise e\n", [(3, "TBX005")], id="only named re-raise"),
+    pytest.param(WRAP + CANCEL, [(5, "TBX005")], id="last after an ordinary handler"),
+    pytest.param(CANCEL + "except ValueError:\n    raise\n", [(5, "TBX005")], id="last of two re-raises"),
+    pytest.param(CANCEL + "else:\n    done()\nfinally:\n    close()\n", [(3, "TBX005")], id="only except beside finally"),
+    pytest.param("except Cancelled as e:\n    raise e from origin\n", [], id="new cause"),
+    pytest.param("except Cancelled as e:\n    raise e from None\n", [], id="hidden cause"),
+    pytest.param(CANCEL + "except Exception:\n    pass\n", [(1, "TBX001")], id="swallow after a re-raise"),
+    pytest.param(CANCEL + "except Exception as e:\n    raise RuntimeError('x')\n", [(6, "TBX004")],
+                 id="lost cause after a re-raise"),
+    pytest.param("except BaseException:\n    raise\n", [(3, "TBX003")], id="broad re-raise"),
+])
+def test_useless_reraise_depends_on_the_place_of_the_except(tmp_path, handlers, expected):
+    _write(tmp_path, "r.py", "try:\n    step()\n" + handlers)
+    r = _flake8(tmp_path, "r.py")
+    found = [line.split(":", 3) for line in r.stdout.splitlines()]
+    assert [(int(line), text.split()[0]) for _file, line, _col, text in found] == expected, r.stdout + r.stderr
+
+
+def test_useless_reraise_is_judged_within_its_own_try(tmp_path):
+    inner = "    try:\n        step()\n    except Cancelled:\n        raise\n"
+    _write(tmp_path, "r.py", "try:\n" + inner + WRAP)
+    r = _flake8(tmp_path, "r.py")
+    assert r.stdout.startswith("r.py:4:5: TBX005 ") and len(r.stdout.splitlines()) == 1, r.stdout
+    assert "remove this handler" in r.stdout
 
 
 # --- tier-1 reporters recognized by import origin (D004/D010) ---

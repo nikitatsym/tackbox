@@ -11,15 +11,18 @@ import stat
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum
+from functools import partial
 from itertools import groupby
 from operator import attrgetter
 from pathlib import Path
 
 from . import (
     __version__,
+    approval_request,
     approvals,
     cache,
     codequality,
@@ -29,6 +32,7 @@ from . import (
     proc,
     reporters,
     scopes,
+    sources,
     textgate,
     unused_markers,
 )
@@ -125,7 +129,7 @@ class HookPostScope:
     failures: tuple[str, ...] = ()
     touched: frozenset[str] = frozenset()
 
-_BANNER_ORDER = ("engines", "erclint", "opengrep", "node", "eslint", "markdownlint")
+_BANNER_ORDER = ("engines", "erclint", "opengrep", "node", "eslint", "rumdl")
 
 
 def _is_closed_stdout(error: OSError) -> bool:
@@ -190,10 +194,14 @@ def _dispatch(argv: list[str] | None) -> int:
             # no-report: CLI boundary: surface as message + exit 2; a traceback here is the bug
             print(f"tackbox: {e}", file=sys.stderr)
             return 2
-    if args.command == "approvals":
+    if args.command in ("approvals", "approval-request"):
         try:
+            if args.command == "approval-request":
+                return _run_approval_request()
             return _run_approvals(draft=args.draft)
         except (
+            HookInfrastructureError,
+            approval_request.RequestError,
             PathspecMagicError,
             reporters.ReportersError,
             approvals.ApprovalsError,
@@ -292,6 +300,11 @@ def _parse_argv(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="emit draft manifest lines for uncovered markers (generator, not a gate)",
     )
+    sub.add_parser(
+        "approval-request",
+        help="internal to the OMP extension: facts about one unapproved marker, "
+        "one JSON request on stdin, one JSON answer on stdout; writes nothing",
+    )
     sub.add_parser("doctor", help="verify the hermetic install is functional")
     sub.add_parser(
         "fetch",
@@ -357,10 +370,13 @@ def _lint_results(
     failed: list[EngineResult] = []
     engines = active_engines()
     if compared is None:
-        plan = dispatch(files, engines)
+        plan = dispatch(files, engines, repo_root, failed)
     else:
-        plan = [pair for engine in engines if engine.judges_markers
-                for pair in dispatch(compared if engine.id == DUPLICATION_ENGINE else files, [engine])]
+        judging = [engine for engine in engines if engine.judges_markers]
+        plan = [
+            *dispatch(files, [e for e in judging if e.id != DUPLICATION_ENGINE], repo_root, failed),
+            *dispatch(compared, [e for e in judging if e.id == DUPLICATION_ENGINE], repo_root, failed),
+        ]
     plan, go_orphans = _drop_go_orphans(plan, repo_root, failed)
     plan = prepare_tools(plan, failed)
     if not plan:
@@ -389,7 +405,8 @@ def _lint_results(
         filtered_plan, pending = _apply_cache(
             plan, repo_root, tackbox_root, engines_hash, cache_root, reporter_pairs, snapshot.included, failed
         )
-        results = run_engines(filtered_plan, repo_root, tackbox_root, reporter_pairs, machine, link_targets, shared_runs)
+        results = run_engines(filtered_plan, repo_root, tackbox_root, reporter_pairs, machine, link_targets,
+                              shared_runs, cache_root / engines_hash)
         unused = _unused_markers(repo_root, results, names, snapshot, engines, failed, shared_runs) if machine else None
         _withhold_marked_units(filtered_plan, pending, repo_root, snapshot, unused)
         # Cache attribution reads RAW erclint truth, BEFORE the exclusion filter:
@@ -416,8 +433,9 @@ def _unused_markers(
     engines: list[EngineSpec], failed: list[EngineResult], shared_runs: SharedRuns | None,
 ) -> list[Finding] | None:
     """Return None on a read failure, not an empty verdict."""
-    comparable = [file for _engine, args in dispatch(
-        snapshot.included, [engine for engine in engines if engine.id == DUPLICATION_ENGINE]) for file in args]
+    duplication = [engine for engine in engines if engine.id == DUPLICATION_ENGINE]
+    comparable = [file for _engine, args in dispatch(snapshot.included, duplication, repo_root, failed)
+                  for file in args]
     with recorded_failure(unused_markers.SECTION, ["."], failed):
         return unused_markers.find(
             repo_root, results, names, frozenset(snapshot.included), frozenset(comparable), failed, shared_runs)
@@ -569,7 +587,7 @@ def _approvals_report(repo_root: Path, snapshot: Snapshot | None = None) -> appr
         snapshot = collect_snapshot(repo_root)
     engines = active_engines()
     return approvals.check(
-        repo_root, snapshot.included, _MARKER_RE, lambda rel: lintable(rel, engines)
+        repo_root, snapshot.included, _MARKER_RE, lambda rel, language: lintable(rel, engines, language)
     )
 
 
@@ -659,11 +677,39 @@ def _run_approvals(draft: bool) -> int:
         for o in report.orphans:
             print(f"orphan (no matching marker; remove?): {o.entry.line_text()}", file=sys.stderr)
         for path in report.unresolvable:
-            print(f"unresolvable (syntax does not parse): {path}", file=sys.stderr)
+            print(f"unresolvable (the parser rejects it): {path}", file=sys.stderr)
         return 2 if report.unresolvable else 0
     for line in approvals.render_blocks(report):
         print(line)
     return 0 if report.ok() else 2
+
+
+def _run_approval_request() -> int:
+    request = approval_request.parse_request(sys.stdin.buffer.read())
+    repository = _hook_repository(str(request.path), target=True)
+    if repository.state is HookRepositoryState.INFRASTRUCTURE_FAILURE:
+        raise HookInfrastructureError(repository.reason)
+    if repository.state is HookRepositoryState.INACTIVE:
+        answer = approval_request.refusal(
+            "inactive", f"{request.path} is not in a git worktree with a root dev.py, where markers need approval")
+    else:
+        rel = _hook_rel_strict(request.path, repository.root)
+        answer = approval_request.answer(
+            repository.root, rel, request.line, _MARKER_RE, active_engines(),
+            partial(_marker_details, repository.root) if request.finding else None)
+    print(json.dumps(answer))
+    return 0
+
+
+def _marker_details(
+    root: Path, report: approvals.Report, snapshot: Snapshot
+) -> tuple[list[Finding], str | None]:
+    gaps: list[str] = []
+    details: list[Finding] = []
+    with _recorded_gap(gaps, "check the marker"):
+        details, unfinished = _marker_findings(root, report, snapshot, snapshot.included, True, SharedRuns())
+        gaps.extend(f"{result.engine_id} did not finish: {result.stderr.strip()}" for result in unfinished)
+    return details, "\n".join(gaps) or None
 
 
 def _codequality_findings(
@@ -1094,6 +1140,8 @@ _GATE_WRITERS = {
     "apply_patch": None,
     hookproto.SHELL: None,
 }
+# Only OMP's agent has the tool that asks the owner about one marker.
+_MARKER_APPROVERS = frozenset({"edit", "write", hookproto.BASH, hookproto.EVAL})
 
 
 def _run_hook() -> int:
@@ -1464,6 +1512,13 @@ def _hook_permission_reason(decision: str, reason: str) -> int:
 # -- Pre phase: the approval gates ----------------------------------------
 
 
+def _approver_hint(tool: str, gates: Iterable[str]) -> str:
+    if tool not in _MARKER_APPROVERS or approvals.FILENAME not in gates:
+        return ""
+    return ("To approve one marker, call `tackbox_approve` with the marked file and line."
+            " Any other change needs the full text. ")
+
+
 def _text_outcome(tool: str, text: str) -> hookproto.Outcome:
     """Refuse a bash or eval call whose text may write a gate file. The text names
     no repository, so this holds wherever the call runs."""
@@ -1493,7 +1548,8 @@ def _text_outcome(tool: str, text: str) -> hookproto.Outcome:
     if writer is None:
         remedy = "Codex cannot ask the owner; the owner edits it by hand."
     else:
-        remedy = f"Read the whole current file raw, keep its unrelated lines, and replace it with {writer}."
+        remedy = (f"{_approver_hint(tool, verdict.gates)}Read the whole current file raw, keep its unrelated"
+                  f" lines, and replace it with {writer}.")
     return hookproto.Outcome(hookproto.OutcomeKind.VIOLATION, f"{head} {remedy} {reads}")
 
 
@@ -1622,8 +1678,9 @@ def _gate_refusal(tool: str, rel: str, target: hookproto.Target) -> str | None:
     if writer is None:
         return f"{head} Codex cannot ask the owner; the owner edits it by hand."
     return (
-        f"{head} Read the whole current file raw, without line prefixes, keep its unrelated lines,"
-        f" and replace it with {writer}; send the edits of other files as a separate call."
+        f"{head} {_approver_hint(tool, (_gated_file(rel),))}Read the whole current file raw, without line"
+        f" prefixes, keep its unrelated lines, and replace it with {writer}; send the edits of other files"
+        " as a separate call."
     )
 
 
@@ -1768,7 +1825,8 @@ def _hook_session_report(root: Path, gaps: list[str]) -> approvals.Report:
     report = approvals.Report()
     with _recorded_gap(gaps, "inspect the worktree"):
         engines = active_engines()
-        report = approvals.session_report(root, _MARKER_RE, lambda rel: lintable(rel, engines))
+        report = approvals.session_report(
+            root, _MARKER_RE, lambda rel, language: lintable(rel, engines, language))
     return report
 
 
@@ -1830,10 +1888,12 @@ def _affected_for(
     if not target.added:
         return None, None
     try:
-        text = target.path.read_text(encoding="utf-8")
+        raw = target.path.read_bytes()
+        text = raw.decode(sources.encoding(raw, sources.language(rel, raw)))
     except (OSError, UnicodeDecodeError) as e:
         raise HookFileError(f"cannot read expected post file {rel}: {e}") from e
-    lines, missing = _span_lines(text, list(target.added))
+    # Hosts normalize added text to LF even for CRLF files.
+    lines, missing = _span_lines(re.sub("\r\n?", "\n", text), list(target.added))
     if missing:
         return (
             None,

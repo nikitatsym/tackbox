@@ -34,10 +34,23 @@ const machineFlag = "--machine"
 // shellSyntaxFlag makes erclint the parser of tackbox's shell gate instead.
 const shellSyntaxFlag = "-shell-syntax"
 
+const shellLintFlag = "-shell-lint"
+const shellOutlineFlag = "-shell-outline"
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == shellSyntaxFlag {
 		shellSyntax()
 		return
+	}
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case shellLintFlag:
+			wrapcli.Main("erclint", version, shellLint)
+			return
+		case shellOutlineFlag:
+			wrapcli.Main("erclint", version, shellOutline)
+			return
+		}
 	}
 	var spec, usageSpec string
 	var rest []string

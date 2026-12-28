@@ -176,7 +176,15 @@ def test_pre_gate_edit_is_refused_with_the_host_remedy(tmp_path, tool, remedy):
     ]))
     assert payload["decision"] == "block", payload
     assert "sub/.gitattributes takes only a complete new text" in payload["reason"]
-    assert remedy in payload["reason"]
+    assert remedy in payload["reason"] and "tackbox_approve" not in payload["reason"]
+
+
+@pytest.mark.parametrize(("tool", "offered"), [("edit", True), ("apply_patch", False)])
+def test_pre_manifest_edit_names_the_marker_tool_only_to_its_host(tmp_path, tool, offered):
+    _repo(tmp_path)
+    payload = _decide(_event("pre", tool, [_edit_target(tmp_path, ".tackbox/approvals")]))
+    assert payload["decision"] == "block", payload
+    assert ("call `tackbox_approve`" in payload["reason"]) is offered
 
 
 @pytest.mark.parametrize("operation", ["delete", "move"])
@@ -253,6 +261,7 @@ def test_pre_text_that_may_write_the_manifest_is_refused_with_the_host_remedy(to
     payload = _decide(_text(tool, text))
     assert payload["decision"] == "block", payload
     assert ".tackbox/approvals" in payload["reason"] and remedy in payload["reason"]
+    assert ("call `tackbox_approve`" in payload["reason"]) is (tool != "shell")
 
 
 @pytest.mark.parametrize("text", ["cat .tackbox/approvals", "git diff", "tackbox approvals --draft"])
@@ -1291,8 +1300,8 @@ def test_post_added_lines_scope_lint_to_the_landed_lines(tmp_path):
 @pytest.mark.parametrize("phase", ["pre", "post"])
 def test_linter_failure_stays_visible_next_to_session_debt(tmp_path, phase):
     _repo(tmp_path)
-    (tmp_path / "README.md").write_text("<!-- no-report: ignored error -->\n# Title\n")
-    target = _edit_target(tmp_path, "README.md" if phase == "post" else "other.md")
+    (tmp_path / "app.js").write_text("// no-report: ignored error\nexport const value = 1\n")
+    target = _edit_target(tmp_path, "app.js" if phase == "post" else "other.md")
     r = subprocess.run(
         [sys.executable, "-m", "tackbox.cli", "hook-protocol"],
         input=json.dumps(_event(phase, "edit", [target])),
@@ -1303,8 +1312,8 @@ def test_linter_failure_stays_visible_next_to_session_debt(tmp_path, phase):
     )
     payload = _decision(r)
     assert payload["decision"] == "block", payload
-    assert "README.md:1: unapproved no-report marker" in payload["reason"]
-    assert "tackbox-mdlint did not finish" in payload["unverified"], payload
+    assert "app.js:1: unapproved no-report marker" in payload["reason"]
+    assert "tackbox-eslint did not finish" in payload["unverified"], payload
     assert "not-a-real-node-option" in payload["unverified"], payload
 
 

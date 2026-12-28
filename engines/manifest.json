@@ -135,6 +135,23 @@
           "archive_sha256": "eac52e69c58e198e14ec64e3828cdfbce166e18ed1f9f3bac3744814a31463c9",
           "cargo_bin": "ast-grep",
           "bin_name": "ast-grep"
+        },
+        "tree-sitter-pwsh": {
+          "version": "0.38.1",
+          "source_url": "https://github.com/wharflab/tree-sitter-powershell/archive/refs/tags/v0.38.1.tar.gz",
+          "archive_sha256": "456e6bec9902763076126ac5a537e2f879882c1dc469fdcd11926c391e3e9742",
+          "python_package": "tree_sitter_pwsh",
+          "runtime": {
+            "version": "0.27.0",
+            "source_url": "https://files.pythonhosted.org/packages/6f/ed/07c594be37b6fd8d4b43b1deb7acc03008a613bf0fa6e3e8576ebb5639fe/tree_sitter-0.27.0.tar.gz",
+            "archive_sha256": "5ac47f29033af9c01b034f79f0234cde40d73a36976bce05256b3dbf05a2db4b",
+            "python_package": "tree_sitter"
+          },
+          "setuptools": {
+            "version": "84.2.1",
+            "source_url": "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
+            "archive_sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+          }
         }
       }
     }

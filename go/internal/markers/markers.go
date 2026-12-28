@@ -9,9 +9,10 @@ import (
 	"go/ast"
 	"go/token"
 	"strings"
+	"unicode/utf8"
 )
 
-// MinReason is the floor on a suppression marker's reason length after
+// MinReason is the floor, in characters, on a suppression marker's reason after
 // trimming (D009): non-empty was too cheap (`ok` / `todo` passed). No
 // keyword bans - length is a structural nudge; substance is judged at review.
 const MinReason = 10
@@ -88,20 +89,27 @@ var prefixes = []struct {
 }
 
 func Parse(c *ast.Comment) (Marker, bool) {
-	if !strings.HasPrefix(c.Text, "//") {
+	text, ok := strings.CutPrefix(c.Text, "//")
+	if !ok {
 		return Marker{}, false
 	}
-	text := strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
+	kind, reason, ok := ParseText(text)
+	if !ok {
+		return Marker{}, false
+	}
+	return Marker{Kind: kind, Reason: reason, Pos: c.Slash}, true
+}
+
+// ParseText reads the marker in a comment's text after its comment token.
+func ParseText(text string) (Kind, string, bool) {
+	text = strings.TrimSpace(text)
 	for _, p := range prefixes {
-		if strings.HasPrefix(text, p.prefix) {
-			reason := strings.TrimSpace(strings.TrimPrefix(text, p.prefix))
-			if len(reason) < MinReason {
-				return Marker{}, false
-			}
-			return Marker{Kind: p.kind, Reason: reason, Pos: c.Slash}, true
+		if reason, ok := strings.CutPrefix(text, p.prefix); ok {
+			reason = strings.TrimSpace(reason)
+			return p.kind, reason, utf8.RuneCountInString(reason) >= MinReason
 		}
 	}
-	return Marker{}, false
+	return 0, "", false
 }
 
 // Above returns the marker carried by the comment block directly above node.

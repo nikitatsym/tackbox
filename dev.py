@@ -177,6 +177,10 @@ def _maven_runners(root: Path = _ROOT) -> list[list[str]]:
     return [["mvn", "-q", "-B", "-f", str(p), "clean", "verify"] for p in _maven_root_poms(root)]
 
 
+def _cargo_runners(root: Path = _ROOT) -> list[list[str]]:
+    return [["cargo", "test", "--locked", "--manifest-path", str(p)] for p in _discover("Cargo.toml", root)]
+
+
 def lint() -> int:
     code = _bootstrap() or _provision_opengrep()
     if code != 0:
@@ -210,12 +214,10 @@ def test() -> int:
         return 2
     # -count=1 disables the go test cache: golden tests build erclint via a
     # subprocess, so analyzer changes would not otherwise invalidate cached runs.
-    # Python and Maven suites are auto-discovered (dev-script spec), so a new
-    # nested project or pom is covered with no edit here. `mvn verify` also builds
-    # the shaded javalint.jar the thin wheel ships. go/npm self-discover in-tree.
     runners = [_go_test_argv(), ["npm", "test"]]
     runners += _python_runners()
     runners += _maven_runners()
+    runners += _cargo_runners()
     codes: list[int] = []
     for cmd in runners:
         print(f"dev.py: {shlex.join(cmd)}", flush=True)  # make each discovered suite visible

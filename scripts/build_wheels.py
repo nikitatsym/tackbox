@@ -1,12 +1,4 @@
-"""Build the tackbox wheel for one or more platforms.
-
-The wheel carries tackbox's own analyzers (the Go commands cross-compiled for
-the platform and the platform-independent javalint.jar), the rules, the
-license texts of the libraries compiled into those analyzers, and the pins of
-the third-party engines the runtime fetches from upstream into the per-user
-store: engines.json `tools`, and the npm lockfile under tackbox/vendor. It
-ships no third-party binary, so every platform builds on any host.
-"""
+"""Build platform wheels with tackbox's analyzers and pins for externally fetched engines."""
 
 from __future__ import annotations
 
@@ -15,8 +7,10 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -27,8 +21,10 @@ from tackbox.hashing import sha256_file
 REPO = Path(__file__).resolve().parent.parent
 ENGINES_DIR = REPO / "engines"
 PY_DIR = REPO / "py"
+CRATE_DIR = REPO / "markdown"
 
 GO_COMMANDS = ("erclint", "erclint-opengrep", "tackbox-jscpd")
+NATIVE_COMMANDS = (*GO_COMMANDS, "tackbox-mdlint")
 # GOOS=linux probes executables with faccessat2, which Android kills via SIGSYS.
 GO_TARGETS = {
     "linux-x86_64": ("linux", "amd64"),
@@ -37,6 +33,27 @@ GO_TARGETS = {
     "macos-aarch64": ("darwin", "arm64"),
     "windows-x86_64": ("windows", "amd64"),
 }
+
+# musl links statically with what the toolchain carries: no glibc floor, no NDK.
+RUST_TARGETS = {
+    "linux-x86_64": "x86_64-unknown-linux-musl",
+    "linux-aarch64": "aarch64-unknown-linux-musl",
+    "android-aarch64": "aarch64-unknown-linux-musl",
+    "macos-aarch64": "aarch64-apple-darwin",
+    "windows-x86_64": "x86_64-pc-windows-msvc",
+}
+RUST_NOTICES = "rust.COPYRIGHT.html"
+
+# Cross-link against an empty libSystem stub; macOS resolves the symbols at load time.
+LIBSYSTEM_STUB = """\
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: /usr/lib/libSystem.B.dylib
+...
+"""
+# Off Windows the linker and the MinGW runtime come from Zig's PyPI wheel.
+ZIGBUILD = ["uvx", "--with", "ziglang==0.17.1", "--from", "cargo-zigbuild==0.25.1", "cargo-zigbuild"]
 
 
 def load_manifest() -> dict:
@@ -60,10 +77,65 @@ def build_javalint_jar() -> Path:
     return jar
 
 
+def _rustc_path(query: str) -> Path:
+    # rustup picks rust-toolchain.toml by the working directory.
+    return Path(subprocess.run(["rustc", "--print", query], cwd=CRATE_DIR, check=True, stdout=subprocess.PIPE,
+                               text=True, encoding="utf-8").stdout.strip())
+
+
+def build_mdlint(key: str, out: Path, version: str) -> None:
+    target = RUST_TARGETS[key]
+    command = ["cargo", "build"]
+    # Dependencies can link their own cdylibs, so linker flags must reach every crate.
+    rustflags: list[str] = []
+    env = {**os.environ, "TACKBOX_VERSION": version}
+    target_dir = CRATE_DIR / "target"
+    with tempfile.TemporaryDirectory() as sdk:
+        if target.endswith("-musl"):
+            rustflags = ["-Clinker=rust-lld"]
+        elif key == "macos-aarch64" and sys.platform != "darwin":
+            libraries = Path(sdk) / "usr" / "lib"
+            libraries.mkdir(parents=True)
+            for name in ("libSystem", "libc", "libm", "libiconv"):
+                (libraries / f"{name}.tbd").write_text(LIBSYSTEM_STUB, encoding="utf-8", newline="\n")
+            env["SDKROOT"] = sdk
+            # Stripping after the link would break the ad-hoc signature arm64 requires.
+            env["CARGO_PROFILE_RELEASE_STRIP"] = "none"
+            # On Windows, rustc's argument file for a long command breaks under the ld64.lld flavor.
+            suffix = ".exe" if sys.platform == "win32" else ""
+            linker = _rustc_path("target-libdir").parent / "bin" / "gcc-ld" / f"ld64.lld{suffix}"
+            rustflags = [f"-Clinker={linker}", "-Clinker-flavor=ld",
+                         "-Clink-arg=-undefined", "-Clink-arg=dynamic_lookup"]
+        elif key == "windows-x86_64" and sys.platform == "win32":
+            # Windows itself ships no vcruntime140.dll.
+            rustflags = ["-Ctarget-feature=+crt-static"]
+        elif key == "windows-x86_64":
+            target = "x86_64-pc-windows-gnu"
+            command = [*ZIGBUILD, "zigbuild"]
+        if rustflags:
+            env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(rustflags)
+        print(f"cargo build tackbox-mdlint -> {out.relative_to(REPO)} ({target})", file=sys.stderr)
+        subprocess.run(
+            [*command, "--locked", "--release", "--target", target, "--target-dir", str(target_dir)],
+            cwd=CRATE_DIR, env=env, check=True, stdout=sys.stderr,
+        )
+    shutil.copy(target_dir / target / "release" / out.name, out)
+
+
+def rust_notices() -> Path:
+    notices = _rustc_path("sysroot") / "share" / "doc" / "rust" / "COPYRIGHT-library.html"
+    if not notices.is_file():
+        raise SystemExit(f"the Rust toolchain has no {notices}; "
+                         "build with the rustup toolchain rust-toolchain.toml pins")
+    return notices
+
+
 def stage_licenses(root: Path, name: str) -> tuple[Path, dict]:
     source = ENGINES_DIR / "licenses" / name
     destination = root / "third_party" / "licenses" / name
     shutil.copytree(source, destination)
+    if name == "rust":
+        shutil.copyfile(rust_notices(), destination / RUST_NOTICES)
     inventory = json.loads((source / "inventory.json").read_text())
     for component in inventory["components"]:
         texts = [component["license_path"], *component.get("additional_license_paths", ())]
@@ -122,6 +194,7 @@ def prepare_thin(key: str, manifest: dict, jar: Path, version: str) -> Path:
     entries: list[dict] = []
     entries.extend(stage_engine_licenses(thin_root, "go"))
     entries.extend(stage_engine_licenses(thin_root, "javalint"))
+    entries.extend(stage_engine_licenses(thin_root, "rust"))
 
     exe_suffix = ".exe" if key == "windows-x86_64" else ""
     goos, goarch = GO_TARGETS[key]
@@ -151,6 +224,18 @@ def prepare_thin(key: str, manifest: dict, jar: Path, version: str) -> Path:
             "license_path": "tackbox/third_party/licenses/go/NOTICE.txt",
         })
 
+    mdlint = thin_root / "bin" / f"tackbox-mdlint{exe_suffix}"
+    build_mdlint(key, mdlint, version)
+    entries.append({
+        "id": "tackbox-mdlint",
+        "kind": "binary",
+        "version": version,
+        "sha256": sha256_file(mdlint),
+        "path": f"tackbox/bin/{mdlint.name}",
+        "license": "MIT AND Apache-2.0 AND BSD-3-Clause AND Unicode-3.0 AND Zlib",
+        "license_path": "tackbox/third_party/licenses/rust/NOTICE.txt",
+    })
+
     # javalint runs on the system `java`; doctor checksums the jar like a binary.
     jar_dest = thin_root / "bin" / "javalint.jar"
     shutil.copyfile(jar, jar_dest)
@@ -177,7 +262,6 @@ def prepare_thin(key: str, manifest: dict, jar: Path, version: str) -> Path:
     # require paths (`../eslint.config.preset.js` etc).
     (thin_root / "rules" / "opengrep").mkdir(parents=True, exist_ok=True)
     (thin_root / "rules" / "js" / "rules").mkdir(parents=True, exist_ok=True)
-    (thin_root / "rules" / "js" / "markdownlint-rules").mkdir(parents=True, exist_ok=True)
 
     for yaml in (REPO / "go" / "cmd" / "erclint-opengrep" / "rules").glob("*.yaml"):
         shutil.copyfile(yaml, thin_root / "rules" / "opengrep" / yaml.name)
@@ -187,11 +271,7 @@ def prepare_thin(key: str, manifest: dict, jar: Path, version: str) -> Path:
     for r in (REPO / "js" / "rules").iterdir():
         if r.is_file():
             shutil.copyfile(r, thin_root / "rules" / "js" / "rules" / r.name)
-    for r in (REPO / "js" / "markdownlint-rules").iterdir():
-        if r.is_file():
-            shutil.copyfile(r, thin_root / "rules" / "js" / "markdownlint-rules" / r.name)
     shutil.copyfile(REPO / "bin" / "tackbox-eslint.js", thin_root / "rules" / "bin" / "tackbox-eslint.js")
-    shutil.copyfile(REPO / "bin" / "tackbox-mdlint.js", thin_root / "rules" / "bin" / "tackbox-mdlint.js")
 
     shutil.copyfile(REPO / "LICENSE", thin_root / "third_party" / "licenses" / "tackbox.LICENSE.txt")
 
@@ -238,10 +318,23 @@ def verify_wheel_payload(wheel: Path, pkg_root: Path, pkg_name: str) -> None:
         )
 
 
+def mark_executable(wheel: Path) -> None:
+    """Windows has no execute bit to pack, and uv reads modes only from Unix entries."""
+    with zipfile.ZipFile(wheel, "a") as zf:
+        for command in NATIVE_COMMANDS:
+            entry = zf.getinfo(f"tackbox/bin/{command}")
+            entry.create_system = 3
+            entry.external_attr = (stat.S_IFREG | 0o755) << 16
+        # Setting the comment makes close() rewrite the central directory, and only that.
+        zf.comment = zf.comment
+
+
 def python_rule_entries(py_dir: Path) -> list[dict]:
     package = py_dir / "tackbox"
     sources = [*sorted((package / "pyrules").glob("*.py")),
-               *(package / name for name in ("rustlint.py", "scopes.py", "unused_markers.py", "gitfiles.py"))]
+               *(package / name for name in (
+                   "sources.py", "scopes.py", "unused_markers.py", "gitfiles.py", "filelint.py", "rustlint.py",
+                   "shelllint.py", "pslint.py", "psparse.py", "psgrammar.py"))]
     entries = [
         {
             "id": source.relative_to(package).as_posix(), "kind": "rules",
@@ -324,6 +417,8 @@ def main() -> int:
             thin_root = prepare_thin(key, manifest, jar, args.version)
             wheel = build_wheel(manifest["platforms"][key]["wheel_plat"], outdir, args.version)
             verify_wheel_payload(wheel, thin_root, "tackbox")
+            if key != "windows-x86_64":
+                mark_executable(wheel)
             print(f"thin wheel: {wheel.name}", file=sys.stderr)
             wheels[key] = str(wheel)
     finally:

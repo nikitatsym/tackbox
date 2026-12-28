@@ -250,25 +250,25 @@ func TestDupOkEmptyReasonDoesNotSuppress(t *testing.T) {
 	}
 }
 
-// D009: a reason under 10 chars is too cheap and does not suppress; a 10-char
-// reason does.
-func TestDupOkShortReasonDoesNotSuppress(t *testing.T) {
-	dir := t.TempDir()
-	a := writeSrc(t, dir, "a.go", 5, []string{"// dup-ok: too short"}) // 9 chars
-	b := writeSrc(t, dir, "b.go", 8, nil)
-	_, n := emitTo(t, dir, mkReport(a, 5, b, 8), true)
-	if n != 2 {
-		t.Fatalf("short-reason dup-ok must not suppress; got %d survivors, want 2", n)
-	}
-}
-
-func TestDupOkTenCharReasonSuppresses(t *testing.T) {
-	dir := t.TempDir()
-	a := writeSrc(t, dir, "a.go", 5, []string{"// dup-ok: shared-css"}) // 10 chars
-	b := writeSrc(t, dir, "b.go", 8, nil)
-	_, n := emitTo(t, dir, mkReport(a, 5, b, 8), true)
-	if n != 1 {
-		t.Fatalf("10-char dup-ok must suppress one endpoint; got %d survivors, want 1", n)
+// D009: a reason under 10 characters, not bytes, is too cheap and does not
+// suppress; a 10-character reason does.
+func TestDupOkReasonLengthCountsCharacters(t *testing.T) {
+	for _, c := range []struct {
+		name, reason string
+		survivors    int
+	}{
+		{"9 ASCII", "too short", 2},
+		{"10 ASCII", "shared-css", 1},
+		{"5 Cyrillic", strings.Repeat("\u0436", 5), 2},
+		{"9 Cyrillic in spaces", "  " + strings.Repeat("\u0436", 9) + "  ", 2},
+		{"10 Cyrillic", strings.Repeat("\u0436", 10), 1},
+	} {
+		dir := t.TempDir()
+		a := writeSrc(t, dir, "a.go", 5, []string{"// dup-ok: " + c.reason})
+		b := writeSrc(t, dir, "b.go", 8, nil)
+		if _, n := emitTo(t, dir, mkReport(a, 5, b, 8), true); n != c.survivors {
+			t.Errorf("%s: got %d survivors, want %d", c.name, n, c.survivors)
+		}
 	}
 }
 

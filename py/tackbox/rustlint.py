@@ -1,15 +1,11 @@
 """Structural Rust checks using the same pinned parser as marker resolution."""
 
-import argparse
-import json
 import re
-import sys
-import traceback
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import scopes
-from .engines import EngineResult, Finding, recorded_failure
+from . import filelint, scopes
+from .engines import Finding
 
 
 _ATTRIBUTE = r"""
@@ -24,11 +20,11 @@ rule:
     any:
       - has: {kind: identifier, matches: target}
       - all:
-          - has: {kind: identifier, regex: '^cfg_attr$'}
+          - has: {kind: identifier, regex: '^(r#)?cfg_attr$'}
           - has:
               stopBy: end
               kind: token_tree
-              follows: {kind: identifier, regex: '^cfg_attr$', stopBy: {matches: non-comment}}
+              follows: {kind: identifier, regex: '^(r#)?cfg_attr$', stopBy: {matches: non-comment}}
               has:
                 kind: identifier
                 matches: target
@@ -118,7 +114,17 @@ rule:
   any:
     - pattern: $VALUE.unwrap_or($DEFAULT)
     - pattern: $VALUE.unwrap_or_default()
+    - pattern: $VALUE.unwrap_or_else(|_| $LITERAL)
+    - pattern: $VALUE.unwrap_or_else(|| $LITERAL)
 constraints:
+  LITERAL:
+    any:
+      - kind: integer_literal
+      - kind: float_literal
+      - kind: boolean_literal
+      - kind: char_literal
+      - kind: string_literal
+      - kind: raw_string_literal
   VALUE:
     any:
       - pattern: $S.parse()
@@ -131,7 +137,7 @@ language: Rust
 message: Iterator silently drops failed items; handle each error or collect the Results
 rule:
   kind: field_identifier
-  regex: '^(filter_map|flat_map)$'
+  regex: '^(filter_map|flat_map|flatten)$'
   inside:
     kind: field_expression
     inside:
@@ -139,6 +145,10 @@ rule:
         - pattern: $ITER.filter_map(Result::ok)
         - pattern: $ITER.filter_map(|$ITEM| $ITEM.ok())
         - pattern: $ITER.flat_map(Result::into_iter)
+        - pattern: $ITER.flat_map(Result::ok)
+        - pattern: $ITER.flat_map(|$ITEM| $ITEM.ok())
+        - pattern: $ITER.map(Result::ok).flatten()
+        - pattern: $ITER.map(|$ITEM| $ITEM.ok()).flatten()
 ---
 id: RS006
 language: Rust
@@ -195,40 +205,5 @@ def _findings(path: str) -> Iterator[Finding]:
             markers.pop(kind, None)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--files-from", type=Path, required=True)
-    parser.add_argument("--machine", action="store_true")
-    args = parser.parse_args()
-    found = False
-    failed: list[EngineResult] = []
-    for path in args.files_from.read_text(encoding="utf-8").splitlines():
-        findings = None
-        with recorded_failure("rustlint", [path], failed):
-            findings = list(_findings(path))
-        if findings is None:
-            continue
-        for finding in findings:
-            if args.machine:
-                print(json.dumps(vars(finding)))
-            elif not finding.suppressed:
-                print(f"{path}:{finding.line}: {finding.rule}: {finding.message}")
-            found |= not finding.suppressed
-        if args.machine:
-            print(json.dumps({"checked": path}))
-    for failure in failed:
-        sys.stderr.write(failure.stderr)
-    return 2 if failed else int(found)
-
-
 if __name__ == "__main__":
-    # The isolated interpreter ignores PYTHONUTF8; the parent decodes both pipes as UTF-8.
-    sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
-    try:
-        _code = main()
-    except Exception as _error:
-        # Python exits 1 on a crash, which here means findings.
-        traceback.print_exc()
-        raise SystemExit(2) from _error
-    sys.exit(_code)
+    filelint.run("rustlint", _findings)

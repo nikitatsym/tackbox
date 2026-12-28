@@ -79,8 +79,26 @@ JAVA_SWALLOW_NESTED = """class Deep {
 }
 """
 
+RS_LOST_ERRORS = """fn cleanup() { let _ = std::fs::remove_file("tmp"); }
+fn numbers(rows: Rows) -> Vec<u32> { rows.flat_map(Result::ok).collect() }
+"""
+
+SH_IGNORED_FAILURE = """#!/usr/bin/env bash
+make deploy || true
+"""
+
+PS_EMPTY_CATCH = """try {
+    Remove-Item build
+} catch {
+}
+"""
+
 # chars=ascii declares the check; the em-dash then trips declared-chars (MD-CHARS).
-MD_NON_ASCII = "<!-- tackbox: chars=ascii -->\n# Title \u2014 dash goes here\n"
+MD_NOTES = (
+    "<!-- tackbox: chars=ascii -->\n# Title \u2014 dash goes here\n\n"
+    "See the [guide](guide.md#missing).\n"
+)
+MD_GUIDE = "# Guide\n"
 
 # The agent hook acts only on a repo with a root dev.py.
 DEV_PY = '"""Fixture dev script."""\n'
@@ -93,7 +111,11 @@ EXPECTED_FINDINGS = frozenset({
     ("JV001", "javasub/Deep.java"),
     ("tackbox/no-swallow-catch", "swallow.js"),
     ("RS001", "discard.rs"),
+    ("RS005", "discard.rs"),
+    ("SH002", "deploy"),
+    ("PS001", "cleanup.ps1"),
     ("MD-CHARS", "notes.md"),
+    ("MD-LINK", "notes.md"),
 })
 
 
@@ -108,11 +130,14 @@ def materialize(root: Path) -> None:
     (root / "pkgb").mkdir()
     (root / "pkgb" / "recover.go").write_text(GO_EXIT_IN_RECOVER)
     (root / "swallow.js").write_text(JS_SWALLOW)
-    (root / "discard.rs").write_text('fn cleanup() { let _ = std::fs::remove_file("tmp"); }\n')
+    (root / "discard.rs").write_text(RS_LOST_ERRORS)
+    (root / "deploy").write_text(SH_IGNORED_FAILURE)
+    (root / "cleanup.ps1").write_text(PS_EMPTY_CATCH)
     (root / "Handler.java").write_text(JAVA_SWALLOW)
     (root / "javasub").mkdir()
     (root / "javasub" / "Deep.java").write_text(JAVA_SWALLOW_NESTED)
-    (root / "notes.md").write_text(MD_NON_ASCII)
+    (root / "notes.md").write_text(MD_NOTES)
+    (root / "guide.md").write_text(MD_GUIDE)
     (root / "dev.py").write_text(DEV_PY)
 
     _git(root, "init", "-q", "-b", "main")

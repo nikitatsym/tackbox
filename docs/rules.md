@@ -1,13 +1,14 @@
 # Cross-language rules
 
 The per-language rule references are [Go](../go/README.md),
-[Java](../java/README.md), [Python](../py/README.md), [Rust](#rust), and
-[JS / TS / Svelte](../js/README.md#rules).
+[Java](../java/README.md), [Python](../py/README.md), [Rust](#rust),
+[shell](#shell), [PowerShell](#powershell),
+[JS / TS / Svelte](../js/README.md#rules), and [Markdown](#markdown).
 
 ## Core policy
 
-Every language applies the same model; [Go](../go/README.md#rules) shows it
-rule by rule with examples.
+[Go](../go/README.md#rules) illustrates the policy below. The language
+references list which checks apply in each language.
 
 - Every failure path (a Go err-branch, a `catch` / `except`) must propagate,
   capture, or carry an explicit `no-report: <reason>` marker.
@@ -57,23 +58,118 @@ Rust checks read `.rs` syntax without building the crate or running Cargo.
   The checks cover `_`, `..`, and simple variable bindings, not specific
   error variants or the behavior of nonempty handlers.
 - **RS003** flags `#[ignore]` and `#[ignore = "..."]`, including inside
-  nested `cfg_attr`. Put the marker above the outer attribute. A `cfg`
-  predicate alone is not a test skip.
+  nested `cfg_attr` or `r#cfg_attr`. Put the marker above the outer attribute.
+  A `cfg` predicate alone is not a test skip.
 - **RS004** flags `.parse().unwrap_or(...)` and `.parse().unwrap_or_default()`,
-  including explicit type arguments or an intervening `.ok()`. Invalid input
-  silently becomes a valid value. Handle the error or propagate it with `?`.
-- **RS005** flags `.filter_map(Result::ok)`, `.filter_map(|x| x.ok())` and
+  including explicit type arguments or an intervening `.ok()`. It also flags
+  parse defaults like `.unwrap_or_else(|_| 0)` and `.ok().unwrap_or_else(|| 0)`
+  when the closure body is a single literal. Handle the error or use `?`.
+- **RS005** flags `.filter_map(Result::ok)`, `.flat_map(Result::ok)`,
+  `.map(Result::ok).flatten()`, their `|x| x.ok()` forms and
   `.flat_map(Result::into_iter)`. Each error silently removes an item.
   Handle each result or use `collect::<Result<Vec<_>, _>>()?` to fail on error.
+  In a multi-line chain, put the marker directly above the `.filter_map`,
+  `.flat_map` or `.flatten` line.
 - **RS006** flags `allow`, `expect` and `coverage(off)` attributes, including
-  crate-level `#![...]` and nested `cfg_attr` forms, and scanner ignores.
-  Put `// check-skip: <reason>` above the outer attribute or directive.
+  crate-level `#![...]` and nested `cfg_attr` or `r#cfg_attr` forms, and scanner
+  ignores. Put `// check-skip: <reason>` above the outer attribute or directive.
 
 For an intentional exception, put `// no-report: <reason>` (RS001, RS002,
 RS005), `// test-skip: <reason>` (RS003) or `// parse-skip: <reason>` (RS004)
 in the standalone line comment block immediately above the reported line
 and [approve the marker](suppression.md).
 These checks do not resolve types, expand macros, or recognize reporters.
+
+## Shell
+
+Shell and PowerShell checks parse scripts without running them. For `.sh`,
+`.bash` and extensionless files, the first line selects the parser:
+
+| Shebang | `.sh` or `.bash` | No extension |
+| --- | --- | --- |
+| None | Bash | Not checked |
+| `bash` | Bash | Bash |
+| `sh` or `dash` | POSIX shell | POSIX shell |
+| `pwsh` | [PowerShell](#powershell) | PowerShell |
+| Other | Not checked | Not checked |
+
+`env` can precede the interpreter, with `-S` or variable assignments.
+
+- **SH001** means **file not checked**. Save as UTF-8 without NUL bytes,
+  check the shebang or rewrite the construct the parser rejects. Even valid
+  Bash may need a rewrite, e.g. `map[a.b]=1` to `map["a.b"]=1`. No marker
+  suppresses SH001. Exclude third-party code [by attributes](suppression.md#generated-and-vendored-code).
+- **SH002** flags a bare `|| true` or `|| :`, not `|| true >log` or
+  `|| echo failed`. Handle the failure or put `# no-report: <reason>` above
+  the start of the command, even when `||` is on a later line.
+- **SH003** flags `# shellcheck disable=...`, including after `then` or `{`.
+  Remove the directive or put `# check-skip: <reason>` above its line.
+
+[Approve each marker](suppression.md). One `check-skip` covers one directive.
+
+## PowerShell
+
+Checks cover `.ps1` and `.psm1` regardless of case or shebang, and
+[the scripts selected by `pwsh`](#shell). No PowerShell installation is
+needed. On [Android](distribution.md#android), run `tackbox fetch` first.
+
+- **PS000** means **file not checked**. Use UTF-8 or BOM-marked UTF-16, with
+  no NUL characters. For a parser limitation, follow the diagnostic:
+  even valid PowerShell may need rewriting, e.g. moving `catch` up to the
+  closing brace of an assigned `try`. No marker suppresses PS000.
+- **PS001** flags a `catch` without statements. Handle or rethrow the error.
+- **PS002** flags a `trap` containing only `continue`. Comments and `;` do
+  not count as statements in either check.
+- **PS003** flags `Diagnostics.CodeAnalysis.SuppressMessage` with or without
+  the `System.` prefix and `Attribute` suffix. Remove the attribute.
+
+For an exception, put `# no-report: <reason>` (PS001, PS002) or
+`# check-skip: <reason>` (PS003) above the `catch`, `trap` or attribute line
+and [approve the marker](suppression.md). Block comments do not count.
+
+## Markdown
+
+`tackbox lint` checks `.md` files with rumdl, without style rules or
+suppressions. Neither `markdownlint-disable` nor a project config changes
+these checks.
+
+- **MD011**: reverse `(text)[url]` to `[text](url)`.
+- **MD042**: supply a link destination.
+- **MD051**: link to an existing anchor in this file. `#top` and line links
+  like `#L2-L4` need no heading.
+- **MD052**: define the label of a `[text][label]` or `[label][]` link or
+  image. A lone `[label]` without a definition can be plain text.
+- **MD-LINK**: use a path relative to the document that stays inside the
+  repository and exists. For a fragment in a target `.md` file, use
+  `#top`, a heading slug or an HTML anchor.
+- **MD-CHARS**: fix the [charset declaration](#declared-charset) or a
+  character outside it.
+
+MD-LINK uses Git's tracked and non-ignored untracked paths, including files
+excluded by attributes. A directory needs an entry under it. Symlinks count
+but are not followed. Paths inside submodules, absolute paths and URLs with
+a scheme are not checked. A scoped run or hook checks outgoing links only;
+run `tackbox lint .` to catch links *to* a changed file. If rumdl and GitHub
+disagree on a heading slug, use an explicit HTML anchor.
+
+### Declared charset
+
+To check characters, start one HTML comment like this in the first five
+physical lines, after any front matter:
+
+```text
+<!-- tackbox: chars=cyrillic,punct -->
+```
+
+ASCII is always allowed. List additional sets separated by commas, or use
+`ascii` alone to require ASCII. `cyrillic` adds U+0400-U+04FF; `punct` adds
+en and em dashes, guillemets, ellipsis, curly and low quotes, and NBSP.
+The check includes front matter, comments and code. Front matter counts
+toward the five lines.
+
+Without a declaration there is no character check. A late or repeated
+declaration, or an empty, unknown or repeated set, produces MD-CHARS instead
+of checking the text. A declaration needs no approval.
 
 ## Duplication (DUP001, DUP002, DUP003)
 

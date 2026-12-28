@@ -35,7 +35,7 @@ from collections import Counter
 from pathlib import Path
 from typing import TextIO
 
-from . import proc
+from . import proc, sources
 from .engines import EngineSpec, active_engines, lintable
 from .gitfiles import collect_snapshot, git, resolve_attributes
 from .reporters import FILENAME as REPORTERS_FILE
@@ -148,7 +148,7 @@ def _scan_tree(
     snapshot = collect_snapshot(root)
     entries: list[dict] = []
     for rel in snapshot.included:
-        if not lintable(rel, engines):
+        if not lintable(rel, engines, sources.file_language(root, rel)):
             continue
         content = _read_worktree(root, rel)
         if content is not None:
@@ -188,12 +188,15 @@ def _rev_identities(
     excluded_files = set(rev_excluded)
     entries: list[dict] = []
     for rel in paths:
-        if rel in excluded_files or not lintable(rel, engines):
+        if rel in excluded_files:
             continue
-        content = _git_show(root, rev, rel)
+        if not sources.reads_head(rel) and not lintable(rel, engines, sources.language(rel, b"")):
+            continue
+        raw = _git_show(root, rev, rel)
+        content = _decode(rel, raw) if lintable(rel, engines, sources.language(rel, raw)) else None
         if content is not None:
             entries += _scan_content(rel, content, verbs, marker_re, 0)
-    rep = _git_show(root, rev, REPORTERS_FILE) if REPORTERS_FILE in paths else None
+    rep = _decode(REPORTERS_FILE, _git_show(root, rev, REPORTERS_FILE)) if REPORTERS_FILE in paths else None
     if rep is not None:
         entries += _reporter_entries(rep, 0)
     for rel in sorted(rev_excluded):
@@ -369,9 +372,8 @@ def _ls_tree(root: Path, rev: str) -> tuple[list[str], str | None]:
     return [path for meta, _tab, path in entries if " blob " in meta], None
 
 
-def _git_show(root: Path, rev: str, rel: str) -> str | None:
-    """Return None for binary files; a missing blob is an error."""
-    return _decode(git(root, "show", f"{rev}:{rel}").stdout)
+def _git_show(root: Path, rev: str, rel: str) -> bytes:
+    return git(root, "show", f"{rev}:{rel}").stdout
 
 
 def _read_worktree(root: Path, rel: str) -> str | None:
@@ -380,13 +382,11 @@ def _read_worktree(root: Path, rel: str) -> str | None:
     p = root / rel
     if not p.is_file():
         return None
-    return _decode(p.read_bytes())
+    return _decode(rel, p.read_bytes())
 
 
-def _decode(data: bytes) -> str | None:
-    if b"\x00" in data:
-        return None
-    return proc.decode(data)
+def _decode(rel: str, data: bytes) -> str | None:
+    return sources.decode(data, sources.language(rel, data))
 
 
 def _ext(path: str) -> str:

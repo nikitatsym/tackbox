@@ -1,10 +1,7 @@
-"""Resolve suppression markers to named-scope addresses via ast-grep.
+"""Resolve suppression markers to named-scope addresses.
 
-The outline engine (D015): ast-grep (`ast-grep`, pinned) parses each
-marker-bearing file, we assemble the enclosing scope chain in Python by byte
-range containment, and serialize it to the identity schema (D014). The engine
-is behind this module's contract - `resolve_file` returns addresses, callers
-never see ast-grep. Swapping the engine is a local change.
+Shell and PowerShell reuse their lint parsers; ast-grep supplies the other
+outlines (D015). All byte offsets refer to the decoded text encoded as UTF-8.
 
 Identity schema (D014), in one place:
 - scope of a marker = innermost scope whose byte span contains the marker start;
@@ -22,10 +19,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import engines, proc
+from . import engines, proc, psparse, shelllint, sources
 from .store import EnginesStoreError
 
 
@@ -38,7 +37,7 @@ def ast_grep_exe() -> str:
 
 
 class ScopesError(RuntimeError):
-    """ast-grep could not be run (absent binary, crash) - a CLI infra error."""
+    """A parser could not be run (absent binary, crash) - a CLI infra error."""
 
 
 @dataclass(frozen=True)
@@ -459,15 +458,39 @@ def _resolve_code(content: str, lang: str, marker_re: re.Pattern[str]) -> _Sub:
             if vspan in anon_spans and vspan not in obj_spans:
                 anon_spans[vspan].base = escape_segment(_mv(lift, "NAME")["text"])
 
+    comments = (sources.Comment(_bspan(c)[0], c["range"]["start"]["line"] + 1, c["text"])
+                for c in by_rule.get("comment", []))
+    return _addressed(scopes, comments, marker_re)
+
+
+def _addressed(scopes: list[_Scope], comments: Iterable[sources.Comment], marker_re: re.Pattern[str]) -> _Sub:
     serialized = _apply_ordinals(scopes)
     sub = _Sub()
-    for c in by_rule.get("comment", []):
-        cstart = _bspan(c)[0]
-        cline = c["range"]["start"]["line"] + 1
-        chain = _chain_for(cstart, scopes, serialized)
-        for text, byte, line in _markers_in(c["text"], cstart, cline, marker_re):
+    for comment in comments:
+        chain = _chain_for(comment.start, scopes, serialized)
+        for text, byte, line in _markers_in(comment.text, comment.start, comment.line, marker_re):
             sub.markers.append((chain, text, line, byte))
     return sub
+
+
+# -- shell and PowerShell (outlines from their own analyzers) --------------
+
+
+def _resolve_script(raw: bytes, content: str, language: str, marker_re: re.Pattern[str]) -> _Sub:
+    data = content.encode("utf-8")
+    try:
+        outline = (psparse.outline(raw) if language == sources.POWERSHELL
+                   else shelllint.outline(engines.erclint_exe(), data, language))
+    except (EnginesStoreError, shelllint.ShellLintError, OSError, subprocess.CalledProcessError) as e:
+        raise ScopesError(f"cannot parse {language} source: {e}") from e
+    if not isinstance(outline, sources.Outline):
+        return _Sub(unresolvable=True)
+    scopes = [
+        _Scope(scope.start, scope.end, escape_segment(scope.name) if scope.name is not None
+               else _anon_hash(data[scope.start:scope.end].decode("utf-8")))
+        for scope in outline.scopes
+    ]
+    return _addressed(scopes, outline.comments, marker_re)
 
 
 # -- markdown (outline by a level stack, not containment) ------------------
@@ -656,14 +679,15 @@ def resolve_file(root: Path, rel: str, marker_re: re.Pattern[str]) -> FileResult
 
 def resolve_content(rel: str, raw: bytes, marker_re: re.Pattern[str]) -> FileResult:
     """Resolve a worktree or revision's bytes with the same scope identity."""
-    lang = language_for(rel)
-    if lang is None:
+    script = sources.language(rel, raw)
+    lang = script or language_for(rel)
+    content = sources.decode(raw, script)
+    if lang is None or content is None:  # binary: no marker text to resolve
         return FileResult()
-    if b"\x00" in raw:
-        return FileResult()  # binary: no marker text to resolve
-    content = raw.decode("utf-8", errors="replace")
 
-    if lang == "markdown":
+    if script is not None:
+        sub = _resolve_script(raw, content, script, marker_re)
+    elif lang == "markdown":
         sub = _resolve_markdown(content, marker_re)
     elif lang == "svelte":
         sub = _resolve_svelte(raw, marker_re)
@@ -684,6 +708,5 @@ def has_marker_text(root: Path, rel: str, marker_re: re.Pattern[str]) -> bool:
     if not path.is_file():
         return False
     raw = path.read_bytes()
-    if b"\x00" in raw:
-        return False
-    return bool(marker_re.search(raw.decode("utf-8", errors="replace")))
+    text = sources.decode(raw, sources.language(rel, raw))
+    return text is not None and marker_re.search(text) is not None

@@ -91,4 +91,4 @@ def test_test_jobs_leave_npm_and_opengrep_to_dev_py(workflow, job_name, check_co
         for step in job.get("steps") or []
         if isinstance(step, dict) and "run" in step
     ]
-    assert run_steps == [check_command]
+    assert run_steps == ["rustup toolchain install --no-self-update", check_command]

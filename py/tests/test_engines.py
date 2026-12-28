@@ -13,18 +13,20 @@ import os
 import re
 import shutil
 import tarfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from _upstream import fake_tool, serve, sha256
 
 import tackbox.engines as engines
-from tackbox import store
+from tackbox import sources, store
 from tackbox.engines import (
     DEV_ENGINES,
     HERMETIC_ENGINES,
     EngineSpec,
-    dispatch,
     normalize_exit_code,
     parse_erclint_findings,
 )
@@ -60,6 +62,40 @@ def test_normalize_signal_maps_to_128_plus_sig():
 
 
 # -- dispatch --------------------------------------------------------------
+
+
+def dispatch(files: list[str], specs: list[EngineSpec], root: Path = REPO):
+    failed: list[engines.EngineResult] = []
+    plan = engines.dispatch(files, specs, root, failed)
+    assert failed == []
+    return plan
+
+
+def test_dispatch_routes_scripts_by_their_first_line(tmp_path):
+    for name, first in {"deploy": "#!/bin/bash", "strict.sh": "#!/bin/sh", "tool": "#!/usr/bin/env python3",
+                        "admin": "#!/usr/bin/env pwsh", "setup.PS1": "", "NOTES": "plain text"}.items():
+        (tmp_path / name).write_text(first + "\n")
+    names = sorted(path.name for path in tmp_path.iterdir())
+    for registry in (DEV_ENGINES, HERMETIC_ENGINES):
+        plan = {spec.id: args for spec, args in dispatch(names, registry, tmp_path)}
+        assert plan == {"shelllint": ["deploy", "strict.sh"], "pslint": ["admin", "setup.PS1"]}
+
+
+def test_a_file_whose_language_cannot_be_read_fails_alone(tmp_path, monkeypatch):
+    read = sources.file_language
+
+    def locked(root, rel):
+        if rel == "locked":
+            raise PermissionError(13, "Permission denied", str(root / rel))
+        return read(root, rel)
+
+    monkeypatch.setattr(sources, "file_language", locked)
+    failed: list[engines.EngineResult] = []
+    plan = engines.dispatch(["a.sh", "b.py", "locked"], DEV_ENGINES, tmp_path, failed)
+    assert {args[0] for _spec, args in plan} == {"a.sh", "b.py"}
+    [failure] = failed
+    assert failure.exit_code == 2 and "Permission denied" in failure.stderr
+    assert failure.runs()[0].scope == "locked"
 
 
 def test_dispatch_by_extension_only_matching_engines_run():
@@ -252,6 +288,8 @@ def test_dev_engines_registry_order_locked():
         "tackbox-mdlint",
         "pyrules",
         "rustlint",
+        "pslint",
+        "shelllint",
     ]
 
 
@@ -363,6 +401,39 @@ def test_mdlint_is_non_cacheable_and_wants_link_targets():
         md = next(e for e in registry if e.id == "tackbox-mdlint")
         assert md.cacheable is False
         assert md.wants_link_targets is True
+
+
+# -- dev builds ------------------------------------------------------------
+
+
+def test_engines_that_share_a_binary_build_it_once(tmp_path, monkeypatch):
+    builds = []
+    together = threading.Barrier(2)
+
+    def build(argv, **_kwargs):
+        builds.append(argv)
+        time.sleep(0.05)
+
+    def request(_index):
+        together.wait()
+        return engines._built_go_binary(tmp_path, "erclint")
+
+    monkeypatch.setattr(engines.subprocess, "run", build)
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(request, range(2))
+    assert first == second and len(builds) == 1
+    engines._built_go_binary(tmp_path, "tackbox-jscpd")
+    assert len(builds) == 2
+
+
+def test_a_failed_build_is_not_taken_for_a_built_binary(tmp_path, monkeypatch):
+    def fail(argv, **_kwargs):
+        raise engines.subprocess.CalledProcessError(1, argv)
+
+    monkeypatch.setattr(engines.subprocess, "run", fail)
+    for _attempt in range(2):
+        with pytest.raises(engines.subprocess.CalledProcessError):
+            engines._built_go_binary(tmp_path, "erclint")
 
 
 # -- tool resolution: store, system node, opt-in -----------------------------
@@ -588,8 +659,8 @@ def test_fetch_from_a_checkout_fetches_each_engine_its_manifest_pins(isolated, m
     monkeypatch.setitem(engines._tools, "npm-packages", packages)
     assert not engines.is_hermetic()
     fetched = engines.fetch_all()
-    runtime = "ast-grep" if store.platform_key() == "android-aarch64" else "node"
-    assert sorted(requested) == sorted(["opengrep", "jscpd", runtime])
+    own = ["ast-grep", "tree-sitter-pwsh"] if store.platform_key() == "android-aarch64" else ["node"]
+    assert sorted(requested) == sorted(["opengrep", "jscpd", *own])
     assert [tool.name for tool in fetched] == [*requested, "npm-packages"]
 
 
@@ -623,11 +694,11 @@ def test_a_failed_tool_is_resolved_once_for_every_engine_and_pass(monkeypatch):
 
     monkeypatch.setattr(engines, "_resolve", offline)
     shared = [EngineSpec(id_, frozenset({".js"}), lambda *_: [id_], tools=("npm-packages",))
-              for id_ in ("tackbox-eslint", "tackbox-mdlint")]
+              for id_ in ("first", "second")]
     for _pass in range(2):
         failed = []
         assert engines.prepare_tools([(spec, ["a.js"]) for spec in shared], failed) == []
-        assert [(r.engine_id, r.exit_code) for r in failed] == [("tackbox-eslint", 2), ("tackbox-mdlint", 2)]
+        assert [(r.engine_id, r.exit_code) for r in failed] == [("first", 2), ("second", 2)]
         assert all("cannot reach the npm registry" in r.stderr for r in failed)
     assert attempts == ["npm-packages"]
 
@@ -638,16 +709,29 @@ def test_a_failed_tool_is_resolved_once_for_every_engine_and_pass(monkeypatch):
 
 @pytest.mark.parametrize("manifest", [None, "[]", "{}", "not json"])
 def test_the_dev_banner_builds_nothing_and_survives_a_broken_checkout(monkeypatch, tmp_path, manifest):
-    def build(_root, name):
-        raise AssertionError(f"the banner built {name}")
+    def build(binary, *_args):
+        raise AssertionError(f"the banner built {binary}")
 
     if manifest is not None:
         (tmp_path / "node_modules/eslint").mkdir(parents=True)
         (tmp_path / "node_modules/eslint/package.json").write_text(manifest)
-    monkeypatch.setattr(engines, "_built_go_binary", build)
+        (tmp_path / "markdown").mkdir()
+        (tmp_path / "markdown/Cargo.lock").write_text(manifest)
+    monkeypatch.setattr(engines, "_build_once", build)
     monkeypatch.setenv("PATH", str(tmp_path))
     versions = engines.resolve_dev_versions(tmp_path)
-    assert (versions["erclint"], versions["node"], versions["eslint"]) == ("dev", "?", "?")
+    assert (versions["erclint"], versions["node"], versions["eslint"], versions["rumdl"]) == ("dev", "?", "?", "?")
+
+
+def test_the_banner_names_the_locked_rumdl(monkeypatch, tmp_path):
+    lock = (REPO / "markdown/Cargo.lock").read_text(encoding="utf-8")
+    locked = re.search(r'name = "rumdl"\nversion = "([^"]+)"', lock)[1]
+    assert engines.resolve_dev_versions(REPO)["rumdl"] == locked
+    (tmp_path / "engines.json").write_text(json.dumps({"tools": {}, "engines": [
+        {"id": "tackbox-mdlint", "version": "9.9.9"}, {"id": "rust-dependency/rumdl", "version": locked}]}))
+    monkeypatch.setattr(engines, "_TACKBOX_PKG_ROOT", tmp_path)
+    monkeypatch.setattr(engines, "is_hermetic", lambda: True)
+    assert engines.resolve_hermetic_versions()["rumdl"] == locked
 
 
 @pytest.mark.parametrize("damaged", ["engines.json", "vendor/package-lock.json"])
@@ -659,7 +743,7 @@ def test_the_wheel_banner_survives_a_broken_install(monkeypatch, tmp_path, damag
     monkeypatch.setattr(engines, "_TACKBOX_PKG_ROOT", tmp_path)
     monkeypatch.setattr(engines, "is_hermetic", lambda: True)
     versions = engines.resolve_hermetic_versions()
-    lost = {"engines", "erclint", "opengrep", "node"} if damaged == "engines.json" else {"eslint", "markdownlint"}
+    lost = {"engines", "erclint", "opengrep", "node", "rumdl"} if damaged == "engines.json" else {"eslint"}
     assert {name for name, version in versions.items() if version == "?"} >= lost
     assert ("sha256:abc" in versions.values()) is (damaged != "engines.json")
 

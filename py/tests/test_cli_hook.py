@@ -590,7 +590,7 @@ def test_pre_manifest_edit_is_refused_toward_write(tmp_path):
     )
     reason = _deny(r)
     assert ".tackbox/approvals takes only a complete new text" in reason
-    assert "replace it with Write" in reason
+    assert "replace it with Write" in reason and "tackbox_approve" not in reason
 
 
 def test_pre_write_without_content_is_refused_not_an_empty_file(tmp_path):
@@ -942,8 +942,8 @@ def test_lintable_normalizes_backslash_paths():
     # Windows-shape sanity (D012): a backslash hook path meets the same
     # forward-slash path filters git output uses; git-side paths stay '/'.
     eng = active_engines()
-    assert lintable("go\\analyzers\\x\\testdata\\src\\x\\x.go", eng) is False
-    assert lintable("app\\svc.py", eng) is True
+    assert lintable("go\\analyzers\\x\\testdata\\src\\x\\x.go", eng, None) is False
+    assert lintable("app\\svc.py", eng, None) is True
 
 
 # -- PreToolUse: .gitattributes exclusion-line arm

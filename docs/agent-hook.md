@@ -27,9 +27,9 @@ import to silence the finding.
   Writes and pure deletions lint the whole file. A linter that fails, or
   cannot start because its engine or toolchain is unavailable, does not stop
   the others; it is reported next to any finding or debt, never hidden by it.
-  The same holds for each Go module of a multi-module repository. A
-  JavaScript, TypeScript, or Svelte file that does not parse is a finding even
-  when the parser stops outside the added lines: no rule has checked the file.
+  The same holds for each Go module of a multi-module repository. A parse
+  failure in Python, JS, TS, Svelte, shell or PowerShell is reported even
+  outside the added lines: the parser could not check the file.
   A post event that cannot be verified reports three facts: the mutation may
   already have landed, why verification did not complete, and that the
   mutation must not be repeated before `dev.py check`. OMP appends that
@@ -43,12 +43,11 @@ import to silence the finding.
   non-exclusion `.gitattributes` lines; one call that adds several gated lines
   draws one all-or-nothing ask.
 - **Gate files** (`.tackbox/approvals`, `.tackbox/reporters`, any
-  `.gitattributes`, in any letter case, also through a symlink) change only by
-  a full new text (a write, an added file), compared with the current file
-  before it lands: trimmed lines beyond the file's own occurrences are added.
-  The ask shows them as written, with the file's repository path. Any other
-  edit of a gate file, and deleting or moving one, is refused before it runs,
-  with the rest of its call; the reason names the host's remedy.
+  `.gitattributes`, in any letter case, also through a symlink) require a
+  full replacement or a new file. The hook compares trimmed lines by count
+  and shows the additions as written, with the repository path. A partial
+  edit, deletion or move blocks the whole call. OMP also lets an agent
+  [ask for one marker](#asking-for-one-marker) without sending the manifest.
 - **Bash and eval** name no file, so the hook reads their text before they
   run: a hint on literal names, not a security boundary. A gate name counts
   as a whole path component in any letter case: `.tackbox/approvals`,
@@ -98,7 +97,7 @@ import to silence the finding.
   files written by tools a host adapter does not enumerate. `dev.py check` and
   CI judge the resulting tree: they check that markers and manifest lines
   agree, not that the owner approved them. Only the ask before a file-tool
-  edit shows the owner a gate change.
+  edit and OMP's request for one marker show the owner a gate change.
 - An unclassifiable file mutation or a failed policy dependency blocks
   before it can run; it is never weakened into an approval prompt.
   Session approvals debt also blocks an edit if any target in that repository
@@ -221,15 +220,13 @@ supports that OMP.
   An edit in which OMP's parser finds no file is blocked with that reason, to
   fix the edit input.
 - A `write` of a gate file that adds gated lines, an edit of an excluded file,
-  and a root `dev.py` removal ask once before the call runs. The dialog has no
-  tackbox timeout; only Yes runs the call. A host without a dialog, and a
-  declined or dismissed dialog, block with a reason saying which. A session
-  without a UI (headless, subagent) blocks too: the main agent or the owner
-  must make that change. A gate-file `write` whose text OMP would strip of line
-  prefixes (`12:`, a `[path#TAG]` header) is refused instead: re-read the file
-  raw and send its clean text; a header with a malformed tag (`[f#XY]`) is not
-  recognized, though OMP's hashline mode strips it too. Format-on-write and
-  ACP client rewrites happen after the ask and are not simulated.
+  and a root `dev.py` removal ask once before the call runs. The dialog starts
+  on No and has no tackbox timeout. Only Yes runs the call. Without a UI or a
+  confirmation dialog the call is blocked, including in subagents. A gate-file
+  `write` is also blocked if OMP would strip line prefixes (`12:`, a `[path#TAG]`
+  header): read the file raw and send its clean text. The hook misses malformed
+  tags (`[f#XY]`) that OMP's hashline mode also strips. Format-on-write and ACP
+  client rewrites happen after the ask and are not simulated.
 - Post-edit lint covers the lines the edit added, from the before and after
   text OMP reports. Where OMP keeps no such text (files over 32,768
   characters, some multi-file results), the whole file is linted.
@@ -260,3 +257,28 @@ supports that OMP.
   host's error and skips targeted lint; run `dev.py check`. A write that
   failed midway, where some files may have landed, is an unverified post
   event.
+
+### Asking for one marker
+
+After writing a marker, call `tackbox_approve` with the source `path` and
+1-based `line`. Do not ask in chat first. The main session shows the owner
+who asked (including a subagent), the worktree, nearby code, the suppressed
+finding and the proposed manifest line. A completed check may have no verdict;
+the question says so. No question opens if the check fails, the file is
+excluded, the marker is missing, unused or already covered, or the main
+session has no UI.
+
+- **Approve** adds one line to `.tackbox/approvals`. `commit.draft()` attributes
+  it to the requester; nothing is committed. A change to the marked file or the
+  count of matching approvals invalidates the answer. Identical markers in one
+  scope share a count, so the question shows every occurrence.
+- **Deny** or dismissal leaves the manifest unchanged but the marker in place.
+  Fix the code and remove the marker. [Session debt](#session-and-gates) blocks
+  unrelated edits in the worktree until the new marker is approved or removed.
+
+In OMP's terminal, **Enter can approve** with an empty field or after selecting
+Approve with the arrow keys. Typing a message and pressing Enter instead can
+deny the request while the main agent is busy or leave it open when idle.
+With `tools.approvalKeys: strict`, Enter is disabled in this window. Use
+Ctrl+Q to approve or Escape to deny.
+To remove lines or approve several at once, use `write` as above.

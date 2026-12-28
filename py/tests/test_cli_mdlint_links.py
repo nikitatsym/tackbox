@@ -2,7 +2,7 @@
 
 Two levels:
 - `collect_link_targets` inventory composition against a real git tree (the
-  gitignored / untracked / symlink / gitlink distinctions the JS rule trusts).
+  gitignored / untracked / symlink / gitlink distinctions the link rule trusts).
 - the full `python -m tackbox.cli lint .` pipeline, proving a link to a
   gitignored file is a finding and - the cache-regression guard - that a warm
   cache never hides a target whose heading was renamed or which was deleted
@@ -118,3 +118,43 @@ def test_warm_cache_still_catches_deleted_target(tmp_path):
     second = run_lint(tmp_path, cache_home)
     assert second.returncode == 1, second.stdout + second.stderr
     assert "does not exist" in second.stdout
+
+
+def test_a_scoped_warm_run_reads_a_changed_target_outside_the_scope(tmp_path):
+    init_repo(tmp_path)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/a.md").write_text("# a\n\n[jump](../b.md#target-heading)\n")
+    (tmp_path / "b.md").write_text("# Target Heading\n")
+    commit_all(tmp_path)
+    cache_home = tmp_path / "cache"
+    warm = run_lint(tmp_path, cache_home, scope="docs")
+    assert warm.returncode == 0, warm.stdout + warm.stderr
+    (tmp_path / "b.md").write_text("# Other Heading!\n")
+    second = run_lint(tmp_path, cache_home, scope="docs")
+    assert second.returncode == 1 and "fragment not found" in second.stdout, second.stdout + second.stderr
+
+
+def test_an_attribute_excluded_target_still_needs_the_anchor(tmp_path):
+    init_repo(tmp_path)
+    (tmp_path / ".gitattributes").write_text("gen.md linguist-generated\n")
+    (tmp_path / "gen.md").write_text("# Real\n\n[broken](absent.md)\n")
+    (tmp_path / "a.md").write_text("# a\n\n[ok](gen.md#real)\n\n[bad](gen.md#gone)\n")
+    commit_all(tmp_path)
+    result = run_lint(tmp_path, tmp_path / "cache")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "a.md:5" in result.stdout and "fragment not found" in result.stdout
+    assert "a.md:3" not in result.stdout and "gen.md:" not in result.stdout
+
+
+def test_markdown_facts_are_stored_only_when_caching(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    init_repo(root)
+    (root / "a.md").write_text("# a\n")
+    commit_all(root)
+    cache_home = tmp_path / "cache"
+    assert run_lint(root, cache_home, "--no-cache").returncode == 0
+    assert not cache_home.exists()
+    assert run_lint(root, cache_home).returncode == 0
+    [own] = cache_home.glob("*/*/tackbox-mdlint")
+    assert any(own.iterdir())

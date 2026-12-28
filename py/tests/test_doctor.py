@@ -30,7 +30,7 @@ def test_dev_mode_summary_and_exit_zero():
     text = out.getvalue()
     assert rc == 0
     lines = text.strip().splitlines()
-    assert lines[-1].startswith("doctor: 11 checks, 0 failed")
+    assert lines[-1].startswith("doctor: 12 checks, 0 failed")
     ids = {ln.split(" ", 2)[1].rstrip(":") for ln in lines[:-1]}
     assert ids == {
         "platform",
@@ -38,6 +38,7 @@ def test_dev_mode_summary_and_exit_zero():
         "jscpd",
         "node",
         "npm-packages",
+        "tree-sitter-pwsh",
         "payload-checksums",
         "binaries-start",
         "git-in-path",
@@ -54,7 +55,7 @@ def test_dev_mode_skips_payload_and_binaries():
         out = io.StringIO()
         doctor.run(out)
     text = out.getvalue()
-    for name in ("opengrep", "jscpd", "node", "npm-packages", "payload-checksums"):
+    for name in ("opengrep", "jscpd", "node", "npm-packages", "tree-sitter-pwsh", "payload-checksums"):
         assert f"ok {name}: skipped (dev mode)" in text
     assert "ok binaries-start: skipped (dev mode)" in text
 
@@ -82,7 +83,8 @@ def _setup_hermetic(tmp_path, monkeypatch, pkg, engines_json) -> dict[str, engin
         entry = _store_entry(name, {"source_url": f"https://example.invalid/{name}"})
         path = entry / "node_modules" if name == "npm-packages" else entry / engines_mod.exe_name(name)
         tools[name] = engines_mod.Tool(name, path, "1.0.0", "store", entry)
-    (pkg / "engines.json").write_text(json.dumps({"tools": {}, "engines": [], **engines_json}))
+    (pkg / "engines.json").write_text(json.dumps(
+        {"platform": store.platform_key(), "tools": {}, "engines": [], **engines_json}))
     real = engines_mod.tool
     monkeypatch.setattr(engines_mod, "_TACKBOX_PKG_ROOT", pkg)
     monkeypatch.setattr(engines_mod, "is_hermetic", lambda: True)
@@ -108,7 +110,7 @@ def test_hermetic_platform_mismatch_flags_check(tmp_path, monkeypatch):
     assert "fail platform:" in text
     assert f"wheel built for {_foreign_platform_key()}" in text
     assert "ok opengrep: 1.0.0 at " in text and "(from https://example.invalid/opengrep)" in text
-    assert "doctor: 11 checks, " in text
+    assert "doctor: 12 checks, " in text
 
 
 def test_hermetic_payload_mismatch_flags_check(tmp_path, monkeypatch):
@@ -166,8 +168,8 @@ def test_doctor_command_names_a_missing_lockfile(tmp_path, monkeypatch, capsys):
     assert cli._dispatch(["doctor"]) == 1
     out, err = capsys.readouterr()
     assert "fail payload-checksums: missing tackbox/vendor/package-lock.json" in out
-    assert "doctor: 11 checks, " in out
-    assert " eslint=? markdownlint=?" in err
+    assert "doctor: 12 checks, " in out
+    assert " eslint=? rumdl=?" in err
 
 
 def _commit_one_file(tmp_path: Path, name: str, content: str) -> None:
@@ -280,7 +282,7 @@ def test_unlisted_sources_fail_the_toolchain_checks_beside_the_others(tmp_path, 
         assert doctor.run(out) == 1
     for check in ("go-toolchain", "java-toolchain"):
         assert f"fail {check}: cannot list the source files: check-attr exploded" in out.getvalue()
-    assert "doctor: 11 checks, 2 failed" in out.getvalue()
+    assert "doctor: 12 checks, 2 failed" in out.getvalue()
 
 
 @pytest.mark.parametrize("git_file", ["gitdir: ../gone\n", "garbage\n"])
@@ -507,7 +509,7 @@ def test_doctor_runs_every_check_when_an_opted_in_tool_is_missing(tmp_path, monk
     assert rc == 1
     assert " opengrep=unresolved " in err
     assert f"fail opengrep: {missing}" in out
-    assert "doctor: 11 checks, " in out
+    assert "doctor: 12 checks, " in out
 
 
 @pytest.mark.parametrize("origin,version,detail", [
@@ -585,8 +587,6 @@ def test_attributes_section_absent_when_no_condition(tmp_path, monkeypatch):
 
 
 def test_doctor_exit0_with_oddities_and_count_unaffected(tmp_path, monkeypatch):
-    # The informational lines never affect the exit code or the N-checks tally: a
-    # run with all four oddities present is still exit 0 with the pinned 11 checks.
     _needs_git()
     _attr_conditions_repo(tmp_path)
     monkeypatch.chdir(tmp_path)
@@ -595,7 +595,7 @@ def test_doctor_exit0_with_oddities_and_count_unaffected(tmp_path, monkeypatch):
         rc = doctor.run(out)
     text = out.getvalue()
     assert rc == 0, text
-    assert "doctor: 11 checks, 0 failed" in text
+    assert "doctor: 12 checks, 0 failed" in text
     assert "attributes: local divergence conditions (informational, not a check):" in text
     assert "vendor/.gitattributes (skip-worktree)" in text
 

@@ -67,7 +67,7 @@ It lists:
 ## Scope and detection
 
 The scan covers the same lintable source set the linter would scan (the
-D012 predicate: extension match plus each engine's path filter, so a Go
+D012 predicate: file type plus each engine's path filter, so a Go
 `testdata/` file is out) minus the attribute-excluded files, plus the root
 `.tackbox/reporters` (every non-empty line is one declaration - the file has
 no comment syntax). An attribute-excluded file's own markers are dead, so it

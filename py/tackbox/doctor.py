@@ -21,13 +21,13 @@ from pathlib import Path
 from typing import TextIO
 
 from . import engines as engines_mod
-from . import proc, store
+from . import proc, psgrammar, store
 from .gitfiles import GitError, collect_snapshot, find_worktree
 from .hashing import sha256_file, sha256_tree
 from .source_set import EXCLUSION_ATTRIBUTES, Snapshot
 
-# The third-party engines a hermetic run resolves, fetching each on absence.
-_STORE_TOOLS = ("opengrep", "jscpd", "node", "npm-packages")
+_STORE_TOOLS = ("opengrep", "jscpd", "node", "npm-packages", psgrammar.NAME)
+_OWN_BINARIES = ("erclint", "erclint-opengrep", "tackbox-mdlint")
 
 
 @dataclass(frozen=True)
@@ -252,18 +252,18 @@ def _check_platform() -> CheckResult:
 
 
 def _check_store(name: str) -> CheckResult:
-    """Where one engine comes from, and that its store entry still holds the tree
-    it was installed with; for the npm packages, that the selected Node.js
-    resolves the modules the wrappers load. Resolving fetches an absent entry, so
-    a fresh install (and the fresh-runner canary) heals instead of failing on a
-    cold store."""
+    # An empty store is normal on first use; a modified entry is not.
     if not engines_mod.is_hermetic():
         return CheckResult(name, True, "skipped (dev mode)")
     try:
+        if name == psgrammar.NAME:
+            psgrammar.build()
         tool = engines_mod.tool(name)
         problem = store.verify(tool.entry) if tool.entry is not None else None
         if problem is None and name == "npm-packages":
             problem = _unresolved_modules(tool)
+        if problem is None and name == psgrammar.NAME:
+            problem = _parser_problem(tool)
         detail = problem or _provenance(tool)
     except (OSError, engines_mod.EnginesStoreError) as e:
         # no-report: doctor reports the store error via CheckResult (no short-circuit)
@@ -280,11 +280,20 @@ def _unresolved_modules(packages: engines_mod.Tool) -> str | None:
             f"remove {packages.entry} to install them again")
 
 
+def _parser_problem(parser: engines_mod.Tool) -> str | None:
+    psgrammar.load()
+    if parser.version == psgrammar.VERSION:
+        return None
+    return f"version {parser.version} != pinned {psgrammar.VERSION} ({parser.path})"
+
+
 def _provenance(tool: engines_mod.Tool) -> str:
     if tool.name == "npm-packages":
         return f"the pinned lockfile's packages at {tool.path} (npm ci)"
     if tool.origin == "store":
         return f"{tool.version} at {tool.path} (from {store.record(tool.entry)['recipe']['source_url']})"
+    if tool.origin == "python":
+        return f"{tool.version} at {tool.path} (installed with tackbox)"
     if tool.origin == "system":
         return f"{tool.version} at {tool.path} (system, fits {engines_mod.NODE_RANGE})"
     if tool.name == "ast-grep":
@@ -354,11 +363,11 @@ def _check_binaries_start() -> CheckResult:
             "binaries-start", True, "skipped (dev mode)"
         )
     tackbox_bin = engines_mod._TACKBOX_PKG_ROOT / "bin"
-    names = ["erclint", "erclint-opengrep", "opengrep", "node", "jscpd"]
+    names = [*_OWN_BINARIES, "opengrep", "node", "jscpd"]
     failures: list[str] = []
     for name in names:
         try:
-            if name.startswith("erclint"):
+            if name in _OWN_BINARIES:
                 exe = tackbox_bin / engines_mod.exe_name(name)
             else:
                 exe = engines_mod.tool(name).path

@@ -41,8 +41,8 @@ the error into a terminal exit (err=err)
 ```
 
 One command brings the whole stack across Go, Python, Java, Rust, JS, TS,
-Svelte, and Markdown - no `go install`, no `npm i`, no external
-`opengrep`:
+Svelte, shell, PowerShell, and Markdown - no `go install`, no `npm i`, no
+external `opengrep`:
 
 ```bash
 uvx tackbox@latest lint .
@@ -61,9 +61,9 @@ uvx tackbox@latest lint .
 - **Broken cause chains** - a new exception thrown from a `catch` that
   drops the original (only its message survives), erasing the stack
   you'd actually debug from.
-- **Silently killed tests** - skips and expected failures need an approved
-  `test-skip` marker in every language, even when the framework displays a
-  reason. Focused tests are always an error.
+- **Silently killed tests** - recognized skips and expected failures need an
+  approved `test-skip` marker even when the framework displays a reason.
+  Focused tests are always an error.
 - **Inline suppressions** - disabling a linter, type checker, compiler
   warning or coverage check needs an approved
   [`check-skip` marker](docs/suppression.md#inline-directives). The directive
@@ -80,28 +80,24 @@ toolchain if the repo has `.go` files, and a Java 17+ runtime if it has
 `.java` files). Rules roll out via `@latest` - a new safety rule reaches every
 repo on its next run.
 
-The third-party engines tackbox runs - opengrep, jscpd, and the npm packages
-behind its ESLint and Markdown rules - come from their upstream sources at
-exactly pinned versions. On first use tackbox fetches each one, verifies it
-against the sha256 its wheel pins, and keeps it in a per-user store under
-`$XDG_DATA_HOME/tackbox/store` (default `~/.local/share/tackbox/store`;
-`TACKBOX_STORE` moves it), so later runs and later tackbox versions that pin
-the same artifact reuse it. A Node.js on PATH that fits
-`^22.18.0 || >=24.0.0` runs the npm packages; otherwise tackbox
-fetches the pinned build from nodejs.org, whose npm also installs the packages
-when the fitting Node.js has none. `TACKBOX_USE_INSTALLED=1` runs the tools
-already on PATH instead and prints each one's version against its pin.
-Sources, verification and offline use: [docs/distribution.md](docs/distribution.md).
+tackbox fetches pinned opengrep, jscpd and ESLint packages on first use and
+reuses them from a per-user store. It uses Node.js on PATH if it fits
+`^22.18.0 || >=24.0.0`, otherwise it fetches Node.js too. Markdown needs no
+Node.js, and PowerShell checks need no PowerShell installation. See
+[distribution](docs/distribution.md) for sources, verification, `TACKBOX_STORE`,
+`TACKBOX_USE_INSTALLED` and offline use.
 
 Wheels cover Linux x86_64/arm64 (manylinux), macOS 15 or newer on arm64,
 Windows x86_64, and Android arm64 (`android_24_arm64_v8a`, Termux). Android
 also needs Termux Python 3.13+, a system Node.js matching
 `^22.18.0 || >=24.0.0` with npm (Termux packages npm apart from
-Node.js), and Rust, which builds the pinned jscpd and ast-grep once, since
-upstream ships no Android build of them:
+Node.js), and Rust, which brings in clang. Run `fetch` before lint or an edit
+session: it builds jscpd, ast-grep and the PowerShell parser. On Android,
+[PowerShell checks fail](docs/distribution.md#android) until the parser is built.
 
 ```bash
 pkg install python uv git nodejs-lts npm rust   # plus golang / openjdk-17 for .go / .java
+uvx tackbox@latest fetch
 ```
 
 The license texts and dependency inventories of the libraries compiled into
@@ -157,9 +153,10 @@ lint:
 - `tackbox lint [path]` - `0` clean, `1` findings, `2` no matching files,
   an unusable `--changed` / `--since` (unknown ref or no commits), or a setup
   or engine failure. The highest code wins, including engine exit codes such
-  as `1` for an analyzer failure or `137` for a killed engine. If an engine,
-  Go module, Python file or Rust file fails, lint still reports findings from
-  the others. A closed downstream pipe (`lint | head`) exits `141`.
+  as `1` for an analyzer failure or `137` for a killed engine. If an engine, a
+  Go module, or a single Python, Rust, shell, PowerShell or Markdown file
+  fails, lint still reports findings from the others. A closed downstream pipe
+  (`lint | head`) exits `141`.
 - `tackbox approvals` - check the approval manifest against the tree: `0`
   consistent, `2` inconsistent (uncovered markers, orphaned entries, or
   unresolvable files), `1` infra.
@@ -189,16 +186,13 @@ the whole tree, so a scoped CI lint cannot scope the wall away.
 
 ## Rules
 
-Covers ERC001-012 (Go, via `erclint`), JV001-007 and JV009-015 (Java, via
-`javalint`), Python exception, reporting, test, suppression and unused-binding rules
-(via flake8), frontend rules (JS, TS, Svelte, via ESLint), basic
-[Rust checks](docs/rules.md#rust) (via ast-grep), duplication, and
-Markdown link integrity and declared-charset checks. References:
-[Go](go/README.md), [Java](java/README.md), [Python](py/README.md),
-[JS / TS / Svelte](js/README.md#rules), [Markdown](js/README.md#markdown),
-and the [cross-language rules](docs/rules.md) (core policy, duplication,
-reporter declarations). [rules/DECISIONS.md](rules/DECISIONS.md) records every
-rule decision and its rationale.
+[Go](go/README.md) (ERC001-012), [Java](java/README.md) (JV001-007 and
+JV009-015), [Python](py/README.md), [JS / TS / Svelte](js/README.md#rules),
+[Rust](docs/rules.md#rust), [shell](docs/rules.md#shell),
+[PowerShell](docs/rules.md#powershell) and [Markdown](docs/rules.md#markdown)
+each have a rule reference. See [cross-language rules](docs/rules.md) for the
+core policy, duplication and reporter declarations, and
+[rules/DECISIONS.md](rules/DECISIONS.md) for the rationale.
 
 ## Exceptions
 
@@ -219,12 +213,10 @@ js/src/boot.ts#init.<h4f2a9c1e>: no-report: splash fallback, reported upstream
 tools/gen.mjs: parse-skip: config validated upstream
 ```
 
-Approving is adding the line (`tackbox approvals --draft` prints it, see
-[Commands](#commands)); in an agent session the full new text of the file
-that adds it draws an approval ask, and a shell or eval call that may write
-the file, such as `tackbox approvals --draft >> .tackbox/approvals`, is
-refused. Address grammar and the check:
-[docs/suppression.md](docs/suppression.md#approval-manifest).
+`tackbox approvals --draft` prints the missing lines for review. In Oh My Pi,
+`tackbox_approve` asks the owner about [one marker](docs/agent-hook.md#asking-for-one-marker)
+by file and line. See [the manifest format](docs/suppression.md#approval-manifest)
+and [agent hook](#agent-hook) for other edits.
 
 ### Generated and vendored code
 
@@ -263,11 +255,11 @@ specified in [docs/report-contracts.md](docs/report-contracts.md).
 The same rules run in a coding agent's edit loop. Gated changes (a new
 approval or reporter line, an exclusion in `.gitattributes`, an edit of an
 excluded file, removing the root `dev.py`) ask for approval before the edit.
-`.tackbox/approvals`, `.tackbox/reporters`, and `.gitattributes` change only
-by a full new text, so the ask shows the exact lines added. A bash or eval
-call that names one of them is refused before it runs, unless the shell text
-only reads (`cat`, `grep`, `git diff`, and the like, with no `$x` or `$( )`;
-it is parsed as Bash); eval code that names one is refused whatever it does.
+A direct write to `.tackbox/approvals`, `.tackbox/reporters`, or
+`.gitattributes` has to send the full new text, so the ask shows the exact
+lines added. A bash call that names a gate file is refused unless the shell
+text only reads (`cat`, `grep`, `git diff`, and the like, with no `$x` or
+`$( )`; it is parsed as Bash). Eval code that names one is always refused.
 This is a guardrail on literal names, not a security boundary. After an edit,
 findings on the added lines come back as a tool error.
 

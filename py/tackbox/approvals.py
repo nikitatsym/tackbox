@@ -17,11 +17,12 @@ one provider - `load_approvals` - so an external backend is a drop-in.
 from __future__ import annotations
 
 import re
+import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import scopes, unused_markers
+from . import scopes, sources, unused_markers
 from .gitfiles import collect_snapshot, git
 
 FILENAME = ".tackbox/approvals"
@@ -144,21 +145,28 @@ class Report:
         return [u.entry.line_text() for u in self.uncovered]
 
 
-_UNRESOLVABLE = "syntax does not parse; fix the syntax before verifying markers and approvals"
+_UNRESOLVABLE = ("the parser rejects this file, so its markers and approvals are not verified; "
+                 "fix the syntax or rewrite the construct the parser does not support")
 HEADER = "approvals (whole tree):"
 
 
-def render_blocks(report: Report, findings=()) -> list[str]:
-    """Render one actionable line per inconsistency, without approval entries."""
-    suppressed: dict[tuple[str, int, str], set[str]] = {}
-    unused = {finding.marker_key() for finding in findings if finding.rule == unused_markers.RULE}
+def suppressed_texts(findings) -> dict[tuple[str, int, str], set[str]]:
+    """The text of the findings each marker suppresses, by `Uncovered.key()`."""
+    texts: dict[tuple[str, int, str], set[str]] = {}
     for finding in findings:
         if not finding.suppressed or not finding.message:
             continue
         text = " ".join(finding.message.split())
         if not re.match(r"^(?:ERC|JV|TBX)\d+: ", text):
             text = f"{finding.rule}: {text}"
-        suppressed.setdefault(finding.marker_key(), set()).add(text)
+        texts.setdefault(finding.marker_key(), set()).add(text)
+    return texts
+
+
+def render_blocks(report: Report, findings=()) -> list[str]:
+    """Render one actionable line per inconsistency, without approval entries."""
+    suppressed = suppressed_texts(findings)
+    unused = {finding.marker_key() for finding in findings if finding.rule == unused_markers.RULE}
     lines = []
     for uncovered in report.uncovered:
         _file, _line, kind = uncovered.key()
@@ -193,18 +201,16 @@ def check(
     only_paths: set[str] | None = None,
     added_lines: dict[str, set[int] | None] | None = None,
 ) -> Report:
-    """Check tree consistency, or prioritize unchanged lines in a hook subset."""
+    """For a hook subset, match unchanged lines before assigning approvals to new markers."""
     parsed = parse((root / FILENAME).read_text(encoding="utf-8")) if (root / FILENAME).is_file() else []
     if only_paths is not None:
         parsed = [(entry, line) for entry, line in parsed
                   if split_address(entry.address)[0] in only_paths]
 
     manifest_paths = {split_address(e.address)[0] for e, _ln in parsed}
-    marked = frozenset(
-        f for f in files
-        if is_lintable(f) and scopes.has_marker_text(root, f, marker_re)
-    )
-    candidates = marked | {f for f in files if is_lintable(f) and f in manifest_paths}
+    linted = [f for f in files if is_lintable(f, sources.file_language(root, f))]
+    marked = frozenset(f for f in linted if scopes.has_marker_text(root, f, marker_re))
+    candidates = marked | manifest_paths.intersection(linted)
 
     occ_by_entry: dict[Entry, list[Uncovered]] = {}
     unresolvable: set[str] = set()
@@ -243,6 +249,34 @@ def check(
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
+def _patch(cwd: Path, *args: str, ok: tuple[int, ...] = (0,)) -> str:
+    return git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0", *args,
+               ok=ok).stdout.decode("utf-8", errors="replace")
+
+
+def _session_patch(root: Path, path: str, is_lintable, approved: set[str]) -> str:
+    """The patch from HEAD to the worktree, in the lines tackbox reads. Git calls
+    UTF-16 binary and a new byte-order mark a changed line, so it compares decoded
+    copies of such a file. A binary file that cannot hold debt is not read."""
+    patch = _patch(root, "HEAD", "--", f":(literal){path}")
+    header = patch.partition("\n@@ ")[0].split("\n")
+    language = sources.file_language(root, path)
+    binary = any(line.startswith("Binary files ") for line in header)
+    if language != sources.POWERSHELL and not (binary and (path in approved or is_lintable(path, language))):
+        return patch
+    modes = {line.split(" file mode ")[0] for line in header if " file mode " in line}
+    old = b"" if modes == {"new"} else git(root, "show", f"HEAD:{path}").stdout
+    file = root / path
+    new = file.read_bytes() if file.is_file() and not file.is_symlink() else b""
+    if sources.language(path, old) == sources.POWERSHELL:
+        language = sources.POWERSHELL
+    with tempfile.TemporaryDirectory() as folder:
+        for name, raw in (("old", old), ("new", new)):
+            text = sources.decode(raw, language) or ""
+            (Path(folder) / name).write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
+        return _patch(Path(folder), "--no-index", "--text", "--", "old", "new", ok=(0, 1))
+
+
 def session_report(root: Path, marker_re: re.Pattern[str], is_lintable) -> Report:
     """Return approvals debt introduced by the worktree's difference from HEAD."""
     head = git(root, "rev-parse", "--verify", "--quiet", "HEAD", ok=(0, 1))
@@ -256,25 +290,27 @@ def session_report(root: Path, marker_re: re.Pattern[str], is_lintable) -> Repor
     changed |= untracked
     if not changed:
         return Report()
+    manifest = root / FILENAME
+    parsed = parse(manifest.read_text(encoding="utf-8")) if manifest.is_file() else []
+    approved = {split_address(entry.address)[0] for entry, _ in parsed}
     added: dict[str, set[int] | None] = {path: None for path in untracked}
     removed: dict[str, set[int]] = {}
     for path in sorted(changed - untracked):
-        patch = git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-                    "--unified=0", "HEAD", "--", f":(literal){path}").stdout.decode("utf-8", errors="replace")
-        added[path] = set()
+        new_lines: set[int] = set()
         old_lines: set[int] = set()
-        for line in patch.splitlines():
+        marked = False
+        for line in _session_patch(root, path, is_lintable, approved).split("\n"):
             match = _HUNK_RE.match(line)
             if match:
                 old_start, old_count, new_start, new_count = match.groups()
                 old_lines.update(range(int(old_start), int(old_start) + int(old_count or 1)))
-                added[path].update(range(int(new_start), int(new_start) + int(new_count or 1)))
-        if old_lines and any(marker_re.search(line[1:]) for line in patch.splitlines()
-                             if line.startswith("-") and not line.startswith("---")):
+                new_lines.update(range(int(new_start), int(new_start) + int(new_count or 1)))
+            elif old_lines and line.startswith("-") and marker_re.search(line, 1):
+                marked = True
+        added[path] = new_lines
+        if marked:
             removed[path] = old_lines
 
-    manifest = root / FILENAME
-    parsed = parse(manifest.read_text(encoding="utf-8")) if manifest.is_file() else []
     manifest_added = added.get(FILENAME, set())
     new_entries = [(entry, line) for entry, line in parsed
                    if manifest_added is None or line in manifest_added]
@@ -292,9 +328,10 @@ def session_report(root: Path, marker_re: re.Pattern[str], is_lintable) -> Repor
     deleted: Counter[Entry] = Counter()
     orphan_paths = {split_address(orphan.entry.address)[0] for orphan in current.orphans}
     for path in sorted(orphan_paths & removed.keys()):
-        if not is_lintable(path):
+        raw = git(root, "show", f"HEAD:{path}").stdout
+        if not is_lintable(path, sources.language(path, raw)):
             continue
-        baseline = scopes.resolve_content(path, git(root, "show", f"HEAD:{path}").stdout, marker_re)
+        baseline = scopes.resolve_content(path, raw, marker_re)
         if baseline.unresolvable:
             debt.unresolvable.append(path)
             continue

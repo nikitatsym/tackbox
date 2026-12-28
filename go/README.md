@@ -14,10 +14,11 @@ uvx tackbox@latest lint .
 
 ## Defect reports
 
-Only the Opengrep and duplication wrappers use `TACKBOX_DSN`. Set it to a
-Sentry or GlitchTip DSN to report wrapper crashes, malformed output from
+Only the Opengrep and duplication wrappers and erclint's
+[shell checks](../docs/rules.md#shell) use `TACKBOX_DSN`. Set it to a
+Sentry or GlitchTip DSN to report their crashes, malformed output from
 tackbox or a pinned engine, and bundled rules rejected by pinned Opengrep.
-The wrappers ignore `SENTRY_DSN` and `GLITCHTIP_DSN`. Usage errors, unreadable
+They ignore `SENTRY_DSN` and `GLITCHTIP_DSN`. Usage errors, unreadable
 files and scan timeouts stay local.
 
 Reports include the wrapper, version, platform, failure stage or panic, and

@@ -6,8 +6,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 
 provision() {
   apt-get update -q
-  # rust builds the engines upstream ships no Android binary for (jscpd, ast-grep);
-  # nodejs-lts ships without npm, which installs the pinned npm packages.
+  # rust brings clang for the PowerShell parser; nodejs-lts does not bring npm.
   apt-get install -y -q -o Dpkg::Options::=--force-confnew \
     python uv git golang openjdk-17 nodejs-lts npm rust termux-exec
 }
@@ -25,6 +24,10 @@ hook_protocol() {
   python3 "$repo/scripts/verify_fixture.py" hook "$fixture" "${tackbox[@]}"
 }
 
+fetch() {
+  (cd "$fixture" && "${tackbox[@]}" fetch)
+}
+
 doctor() {
   (cd "$fixture" && "${tackbox[@]}" doctor)
 }
@@ -39,6 +42,7 @@ wheels() {
   uv venv -q --python python3 "$work/venv"
   uv pip install -q --python "$work/venv/bin/python" "$dist"/tackbox-*.whl
   tackbox=("$work/venv/bin/tackbox")
+  fetch
   hook_protocol
   doctor
   lint

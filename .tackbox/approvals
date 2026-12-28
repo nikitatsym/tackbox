@@ -1,5 +1,4 @@
 bin/tackbox-eslint.js: no-report: CLI bootstrap, no reporter wired before main() runs
-bin/tackbox-mdlint.js: no-report: CLI bootstrap, no reporter wired before run() executes
 go/cmd/tackbox-jscpd/main_test.go#TestCallableHeaderPathsUseCanonicalPhysicalIdentity.<h03a4d0c9>: test-skip: the alias needs permission and filesystem support for symlinks
 go/cmd/tackbox-jscpd/main_test.go#TestExtendedLengthEndpointNamesBecomeRepoRelative: test-skip: only Windows resolves extended-length paths to the same file
 go/internal/wrapcli/wrapcli.go#Main: no-report: normal exit
@@ -46,6 +45,7 @@ py/tackbox/engines.py#_banner_field: no-report: the banner only informs; an engi
 py/tackbox/engines.py#_drop_invalid_records: no-report: the failing result names the record beside the valid ones
 py/tackbox/engines.py#normalize_erclint_result: no-report: malformed engine output returns a failing result with the parse error on stderr
 py/tackbox/engines.py#recorded_failure: no-report: the failing result carries the reason to every lint and hook verdict
+py/tackbox/psparse.py#parse: no-report: the returned reason becomes a PS000 finding or an unresolvable file
 py/tackbox/pyrules/flake8_runner.py#run: no-report: each becomes a failure or a finding, and the other files are checked
 py/tackbox/pyrules/reporters.py#resolve_declared: no-report: the caller fails the run with it after checking the files
 py/tackbox/pyrules/unused_private.py#_Uses.visit_Constant: no-report: invalid forward-reference strings are values, not type references

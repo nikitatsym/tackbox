@@ -22,12 +22,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
-from . import callable_zones, proc, scopes, store
+from . import callable_zones, proc, psgrammar, scopes, shelllint, sources, store
 from .gitfiles import GitError
 from .hashing import sha256_file, sha256_tree
 from .pyrules.codes import CODE_TO_ID, FLAKE8_CODES
@@ -54,9 +55,9 @@ NODE_RANGE = "^22.18.0 || >=24.0.0"
 _NODE_BOUNDS = (((22, 18, 0), (23, 0, 0)), ((24, 0, 0), None))
 # Pinned by setup.py's ast-grep-cli dependency and the Android crate pin.
 AST_GREP_VERSION = "0.51.4"
-# What tackbox's ESLint and Markdown wrappers and its ESLint preset load from the npm packages.
+# What tackbox's ESLint wrapper and preset load from the npm packages.
 NPM_MODULES = ("eslint", "espree", "@typescript-eslint/parser", "@typescript-eslint/eslint-plugin",
-               "svelte-eslint-parser", "markdownlint/promise")
+               "svelte-eslint-parser")
 # argv[1]: the module names as JSON; argv[2]: the file to resolve them from.
 _RESOLVE_MODULES_JS = (
     "const resolve = require('module').createRequire(process.argv[2]).resolve;"
@@ -137,9 +138,7 @@ def _vendor_dir() -> Path:
 
 
 def tool(name: str) -> Tool:
-    """Resolve one engine once per process - opengrep, jscpd, node, ast-grep, or
-    the pinned npm-packages - fetching its store entry on first use. A failure is
-    kept too: a dead download is not retried for every engine and lint pass."""
+    """Resolve once per process, caching failures too so lint passes do not retry downloads."""
     with _tools_lock:
         if name not in _tools:
             try:
@@ -169,11 +168,13 @@ def prepare_tools(
 
 
 def tool_env(names: tuple[str, ...]) -> dict[str, str] | None:
-    """The child environment for an engine needing `names`: the npm packages on
-    NODE_PATH. Executables are passed by absolute path, never found on PATH."""
-    if "npm-packages" not in names:
-        return None
-    return {**os.environ, "NODE_PATH": str(tool("npm-packages").path)}
+    # A child resolving the grammar may have a different working directory.
+    added = {}
+    if "npm-packages" in names:
+        added["NODE_PATH"] = str(tool("npm-packages").path)
+    if psgrammar.NAME in names:
+        added[store.STORE_ENV] = str(store.store_root())
+    return {**os.environ, **added} if added else None
 
 
 def probe_version(path: Path) -> str:
@@ -203,6 +204,8 @@ def _resolve(name: str) -> Tool:
         return _resolve_npm_packages()
     if name == "ast-grep":
         return _resolve_ast_grep()
+    if name == psgrammar.NAME:
+        return psgrammar.resolve()
     pin = tool_pins()[name]
     if use_installed():
         return _installed(name, pin["version"])
@@ -326,7 +329,8 @@ def fetch_all() -> list[Tool]:
     fetched = []
     for name, pin in tool_pins().items():
         entry = store.ensure_tool(name, pin)
-        fetched.append(Tool(name, entry / pin["bin_name"], pin["version"], "store", entry))
+        # The PowerShell grammar is a package directory, not an executable.
+        fetched.append(Tool(name, entry / pin.get("bin_name", ""), pin["version"], "store", entry))
     return [*fetched, tool("npm-packages")]
 
 
@@ -359,6 +363,8 @@ class EngineSpec:
     id: str
     extensions: frozenset[str]
     build_argv: ArgvBuilder
+    # Scripts can be selected by shebang rather than extension.
+    languages: frozenset[str] = frozenset()
     # If True, `.go` files are collapsed to package dirs before argv assembly.
     package_mode: bool = False
     # Per-path predicate applied after extension match; drop when False.
@@ -376,6 +382,8 @@ class EngineSpec:
     # `--link-targets-from` (the runner appends them post-build). tackbox-mdlint
     # only: its cross-file link rule needs targets outside the linted scope.
     wants_link_targets: bool = False
+    # An engine with its own cache must disable it unless given --cache-dir.
+    own_cache: bool = False
     # The third-party tools it runs (see tool()), resolved before dispatch.
     tools: tuple[str, ...] = ()
     # Reuse both output formats to avoid sending duplicate defect reports.
@@ -469,20 +477,22 @@ def normalize_exit_code(rc: int) -> int:
 
 
 def dispatch(
-    files: list[str], engines: list[EngineSpec]
+    files: list[str], engines: list[EngineSpec], root: Path, failed: list[EngineResult]
 ) -> list[tuple[EngineSpec, list[str]]]:
     """Pair each engine with the subset of files it lints.
 
     Order of the returned list follows `engines`. Engines with no matching
     files are dropped; engines in package_mode receive package dirs, not
-    files.
+    files. `failed` receives a result for each file whose language cannot be read.
     """
+    languages: dict[str, str | None] = {}
+    if any(engine.languages for engine in engines):
+        for file in files:
+            with recorded_failure("sources", [file], failed):
+                languages[file] = sources.file_language(root, file)
     plan: list[tuple[EngineSpec, list[str]]] = []
     for engine in engines:
-        subset = [
-            f for f in files
-            if _has_ext(f, engine.extensions) and engine.path_filter(f)
-        ]
+        subset = [f for f in files if _lints(engine, f, languages.get(f))]
         if not subset:
             continue
         args = files_to_go_packages(subset) if engine.package_mode else subset
@@ -492,17 +502,14 @@ def dispatch(
     return plan
 
 
-def lintable(rel_path: str, engines: list[EngineSpec]) -> bool:
-    """True iff some engine in `engines` would lint `rel_path` - dispatch's
-    per-file test (extension match plus the engine's own path filter). The marker
-    gates (D012) ask only about lintable files; a marker in a file no engine reads
-    is dead text. Backslashes are normalized so a Windows-shaped hook path meets
-    the same forward-slash path filters (e.g. Go's testdata/) git output uses."""
+def lintable(rel_path: str, engines: list[EngineSpec], language: str | None) -> bool:
+    """Use dispatch's file selection for marker gates, including Windows hook paths (D012)."""
     rel_path = rel_path.replace("\\", "/")
-    return any(
-        _has_ext(rel_path, engine.extensions) and engine.path_filter(rel_path)
-        for engine in engines
-    )
+    return any(_lints(engine, rel_path, language) for engine in engines)
+
+
+def _lints(engine: EngineSpec, path: str, language: str | None) -> bool:
+    return (_has_ext(path, engine.extensions) or language in engine.languages) and engine.path_filter(path)
 
 
 @dataclass(frozen=True)
@@ -517,6 +524,7 @@ class EngineRun:
     reporters: tuple[tuple[str, str, str], ...] = ()
     machine: bool = False
     link_targets: tuple[tuple[str, str], ...] = ()
+    cache_dir: Path | None = None
 
 
 def run_engines(
@@ -527,6 +535,7 @@ def run_engines(
     machine: bool = False,
     link_targets: tuple[tuple[str, str], ...] = (),
     shared_runs: SharedRuns | None = None,
+    cache_dir: Path | None = None,
 ) -> list[EngineResult]:
     """Run each dispatched engine as a subprocess in parallel.
 
@@ -535,6 +544,8 @@ def run_engines(
     link_targets is the whole-tree link inventory, appended as flags for the
     engine that wants it (tackbox-mdlint).
     Share `shared_runs` across passes of one lint invocation only.
+    `cache_dir` holds a subdirectory per engine with its own cache; None turns
+    those caches off.
     """
     if shared_runs is None:
         shared_runs = {}
@@ -544,7 +555,7 @@ def run_engines(
         futures = [
             pool.submit(
                 _run_one,
-                EngineRun(engine, args, repo_root, tackbox_root, reporters, machine, link_targets),
+                EngineRun(engine, args, repo_root, tackbox_root, reporters, machine, link_targets, cache_dir),
             )
             for engine, args in plan
         ]
@@ -585,6 +596,12 @@ def _link_target_argv(
     return [*argv, "--repo-root", str(run.repo_root), "--link-targets-from", listfile]
 
 
+def _own_cache_argv(run: EngineRun, argv: list[str]) -> list[str]:
+    if run.cache_dir is None or not run.engine.own_cache:
+        return argv
+    return [*argv, "--cache-dir", str(run.cache_dir / run.engine.id)]
+
+
 def _run_one(run: EngineRun) -> EngineResult:
     if run.engine.package_mode:
         return _run_per_module(run)
@@ -600,7 +617,7 @@ def _run_one(run: EngineRun) -> EngineResult:
             ),
             machine,
         )
-        argv = _link_target_argv(run, argv, Path(paths_dir))
+        argv = _own_cache_argv(run, _link_target_argv(run, argv, Path(paths_dir)))
         completed = proc.run_bytes(
             argv,
             cwd=run.repo_root,
@@ -1156,7 +1173,8 @@ def _java_argfile_argv(
 
 # The rule id bin/tackbox-eslint.js gives a file ESLint cannot parse.
 JS_SYNTAX_ERROR = "tackbox/syntax-error"
-SYNTAX_ERRORS = frozenset({JS_SYNTAX_ERROR, CODE_TO_ID["E999"]})
+# Report these even outside the diff: the parser could not check the file.
+SYNTAX_ERRORS = frozenset({JS_SYNTAX_ERROR, CODE_TO_ID["E999"], sources.SHELL_SYNTAX, sources.PWSH_UNCHECKED})
 
 # --- Dev-mode engine specs ------------------------------------------------
 
@@ -1178,17 +1196,38 @@ _OPENGREP_EXTS = _GO_EXTS
 _JSCPD_EXTS = _GO_EXTS | _PY_EXTS | _JAVA_EXTS | _JS_EXTS | _RUST_EXTS
 DUPLICATION_ENGINE = "tackbox-jscpd"
 
+_built: set[Path] = set()
+_build_locks: dict[Path, threading.Lock] = {}
+
+
+def _build_once(binary: Path, argv: list[str], cwd: Path) -> Path:
+    # Engines start in parallel, and Windows cannot replace a running executable.
+    with _build_locks.setdefault(binary, threading.Lock()):
+        if binary not in _built:
+            subprocess.run(argv, cwd=cwd, check=True)
+            _built.add(binary)
+    return binary
+
 
 def _built_go_binary(tackbox_root: Path, name: str) -> Path:
     build_dir = tackbox_root / ".tackbox-dev" / "bin"
     build_dir.mkdir(parents=True, exist_ok=True)
     bin_path = build_dir / name
-    subprocess.run(
-        ["go", "build", "-o", str(bin_path), f"./go/cmd/{name}"],
-        cwd=tackbox_root,
-        check=True,
-    )
-    return bin_path
+    return _build_once(bin_path, ["go", "build", "-o", str(bin_path), f"./go/cmd/{name}"], tackbox_root)
+
+
+def _built_mdlint(tackbox_root: Path) -> Path:
+    # rustup finds rust-toolchain.toml from the working directory.
+    crate = tackbox_root / "markdown"
+    target = crate / "target"
+    return _build_once(target / "debug" / exe_name("tackbox-mdlint"),
+                       ["cargo", "build", "--quiet", "--locked", "--target-dir", str(target)], crate)
+
+
+def erclint_exe() -> Path:
+    if is_hermetic():
+        return _hermetic_erclint_bin("erclint")
+    return _built_go_binary(_TACKBOX_PKG_ROOT.parent.parent, "erclint")
 
 
 def resolve_dev_versions(tackbox_root: Path) -> dict[str, str]:
@@ -1196,13 +1235,17 @@ def resolve_dev_versions(tackbox_root: Path) -> dict[str, str]:
         manifest = tackbox_root / "node_modules" / package / "package.json"
         return json.loads(manifest.read_text(encoding="utf-8"))["version"]
 
+    def locked(crate: str) -> str:
+        lock = tomllib.loads((tackbox_root / "markdown" / "Cargo.lock").read_text(encoding="utf-8"))
+        return {package["name"]: package["version"] for package in lock["package"]}[crate]
+
     return {
         "engines": "dev",
         "erclint": "dev",
         "opengrep": _banner_field(lambda: _banner_version("opengrep")),
         "node": _banner_field(lambda: probe_version(Path("node"))),
         "eslint": _banner_field(lambda: installed("eslint")),
-        "markdownlint": _banner_field(lambda: installed("markdownlint")),
+        "rumdl": _banner_field(lambda: locked("rumdl")),
     }
 
 
@@ -1455,8 +1498,7 @@ def _tackbox_eslint_argv(
 def _tackbox_mdlint_argv(
     _repo_root: Path, tackbox_root: Path, files: list[str], _reporters=(), paths_dir: Path | None = None
 ) -> list[str]:
-    head = ["node", str(tackbox_root / "bin" / "tackbox-mdlint.js")]
-    return _node_listfile_argv(head, [], files, paths_dir)
+    return [str(_built_mdlint(tackbox_root)), "--files-from", _write_paths_file(paths_dir, files)]
 
 
 def _pyrules_argv(
@@ -1491,6 +1533,30 @@ def _rustlint_argv(
 _RUSTLINT = EngineSpec(
     id="rustlint", extensions=_RUST_EXTS, build_argv=_rustlint_argv,
     machine_flag=True, tools=("ast-grep",),
+)
+
+
+def _pslint_argv(
+    _repo_root: Path, _tackbox_root: Path, files: list[str], _reporters=(), paths_dir: Path | None = None
+) -> list[str]:
+    return [sys.executable, "-I", "-m", "tackbox.pslint", "--files-from", _write_paths_file(paths_dir, files)]
+
+
+_PSLINT = EngineSpec(
+    id="pslint", extensions=frozenset(), languages=frozenset({sources.POWERSHELL}),
+    build_argv=_pslint_argv, machine_flag=True, tools=("tree-sitter-pwsh",),
+)
+
+
+def _shelllint_argv(
+    repo_root: Path, _tackbox_root: Path, files: list[str], _reporters=(), paths_dir: Path | None = None
+) -> list[str]:
+    return shelllint.lint_argv(erclint_exe(), repo_root, files, paths_dir)
+
+
+_SHELLLINT = EngineSpec(
+    id="shelllint", extensions=frozenset(), languages=frozenset({sources.BASH, sources.POSIX}),
+    build_argv=_shelllint_argv, machine_flag=True,
 )
 
 
@@ -1553,6 +1619,7 @@ DEV_ENGINES: list[EngineSpec] = [
         # under a link.
         cacheable=False,
         wants_link_targets=True,
+        own_cache=True,
     ),
     EngineSpec(
         id="pyrules",
@@ -1561,6 +1628,8 @@ DEV_ENGINES: list[EngineSpec] = [
         machine_flag=True,
     ),
     _RUSTLINT,
+    _PSLINT,
+    _SHELLLINT,
 ]
 
 
@@ -1630,8 +1699,7 @@ def _tackbox_eslint_argv_hermetic(
 def _tackbox_mdlint_argv_hermetic(
     _repo_root: Path, _tackbox_root: Path, files: list[str], _reporters=(), paths_dir: Path | None = None
 ) -> list[str]:
-    head = [str(tool("node").path), str(_hermetic_rule_script("tackbox-mdlint.js"))]
-    return _node_listfile_argv(head, [], files, paths_dir)
+    return [str(_hermetic_erclint_bin("tackbox-mdlint")), "--files-from", _write_paths_file(paths_dir, files)]
 
 
 HERMETIC_ENGINES: list[EngineSpec] = [
@@ -1683,7 +1751,7 @@ HERMETIC_ENGINES: list[EngineSpec] = [
         machine_flag=True,
         cacheable=False,
         wants_link_targets=True,
-        tools=("node", "npm-packages"),
+        own_cache=True,
     ),
     EngineSpec(
         id="pyrules",
@@ -1692,6 +1760,8 @@ HERMETIC_ENGINES: list[EngineSpec] = [
         machine_flag=True,
     ),
     _RUSTLINT,
+    _PSLINT,
+    _SHELLLINT,
 ]
 
 
@@ -1709,14 +1779,17 @@ def load_engines_json() -> dict:
 
 def resolve_hermetic_versions() -> dict[str, str]:
     lock_dir = _TACKBOX_PKG_ROOT / "vendor"
+
+    def packed(engine_id: str) -> str:
+        return {e["id"]: e for e in load_engines_json()["engines"]}[engine_id]["version"]
+
     return {
         "engines": _banner_field(lambda: f"sha256:{engines_hash_hermetic()}"),
-        "erclint": _banner_field(
-            lambda: {e["id"]: e for e in load_engines_json()["engines"]}["erclint"]["version"]),
+        "erclint": _banner_field(lambda: packed("erclint")),
         "opengrep": _banner_field(lambda: _banner_version("opengrep")),
         "node": _banner_field(lambda: _banner_version("node")),
         "eslint": _banner_field(lambda: _lock_version(lock_dir, "eslint")),
-        "markdownlint": _banner_field(lambda: _lock_version(lock_dir, "markdownlint")),
+        "rumdl": _banner_field(lambda: packed("rust-dependency/rumdl")),
     }
 
 

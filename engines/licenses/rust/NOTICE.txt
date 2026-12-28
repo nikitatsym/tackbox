@@ -1,0 +1,9 @@
+tackbox-mdlint third-party notices
+
+Tackbox is MIT licensed; see ../tackbox.LICENSE.txt.
+inventory.json lists the crates linked into tackbox-mdlint on any platform,
+with versions, source URLs, and license paths, and the two runtime libraries
+linked with them: the Rust standard library, whose own notices are in
+rust.COPYRIGHT.html, and musl, in the Linux and Android binaries.
+For a crate offered under a choice of licenses the inventory names the one
+tackbox takes. Crates with the same license text share one file.

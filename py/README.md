@@ -17,7 +17,7 @@ consumer flake8 configuration does not change the bundle.
 | TBX002 | suppress-exception | restructure so it can't raise |
 | TBX003 | bare-except | catch a specific type, not bare |
 | TBX004 | reraise-without-cause | keep the cause via `raise ... from e` |
-| TBX005 | useless-except | drop a try/except that only re-raises |
+| TBX005 | useless-except | drop a last `except` that only re-raises |
 | TBX006 | import-inside-function | move the import to module top |
 | TBX007 | exit-in-except | don't `sys.exit` in except; propagate |
 | TBX008 | test-skip | a skipped or xfailed test needs approval |

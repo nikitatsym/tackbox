@@ -111,6 +111,98 @@ def test_rust_parse_fallbacks_and_filtered_errors(tmp_path):
     ]
 
 
+def test_rust_parse_fallback_closures_match_only_literals(tmp_path):
+    init_repo(tmp_path)
+    (tmp_path / "input.rs").write_text('''fn read() {
+    let port = arg.parse::<u16>().unwrap_or_else(|_| 8080);
+    let depth = arg.parse().ok().unwrap_or_else(|| 8);
+    let ratio = arg.parse().unwrap_or_else(|_| 0.5);
+    let color = arg.parse().unwrap_or_else(|_| false);
+    let comma = arg.parse::<char>().unwrap_or_else(|_| ',');
+    let name = arg.parse().unwrap_or_else(|_| "auto");
+    let glob = arg.parse().unwrap_or_else(|_| r"*.rs");
+    let fatal = arg.parse().unwrap_or_else(|_| panic!("bad input"));
+    let retry = arg.parse().unwrap_or_else(|_| recover());
+    let known = arg.parse().unwrap_or_else(|_| { report(); 0 });
+    let named = arg.parse().unwrap_or_else(|_| DEFAULT);
+    let hour = arg.parse().unwrap_or_else(|_| 60 * 60);
+    let seen = arg.parse().inspect_err(report).unwrap_or_else(|_| 0);
+    let other = value.unwrap_or_else(|| 0);
+    let text = "arg.parse().unwrap_or_else(|_| 0)";
+}
+''')
+    assert _issues(tmp_path) == [("input.rs", line, "RS004") for line in range(2, 9)]
+
+
+def test_rust_flattened_results_drop_errors(tmp_path):
+    init_repo(tmp_path)
+    (tmp_path / "rows.rs").write_text('''fn load() {
+    let direct = rows.flat_map(Result::ok);
+    let closure = rows.flat_map(|row| row.ok());
+    let chained = rows
+        .map(Result::ok)
+        .flatten();
+    let mapped = rows.map(|row| row.ok()).flatten();
+    let nested = lists.flatten();
+    let options = rows.map(Result::ok).collect();
+    let checked = rows.map(Result::ok).map(require).flatten();
+    let fields = rows.map(Option::as_ref).flatten();
+    let shared = rows.map(|row| cache.ok()).flatten();
+    let cached = rows.flat_map(|row| cache.ok());
+    let logged = rows.flat_map(|row| row.inspect_err(report).ok());
+}
+''')
+    assert _issues(tmp_path) == [("rows.rs", line, "RS005") for line in (2, 3, 6, 7)]
+
+
+def test_rust_raw_cfg_attr_names_do_not_hide_attributes(tmp_path):
+    init_repo(tmp_path)
+    (tmp_path / "raw.rs").write_text('''#![r#cfg_attr(test, allow(unused_variables))]
+#[r#cfg_attr(not(unix), ignore)]
+#[test] fn portable() {}
+#[cfg_attr(unix, r#cfg_attr(feature = "net", ignore = "slow"))]
+#[test] fn network() {}
+#[r#cfg_attr(unix, r#cfg_attr(test, expect(dead_code)))]
+fn helper() {}
+#[r#cfg_attr(ignore, inline)]
+#[r#cfg_attr(any(unix, ignore, allow), inline)]
+#[cfg_attr(r#cfg_attr, inline)]
+#[r#cfg_attr(unix, tool::ignore)]
+fn predicates() {}
+''')
+    assert _issues(tmp_path) == [
+        ("raw.rs", 1, "RS006"), ("raw.rs", 2, "RS003"), ("raw.rs", 4, "RS003"), ("raw.rs", 6, "RS006"),
+    ]
+
+
+def test_rust_markers_cover_closure_and_flatten_forms_until_unused(tmp_path):
+    init_repo(tmp_path)
+    source = tmp_path / "data.rs"
+    source.write_text('''fn load() {
+    // parse-skip: an invalid depth means the default
+    let depth = arg.parse().unwrap_or_else(|_| 8);
+    let names = rows
+        .map(Result::ok)
+        // no-report: the importer counts malformed rows
+        .flatten();
+}
+// test-skip: requires unix sockets
+#[r#cfg_attr(not(unix), ignore)]
+#[test] fn sockets() {}
+''')
+    (tmp_path / ".tackbox").mkdir()
+    (tmp_path / ".tackbox" / "approvals").write_text(
+        "data.rs#load: parse-skip: an invalid depth means the default\n"
+        "data.rs#load: no-report: the importer counts malformed rows\n"
+        "data.rs: test-skip: requires unix sockets\n"
+    )
+    clean = run_lint(tmp_path, tmp_path.parent / "cache", "--no-cache")
+    assert clean.returncode == 0, (clean.stdout, clean.stderr)
+    source.write_text(source.read_text().replace("|_| 8", "|_| recover()").replace(".map(Result::ok)", ".map(keep)")
+                      .replace(", ignore)", ", inline)"))
+    assert _issues(tmp_path) == [("data.rs", line, "MARK001") for line in (2, 6, 9)]
+
+
 def test_rust_conditional_ignore_requires_approval(tmp_path):
     init_repo(tmp_path)
     (tmp_path / "test.rs").write_text('''#[cfg_attr(not(unix), ignore)]

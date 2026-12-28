@@ -28,13 +28,15 @@ def _long_description() -> str:
 
 
 # flake8 hosts pyrules; analyzer bumps are reviewed rule changes.
-# ast-grep-cli has no Android wheel; there the store builds the pinned crate.
+# Android lacks ast-grep and tree-sitter wheels, so the store builds them from source.
 setup(
     version=os.environ.get("TACKBOX_VERSION", "0.0.0"),
     install_requires=[
         "flake8==7.5.0",
         "pyflakes==4.1.0",
         'ast-grep-cli==0.51.4; sys_platform != "android"',
+        'tree-sitter==0.27.0; sys_platform != "android"',
+        'tree-sitter-pwsh==0.38.1; sys_platform != "android"',
     ],
     long_description=_long_description(),
     long_description_content_type="text/markdown",

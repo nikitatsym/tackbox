@@ -732,7 +732,7 @@ func suppressionCandidate(fl *fileLines, e endpoint) (markerKey, bool, error) {
 		if !ok {
 			return markerKey{}, false, nil
 		}
-		if reason, ok := dupOkReason(body); ok && len(reason) >= minReason {
+		if reason, ok := dupOkReason(body); ok && utf8.RuneCountInString(reason) >= minReason {
 			return markerKey{File: e.Name, Line: ln}, true, nil
 		}
 	}

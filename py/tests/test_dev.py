@@ -71,6 +71,7 @@ def _record_commands(monkeypatch, code=0):
     monkeypatch.setattr(dev, "_bootstrapped", False)
     monkeypatch.setattr(dev, "_python_runners", lambda: [])
     monkeypatch.setattr(dev, "_maven_runners", lambda: [])
+    monkeypatch.setattr(dev, "_cargo_runners", lambda: [])
     monkeypatch.setattr(dev, "_provision_opengrep", lambda: 0)
     ran = []
     monkeypatch.setattr(dev, "_run", lambda cmd, env=None: ran.append(cmd) or code)
@@ -219,6 +220,7 @@ def test_lint_and_standalone_test_run_the_pinned_opengrep_first_on_path(served_o
     seen = []
     monkeypatch.setattr(dev, "_python_runners", lambda: [])
     monkeypatch.setattr(dev, "_maven_runners", lambda: [])
+    monkeypatch.setattr(dev, "_cargo_runners", lambda: [])
     monkeypatch.setattr(dev, "_run", lambda cmd, env=None: seen.append((env or os.environ)["PATH"]) or 0)
     with served_opengrep("9.8.7") as (upstream, name):
         assert dev.test() == 0
@@ -348,7 +350,9 @@ def test_poms_under_pruned_dirs_are_ignored(tmp_path):
     _write(tmp_path / ".worktrees" / "branch" / "py" / "pyproject.toml")
     (tmp_path / ".worktrees" / "branch" / "py" / "tests").mkdir(parents=True)
     _write(tmp_path / ".worktrees" / "branch" / "java" / "pom.xml", _pom("in-worktree"))
+    _write(tmp_path / "target" / "package" / "Cargo.toml")
     assert dev._maven_root_poms(tmp_path) == []
+    assert dev._cargo_runners(tmp_path) == []
     assert dev._python_test_dirs(tmp_path) == []
 
 
@@ -373,6 +377,8 @@ def test_real_repo_discovery_contract():
     root = dev._ROOT
     assert _rel(dev._python_test_dirs(root), root) == {"py", "py/tackbox_report"}
     assert _rel(dev._maven_root_poms(root), root) == {"java/pom.xml", "java/report/pom.xml"}
+    assert dev._cargo_runners(root) == [
+        ["cargo", "test", "--locked", "--manifest-path", str(root / "markdown" / "Cargo.toml")]]
 
 
 
@@ -392,10 +398,9 @@ def test_test_fails_closed_without_gcc_on_windows(monkeypatch):
 
 
 def test_test_runs_every_discovered_runner_even_after_a_failure(monkeypatch):
-    # test() must invoke go, npm, and every discovered python + maven runner, and
-    # one failing runner must not short-circuit the rest (all-runners-run).
     monkeypatch.setattr(dev, "_python_runners", lambda *a, **k: [["PY1"], ["PY2"]])
     monkeypatch.setattr(dev, "_maven_runners", lambda *a, **k: [["MV1"], ["MV2"]])
+    monkeypatch.setattr(dev, "_cargo_runners", lambda *a, **k: [["CG1"]])
     ran = []
     monkeypatch.setattr(dev, "_bootstrap", lambda: 0)
     monkeypatch.setattr(dev, "_provision_opengrep", lambda: 0)
@@ -411,7 +416,7 @@ def test_test_runs_every_discovered_runner_even_after_a_failure(monkeypatch):
         rc = dev.test()
     assert ran == [
         (cmd, _FIXTURE_ENV)
-        for cmd in (dev._go_test_argv(), ["npm", "test"], ["PY1"], ["PY2"], ["MV1"], ["MV2"])
+        for cmd in (dev._go_test_argv(), ["npm", "test"], ["PY1"], ["PY2"], ["MV1"], ["MV2"], ["CG1"])
     ]
     assert rc != 0  # the PY1 failure surfaces
     assert "dev.py: npm test" in buf.getvalue()  # each runner announced before it runs

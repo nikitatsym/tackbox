@@ -18,12 +18,16 @@ The following host toolchains must be on `PATH`:
 - Bash for the shell gate tests (on Windows, the Bash shipped with Git for Windows);
 - Node.js with npm, at the major version `.github/workflows/ci.yml` sets up;
 - a JDK with Maven, at the Java release `java/pom.xml` sets;
+- rustup and the host's C linker (on Windows, Visual Studio Build Tools with
+  C++; on macOS, the Xcode command line tools). Run `rustup toolchain install`
+  in the repository root to get the Rust version and targets that
+  [rust-toolchain.toml](rust-toolchain.toml) pins, and again when that file
+  changes;
 - uv.
 
-Everything else - `node_modules`, Maven build output, Python virtual
-environments, Go modules, and the opengrep that `engines/manifest.json` pins -
-is reproduced by `dev.py check`; nothing needs to be synchronized by hand.
-`dev.py` fetches that opengrep from its upstream release into the tackbox
+`dev.py check` installs dependencies and builds the analyzers. The first run
+compiles Rust crates for every wheel target; later runs reuse `markdown/target`.
+`dev.py` fetches the pinned opengrep from its upstream release into the tackbox
 store on first use (see [docs/distribution.md](docs/distribution.md#the-store)),
 verifies its sha256 and version, and puts it first on `PATH`, where the Go
 wrapper tests find it; `tackbox lint` runs the same entry by its path. The
@@ -43,9 +47,10 @@ which builds any platform's wheel on any host (`--platform` takes several
 keys), and check each installed wheel against the fixture of
 [scripts/materialize_fixture.py](scripts/materialize_fixture.py) with
 [scripts/verify_fixture.py](scripts/verify_fixture.py), as the Termux smoke
-does. tackbox publishes no third-party engine: bumping one is a change to
-its pin in `engines/manifest.json` or to `engines/vendor/package-lock.json`
-([docs/distribution.md](docs/distribution.md#bumping-an-engine)).
+does. See [Bumping an engine](docs/distribution.md#bumping-an-engine) for
+third-party pins. After changing `markdown/Cargo.lock` or `rust-toolchain.toml`,
+run [scripts/rust_licenses.py](scripts/rust_licenses.py) to refresh the Rust
+license inventory and crate notices.
 
 The runtime helper libraries release on their own tags; see
 [docs/publishing-helpers.md](docs/publishing-helpers.md).
@@ -59,9 +64,8 @@ of argv, never a shell string:
 TACKBOX_OMP_COMMAND='["uv","run","--directory","/absolute/path/to/tackbox/py","python","-m","tackbox.cli"]'
 ```
 
-The extension appends `hook-protocol` itself, so the override names only the
-command. Without the override it runs `uvx tackbox@<npm package version>`,
-never `@latest`.
+The extension appends `hook-protocol` or `approval-request`. Without the
+override it runs `uvx tackbox@<npm package version>`, never `@latest`.
 
 ## Rule changes
 

@@ -265,7 +265,7 @@ def test_banner_shape_on_stderr(fixture_repo):
     banner = result.stderr.splitlines()[0]
     assert re.match(
         r"^tackbox \S+ engines=dev "
-        r"erclint=\S+ opengrep=\S+ node=\S+ eslint=\S+ markdownlint=\S+$",
+        r"erclint=\S+ opengrep=\S+ node=\S+ eslint=\S+ rumdl=\d\S+$",
         banner,
     ), f"unexpected banner: {banner!r}"
 

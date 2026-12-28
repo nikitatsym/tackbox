@@ -22,7 +22,7 @@ jobs:
             runner: macos-15
           - platform: windows-x86_64
             runner: windows-2022
-          # Go cross-compiles the Android wheel; Termux smoke runs it.
+          # Go and Rust cross-compile the Android wheel; Termux smoke runs it.
           - platform: android-aarch64
             runner: ubuntu-22.04
     steps:
@@ -42,6 +42,16 @@ jobs:
           cache: maven
 
       - uses: astral-sh/setup-uv@d31148d669074a8d0a63714ba94f3201e7020bc3 # v8.3.0
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            markdown/target
+          key: wheels-${{ matrix.platform }}-${{ hashFiles('rust-toolchain.toml', 'markdown/Cargo.*') }}
 
       - name: Build the wheel for ${{ matrix.platform }}
         shell: bash

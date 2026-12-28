@@ -74,17 +74,26 @@ function withCommand(command, callback) {
   return withEnv('TACKBOX_OMP_COMMAND', command, callback)
 }
 
-function load(host = fakeHost()) {
+function load(host = fakeHost(), openJournal = undefined, tools = []) {
   const handlers = new Map()
+  const schema = { describe: () => schema, int: () => schema, min: () => schema }
   const pi = {
+    zod: { object: fields => fields, string: () => schema, number: () => schema },
+    registerTool(tool) {
+      tools.push(tool)
+    },
     setLabel(label) {
       assert.equal(label, 'tackbox')
     },
     on(name, handler) {
-      handlers.set(name, handler)
+      const prior = handlers.get(name)
+      handlers.set(name, prior === undefined ? handler : async (...args) => {
+        await prior(...args)
+        return handler(...args)
+      })
     },
   }
-  extension(pi, Promise.resolve(host))
+  extension(pi, Promise.resolve(host), openJournal)
   return handlers
 }
 
@@ -252,12 +261,12 @@ test('hook failures include the cause and the end of child stderr', async () => 
   }
 })
 
-test('an ask waits on one untimed dialog; only yes runs the call, and a refusal says why', async () => {
+test('an ask waits on one untimed dialog that starts on No; only yes runs the call, and a refusal says why', async () => {
   assert.equal(await toolCall(answering('allow')), undefined)
   assert.deepEqual(await toolCall(answering('block', 'policy violation')), { block: true, reason: 'policy violation' })
   const approved = context({ confirm: true })
   assert.equal(await toolCall(answering('ask', 'approve this'), preInput(), approved), undefined)
-  assert.deepEqual(approved.confirmations, [{ title: 'tackbox approval', reason: 'approve this', opts: undefined }])
+  assert.deepEqual(approved.confirmations, [{ title: 'tackbox approval', reason: 'approve this', opts: { initialIndex: 1 } }])
   for (const answer of [false, undefined]) {
     const declined = context({ confirm: answer === undefined ? 'later' : answer })
     const result = await toolCall(answering('ask', 'approve this'), preInput(), declined)
@@ -265,7 +274,7 @@ test('an ask waits on one untimed dialog; only yes runs the call, and a refusal 
     assert.match(result.reason, /not approved \(the dialog was declined or dismissed\)/)
   }
   const headless = await toolCall(answering('ask', 'approve this'), preInput(), context({ hasUI: false }))
-  assert.match(headless.reason, /^approve this\n\nThis needs the owner's approval, .*The main agent or the owner must make this change\.$/s)
+  assert.match(headless.reason, /^approve this\n\nThis needs the owner's approval, .*call tackbox_approve.*The main agent or the owner must make any other change\.$/s)
   const dialogless = await toolCall(answering('ask', 'approve this'), preInput(), context({ noConfirm: true }))
   assert.match(dialogless.reason, /no confirmation dialog/)
 })
@@ -359,7 +368,7 @@ test('a session without a UI reports to the owner through the last session that 
   const ask = 'approve suppression marker in .tackbox/approvals: a.py: no-report: retried by the caller'
   const asked = await withCommand(answering('ask', ask), () => child.get('tool_call')({ toolName: 'edit', toolCallId: 'sub', input: preInput() }, sub))
   assert.equal(asked.block, true)
-  assert.match(asked.reason, /The main agent or the owner must make this change/)
+  assert.match(asked.reason, /The main agent or the owner must make any other change/)
   await withCommand(answering('block', 'a.js:1: TBX001: fix it'), () => child.get('tool_result')({
     toolName: 'edit', toolCallId: 'sub', input: preInput(), details: detail(), isError: false, content: [],
   }, sub))
@@ -578,6 +587,41 @@ test('deleting a committed file with an approved marker reports the orphaned app
   assert.equal(result.isError, true)
   assert.equal(ctx.notifications.length, 1)
   assert.match(ctx.notifications[0].text, /^tackbox: \.tackbox\/approvals:1: approval has no matching marker/)
+})
+
+test('a subagent gets one marker approved in the main session, and its finding is gone', async () => {
+  const repo = localRepository('approve-marker')
+  const file = path.join(repo, 'a.py')
+  writeFileSync(file, 'def run():\n    try:\n        work()\n    except ValueError:\n        # no-report: the caller retries\n        pass\n')
+  const sessionManager = { getArtifactsDir: () => repo, getArtifactManager: () => ({ dir: repo }) }
+  const main = { ...context({ cwd: repo }), agent: { kind: 'main', id: 'Main', name: 'main' }, sessionManager }
+  const child = {
+    ...context({ cwd: repo, hasUI: false }), agent: { kind: 'sub', id: 'Fixer', parentId: 'Main', name: 'task' }, sessionManager,
+  }
+  const asked = []
+  main.ui.approve = async prompt => {
+    asked.push(prompt.full)
+    return 'once'
+  }
+  const changes = []
+  const openJournal = async () => async change => { changes.push([change.agent, change.parent]) }
+  const owner = load(fakeHost(), openJournal)
+  const tools = []
+  load(fakeHost(), openJournal, tools)
+  const lint = () => toolResult(localCliCommand(), { details: { path: file, op: 'update' } }, child)
+  assert.match((await lint()).content.at(-1).text, /unapproved no-report marker/)
+  await owner.get('session_start')({}, main)
+  const result = await withCommand(localCliCommand(), () => (
+    tools[0].execute('call', { path: 'a.py', line: 5 }, undefined, undefined, child)
+  ))
+  await owner.get('session_shutdown')({}, main)
+  assert.equal(result.isError, false, result.content[0].text)
+  assert.equal(asked.length, 1)
+  assert.equal(
+    readFileSync(path.join(repo, '.tackbox', 'approvals'), 'utf8'), 'a.py#run: no-report: the caller retries\n',
+  )
+  assert.deepEqual(changes, [['Fixer', 'Main']])
+  assert.equal(await lint(), undefined)
 })
 
 test('a move with identical text is checked at both ends, not skipped as unchanged', async () => {

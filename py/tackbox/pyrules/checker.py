@@ -356,8 +356,11 @@ def _exit_call(handler: ast.ExceptHandler) -> ast.Call | None:
     return None
 
 
-def _is_useless(handler: ast.ExceptHandler) -> bool:
-    """Body is exactly `raise` (bare) or `raise <caught-name>` - a no-op wrapper."""
+def _is_useless(try_node: ast.Try, handler: ast.ExceptHandler) -> bool:
+    """The last except of its try, whose body is exactly `raise` or `raise <caught-name>`.
+    An earlier one can keep its exceptions from a broader except below it."""
+    if handler is not try_node.handlers[-1]:
+        return False
     if len(handler.body) != 1 or not isinstance(handler.body[0], ast.Raise):
         return False
     r = handler.body[0]
@@ -367,6 +370,7 @@ def _is_useless(handler: ast.ExceptHandler) -> bool:
         handler.name is not None
         and isinstance(r.exc, ast.Name)
         and r.exc.id == handler.name
+        and r.cause is None
     )
 
 
@@ -562,7 +566,7 @@ class _Visitor(ast.NodeVisitor):
         if reraise is not None:
             self._add(reraise, "TBX004")
 
-        if _is_useless(handler):
+        if _is_useless(try_node, handler):
             self._add(handler, "TBX005")
 
         exit_call = _exit_call(handler)

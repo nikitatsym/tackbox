@@ -206,10 +206,11 @@ def test_published_tarball_excludes_test_suites():
             "js/report/node.d.mts",
             "js/omp/index.mjs",
             "js/omp/index.js",
+            "js/omp/approve.js",
+            "js/omp/approval-route.js",
             "js/omp/hook.js",
             "js/omp/payload.js",
             "bin/tackbox-eslint.js",
-            "bin/tackbox-mdlint.js",
             "eslint.config.preset.js",
         ):
             assert required in paths, f"npm tarball missing required file {required}"

@@ -1,7 +1,7 @@
 {
   "name": "tackbox",
   "version": "0.1.0",
-  "description": "ESLint and Markdown lint plugins, an Oh My Pi extension, plus direct error-reporting helpers for JavaScript and TypeScript.",
+  "description": "ESLint plugin, Oh My Pi extension, and direct error-reporting helpers for JavaScript and TypeScript.",
   "license": "MIT",
   "main": "./js/eslint-plugin.js",
   "exports": {
@@ -18,8 +18,7 @@
   "bin": {
     "tackbox-claude-hook": "./bin/tackbox-claude-hook.js",
     "tackbox-codex-hook": "./bin/tackbox-codex-hook.js",
-    "tackbox-eslint": "./bin/tackbox-eslint.js",
-    "tackbox-mdlint": "./bin/tackbox-mdlint.js"
+    "tackbox-eslint": "./bin/tackbox-eslint.js"
   },
   "omp": {
     "extensions": [
@@ -30,11 +29,12 @@
     "js/eslint-plugin.js",
     "js/report/",
     "js/rules/",
-    "js/markdownlint-rules/",
     "js/claude/",
     "js/codex/",
     "js/omp/index.mjs",
     "js/omp/index.js",
+    "js/omp/approve.js",
+    "js/omp/approval-route.js",
     "js/omp/hook.js",
     "js/omp/payload.js",
     "js/README.md",
@@ -61,7 +61,6 @@
     "@typescript-eslint/parser": "^8.0.0",
     "@typescript-eslint/eslint-plugin": "^8.0.0",
     "espree": "^11.2.0",
-    "markdownlint": "0.42.2",
     "svelte": "^5.0.0",
     "svelte-eslint-parser": "^1.6.0"
   },

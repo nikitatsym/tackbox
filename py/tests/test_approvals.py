@@ -38,7 +38,7 @@ def build(tmp_path: Path, files: dict[str, str], manifest: str | None = None) ->
 
 def check(root: Path) -> approvals.Report:
     files = [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
-    return approvals.check(root, files, _MARKER_RE, lambda rel: scopes.language_for(rel) is not None)
+    return approvals.check(root, files, _MARKER_RE, lambda rel, _language: scopes.language_for(rel) is not None)
 
 
 # -- parse + escaping-aware split

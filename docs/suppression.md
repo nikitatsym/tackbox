@@ -10,7 +10,7 @@ ordinary comment token:
 
 - Go, Java, JS/TS, [Rust](rules.md#rust): a `//` line comment. Block comments
   are never markers, except for [`dup-ok`](rules.md#duplication-dup001-dup002-dup003).
-- Python: a `#` comment.
+- Python, [shell](rules.md#shell), [PowerShell](rules.md#powershell): `#`.
 - Svelte: inside `<script>` blocks the `//` form works as in JS/TS;
   the template adds two forms - a `//` comment inside a `{...}`
   expression (line-adjacent, as ever) and an HTML comment
@@ -28,8 +28,8 @@ standalone comment lines. The marker line itself must meet the minimum
 length and is the only line copied into the approval. A blank line or
 intervening code ends the comment block.
 
-A skip or expected failure needs `test-skip` above the call, mark,
-annotation or attribute in every language. Keep the framework reason for
+A recognized skip or expected failure needs `test-skip` above the call, mark,
+annotation or attribute. Keep the framework reason for
 people reading the test output; it cannot replace the marker or its approval.
 For example, in `test_device.py`:
 
@@ -87,11 +87,11 @@ run follows that tool's configuration. See [direct ESLint integration](../js/REA
 
 The [language references](rules.md) list the recognized forms. Scanner
 ignores (`nosem`, `nosemgrep`, `noopengrep`, `ast-grep-ignore`, `NOSONAR`)
-are checked in Python, Go, Java, Rust, JS, TS and Svelte. Formatter switches
-are not suppressions. A directive can still work after an explanation in
-one comment, for example `# best effort  # noqa: BLE001`. Some scanners
-recognize a keyword anywhere in the comment, even in prose. The checks
-recognize syntax, not whether the project actually runs the tool.
+are checked in Python, Go, Java, Rust, JS, TS and Svelte. Shell and PowerShell
+cover only ShellCheck's `disable` and the `SuppressMessage` attribute respectively.
+Formatter switches are not suppressions. A directive can follow an explanation
+(`# best effort  # noqa: BLE001`); some scanners recognize a keyword even in
+prose. The checks recognize syntax, not whether the project runs the tool.
 
 ### Marker inventory
 
@@ -108,10 +108,10 @@ in raw source instead ([escapes](escapes.md)).
 Remove the marker and its approval together. For an unapproved marker,
 the approval diagnostic replaces MARK001.
 
-Every rule that honors the marker must have checked the file. A failed or
-skipped check, a parse error or a Go build constraint can prevent a verdict.
-If the same engine still reports a finding in the file, fix it first: the
-marker may just be misplaced.
+Every rule that honors the marker must have checked the file. A skipped or
+failed check, SH001, PS000, other parse errors or a Go build constraint can
+prevent a verdict. Fix any other findings from that engine first: the marker
+may just be misplaced.
 
 `dup-ok` requires a comparison of all eligible files, since the other copy
 may be outside the lint scope. If jscpd skips any code (files over 1 MB,
@@ -123,15 +123,16 @@ MARK001 skips `long-comment` and `//` markers in Svelte template expressions.
 The format and example are in the [README](../README.md#approval-manifest);
 `--draft` and the exit codes are under [Commands](../README.md#commands).
 
-The chain walks functions, classes, methods, Rust modules, traits and
-`impl` blocks, or Markdown headings, joined by `.`; an entry with no `#`
-sits at file scope. In Rust, `impl A` contributes `A` and `impl Close for A`
-contributes `<A as Close>`, so `lib.rs#io.A.close` and
+The chain walks functions, classes, methods, PowerShell enums, Rust modules,
+traits and `impl` blocks, or Markdown headings, joined by `.`; an entry with
+no `#` sits at file scope. In Rust, `impl A` contributes `A` and
+`impl Close for A` contributes `<A as Close>`, so `lib.rs#io.A.close` and
 `lib.rs#io.<A as Close>.close` are distinct. Generic arguments stay in the
 address, with whitespace removed from the type and trait names.
-Anonymous scopes (lambdas, arrows, closures, IIFEs) appear as 8-hex content hashes; Java
-overloads carry a parameter-type signature; same-name siblings take
-an `@k` ordinal. Repeat the line for each identical occurrence.
+Anonymous scopes (lambdas, arrows, closures, IIFEs, PowerShell script blocks)
+appear as 8-hex content hashes; Java overloads carry a parameter-type
+signature; same-name siblings take an `@k` ordinal. Repeat the line for each
+identical occurrence.
 
 Every marker needs a covering entry and every entry a live marker; an entry
 without one is an orphan. `tackbox lint` reports both under an
@@ -139,19 +140,15 @@ without one is an orphan. `tackbox lint` reports both under an
 carries markers, generate the lines with `tackbox approvals --draft`, review
 them line by line, and commit.
 
-Only markers in files an engine would lint participate in the check
-(D012): a marker in a Go `testdata/` path or a non-lintable fixture
-extension (a `.java.txt`) is dead text - no entry needed, no
-question - while the `.tackbox/reporters` gate stays unconditional.
+Only markers in lintable files count (D012). A Go `testdata/` file, a
+`.java.txt` fixture or a `.sh` file for an [unknown interpreter](rules.md#shell)
+needs no entry. The `.tackbox/reporters` gate is unconditional.
 
-Removing a manifest line is free; a marker whose text, scope, or count
-changes needs its entry updated. In an agent session the file tools change
-the manifest only through its full new text, and the owner approves each line
-it adds. A shell or eval call that names the manifest is refused unless it
-only reads it, a guardrail on literal names
-([agent hook](agent-hook.md#session-and-gates)). A write that does not name it
-still reaches the tree, where the whole-tree check establishes that markers and
-entries agree, not that the owner approved them.
+Update the entry when a marker's text, scope or count changes. The
+[agent hook](agent-hook.md#session-and-gates) asks before adding lines, not
+removing them. In Oh My Pi an agent can ask for
+[one marker](agent-hook.md#asking-for-one-marker). The whole-tree check
+establishes that markers and entries agree, not that the owner approved them.
 
 Approval messages show the suppressed rule's text or identify an
 [unused marker](#unused-markers-mark001) when possible. Otherwise check the

@@ -183,7 +183,7 @@ def machine_findings(tmp_path_factory):
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(source)
-    plan = dispatch(list(FIXTURE_FILES), active_engines())
+    plan = dispatch(list(FIXTURE_FILES), active_engines(), repo, [])
     results = run_engines(plan, repo, TACKBOX_ROOT, machine=True)
     return [f for r in results for f in located_findings(r.engine_id, r.stdout, repo)]
 
@@ -250,7 +250,8 @@ def test_real_jscpd_applies_both_clone_limits(tmp_path):
     (tmp_path / "sub").mkdir()
     for rel, source in sources.items():
         (tmp_path / rel).write_text(source)
-    plan = dispatch(list(sources), [engine for engine in active_engines() if engine.id == "tackbox-jscpd"])
+    plan = dispatch(list(sources), [engine for engine in active_engines() if engine.id == "tackbox-jscpd"],
+                    tmp_path, [])
     [result] = run_engines(plan, tmp_path, TACKBOX_ROOT, machine=True)
     findings = located_findings(result.engine_id, result.stdout, tmp_path)
     assert {(f.rule, f.file, f.line) for f in findings} == {
@@ -291,13 +292,13 @@ def test_machine_suppression_preserves_the_underlying_violation(
     (tmp_path / "go.mod").write_text(GO_MOD)
     target = tmp_path / filename
     target.write_text(source)
-    plan = dispatch([filename], [engine for engine in active_engines() if engine.id == engine_id])
+    plan = dispatch([filename], [engine for engine in active_engines() if engine.id == engine_id], tmp_path, [])
     [marked] = run_engines(plan, tmp_path, TACKBOX_ROOT, machine=True)
     [finding] = [f for f in located_findings(engine_id, marked.stdout, tmp_path) if f.rule == rule]
     assert finding.suppressed and finding.marker_kind == "no-report"
     assert finding.marker_line == marker_line
     assert marked.exit_code == 0
-    report = approvals.check(tmp_path, [filename], _MARKER_RE, lambda rel: rel == filename)
+    report = approvals.check(tmp_path, [filename], _MARKER_RE, lambda rel, _language: rel == filename)
     [message] = approvals.render_blocks(report, [finding])
     assert finding.message in message
     assert "suppressed by an unapproved no-report marker" in message

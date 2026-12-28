@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-
+from materialize_fixture import EXPECTED_FINDINGS
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "materialize_fixture.py"
@@ -43,13 +43,8 @@ def _run(target: Path) -> None:
 def test_materialize_creates_expected_layout(tmp_path):
     root = tmp_path / "fx"
     _run(root)
-    assert (root / "go.mod").is_file()
-    assert (root / "pkga" / "violate.go").is_file()
-    assert (root / "pkgb" / "recover.go").is_file()
-    assert (root / "swallow.js").is_file()
-    assert (root / "notes.md").is_file()
-    assert (root / "Handler.java").is_file()
-    assert (root / "javasub" / "Deep.java").is_file()
+    for name in ("go.mod", "dev.py", *(path for _, path in EXPECTED_FINDINGS)):
+        assert (root / name).is_file(), name
     assert (root / ".git").is_dir()
 
 
@@ -64,6 +59,13 @@ def test_planted_violations_are_present(tmp_path):
     assert "catch" in swallow and swallow.count("{") == 2
     md = (root / "notes.md").read_text()
     assert "\u2014" in md, "em-dash (U+2014) is the mdlint violation carrier"
+    assert "(guide.md#missing)" in md, "the dead fragment is the MD-LINK carrier"
+    assert (root / "guide.md").read_text() == "# Guide\n", "the link target exists without that heading"
+    rust = (root / "discard.rs").read_text()
+    assert "let _ = std::fs::remove_file" in rust and ".flat_map(Result::ok)" in rust
+    shell = (root / "deploy").read_text()
+    assert shell.startswith("#!/usr/bin/env bash\n") and "|| true\n" in shell
+    assert "catch {\n}" in (root / "cleanup.ps1").read_text(), "empty catch is the PS001 carrier"
     handler = (root / "Handler.java").read_text()
     assert "catch (Exception e) {\n        }" in handler, "empty catch is the JV001 carrier"
     deep = (root / "javasub" / "Deep.java").read_text()

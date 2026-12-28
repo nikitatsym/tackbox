@@ -14,6 +14,7 @@ import os
 import stat
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -375,10 +376,13 @@ def test_dev_eslint_argv_uses_files_from_not_positional(tmp_path):
     assert _lines(_after(argv, "--files-from")) == ["a.js", "b.ts"]
 
 
-def test_dev_mdlint_argv_uses_files_from_not_positional(tmp_path):
+def test_dev_mdlint_argv_uses_files_from_not_positional(monkeypatch, tmp_path):
+    binary = Path("/fake/bin/tackbox-mdlint")
+    monkeypatch.setattr(engines, "_built_mdlint", lambda root: binary)
     argv = _dev("tackbox-mdlint").build_argv(
         Path("/repo"), Path("/tb"), ["a.md", "b.md"], (), tmp_path
     )
+    assert argv[0] == str(binary)
     assert "--files-from" in argv
     assert "a.md" not in argv and "b.md" not in argv
     assert _lines(_after(argv, "--files-from")) == ["a.md", "b.md"]
@@ -398,11 +402,11 @@ def test_hermetic_eslint_argv_uses_files_from(monkeypatch, tmp_path):
     assert _lines(_after(argv, "--files-from")) == ["a.js"]
 
 
-def test_hermetic_mdlint_argv_uses_files_from(monkeypatch, tmp_path):
-    _resolve_to(monkeypatch, tmp_path / "node")
+def test_hermetic_mdlint_argv_uses_files_from(tmp_path):
     argv = _herm("tackbox-mdlint").build_argv(
         Path("/repo"), Path("/tb"), ["a.md"], (), tmp_path
     )
+    assert argv[0] == str(engines._hermetic_erclint_bin("tackbox-mdlint"))
     assert "--files-from" in argv
     assert "a.md" not in argv
     assert _lines(_after(argv, "--files-from")) == ["a.md"]
@@ -486,15 +490,23 @@ def _mdlint_run(engine, tmp_path):
 
 def test_dev_mdlint_run_appends_repo_root_and_link_targets(tmp_path):
     run = _mdlint_run(_dev("tackbox-mdlint"), None)
-    argv = engines._link_target_argv(run, ["node", "wrapper", "--files-from", "L"], tmp_path)
-    assert argv[:4] == ["node", "wrapper", "--files-from", "L"]
+    argv = engines._link_target_argv(run, ["tackbox-mdlint", "--files-from", "L"], tmp_path)
+    assert argv[:3] == ["tackbox-mdlint", "--files-from", "L"]
     assert argv[argv.index("--repo-root") + 1] == str(Path("/repo"))
     assert "--link-targets-from" in argv
 
 
+def test_only_mdlint_gets_a_cache_directory_and_only_when_caching(tmp_path):
+    run = _mdlint_run(_dev("tackbox-mdlint"), None)
+    assert engines._own_cache_argv(run, ["bin"]) == ["bin"]
+    cached = replace(run, cache_dir=tmp_path)
+    assert engines._own_cache_argv(cached, ["bin"]) == ["bin", "--cache-dir", str(tmp_path / "tackbox-mdlint")]
+    assert engines._own_cache_argv(replace(cached, engine=_dev("tackbox-eslint")), ["bin"]) == ["bin"]
+
+
 def test_dev_mdlint_run_writes_the_inventory_the_wrapper_reads(tmp_path):
     run = _mdlint_run(_dev("tackbox-mdlint"), None)
-    argv = engines._link_target_argv(run, ["node", "wrapper"], tmp_path)
+    argv = engines._link_target_argv(run, ["tackbox-mdlint"], tmp_path)
     assert _lines(_after(argv, "--link-targets-from")) == ["F\ta.md", "F\tdocs/b.md"]
 
 

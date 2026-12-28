@@ -233,6 +233,19 @@ def test_gc_soft_cap_keeps_newest_and_drops_oldest(tmp_path):
     assert remaining == ["mark3.eng", "mark4.eng", "mark5.eng"]
 
 
+@pytest.mark.parametrize("source", [
+    "markdown/src/main.rs", "markdown/Cargo.lock", "py/tackbox/sources.py", "py/tackbox/shelllint.py",
+    "py/tackbox/pslint.py", "py/tackbox/psparse.py", "py/tackbox/psgrammar.py", "py/tackbox/filelint.py",
+])
+def test_dev_hash_follows_the_script_and_markdown_analyzers(tmp_path, source):
+    path = tmp_path / source
+    path.parent.mkdir(parents=True)
+    path.write_text("old")
+    before = cache.engines_hash_dev(tmp_path)
+    path.write_text("new")
+    assert cache.engines_hash_dev(tmp_path) != before
+
+
 def test_gc_soft_cap_no_op_under_cap(tmp_path):
     d = tmp_path / "eng-hash"
     d.mkdir()

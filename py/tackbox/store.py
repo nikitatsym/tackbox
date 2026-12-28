@@ -1,14 +1,9 @@
 """The per-user store of the third-party engines tackbox runs, fetched upstream.
 
-An entry is one pinned artifact: an upstream download verified by its sha256
-(opengrep, jscpd, the Node.js build), the npm packages of the pinned lockfile,
-or, where upstream ships no binary, a crates.io crate built with the system
-Rust toolchain. It lives in `<store>/<name>-<version>-<recipe digest>`, is
-built in a private temp dir under a per-entry OS lock, and appears by one
-rename: concurrent first runs fetch once and no reader sees a partial tree. A
-record inside each entry keeps its recipe and tree digest for `tackbox doctor`.
-An entry is used only when its record names the requested recipe and its
-expected files exist; any other directory under that name is refused.
+Each entry is keyed by name, version and recipe digest. A per-entry lock and
+one rename keep concurrent first runs from fetching twice or seeing partial
+installs. Reuse requires matching recipes and expected files; `tackbox doctor`
+also compares the tree digest recorded at install.
 
 Standard library only: dev.py runs this module on the plain system Python, and
 the runtime and the wheel builder import it too.
@@ -26,6 +21,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 import zipfile
@@ -42,10 +38,8 @@ from .hashing import sha256_file
 STORE_ENV = "TACKBOX_STORE"
 RECORD = ".tackbox-entry.json"
 
-_OFFLINE = (
-    "without network access, point TACKBOX_STORE at a copy of a store that holds it, "
-    "or set TACKBOX_USE_INSTALLED=1 to run the tools on PATH"
-)
+_OFFLINE = "without network access, point TACKBOX_STORE at a copy of a store that holds it"
+_OFFLINE_TOOL = f"{_OFFLINE}, or set TACKBOX_USE_INSTALLED=1 to run the tools on PATH"
 
 # Runtime (system, machine) -> the platform key engines/manifest.json pins by.
 _PLATFORM_KEYS = {
@@ -74,9 +68,11 @@ _NPM_INSTALL_FLAGS = (
 # Lockfile package flags of entries `npm ci --omit=dev` may leave out.
 _NPM_SKIPPABLE = ("dev", "optional", "devOptional")
 
-_DOWNLOAD_KEYS = ("version", "source_url", "archive_sha256", "bin_name")
+_SOURCE_KEYS = ("version", "source_url", "archive_sha256")
+_DOWNLOAD_KEYS = (*_SOURCE_KEYS, "bin_name")
 _CARGO_KEYS = (*_DOWNLOAD_KEYS, "cargo_bin")
 _NODE_KEYS = (*_DOWNLOAD_KEYS, "archive_root", "npm_cli")
+_PACKAGE_KEYS = (*_SOURCE_KEYS, "python_package")
 
 _LOCKFILE_FAIL_IMMEDIATELY = 0x1
 _LOCKFILE_EXCLUSIVE_LOCK = 0x2
@@ -251,20 +247,42 @@ def validate_pin(name: str, pin: dict) -> None:
     """Refuse a manifest pin that lacks what its kind needs to be fetched."""
     if not isinstance(pin, dict):
         raise EnginesStoreError(f"the {name} pin is not an object: {pin!r}")
-    keys = _CARGO_KEYS if "cargo_bin" in pin else _NODE_KEYS if name == "node" else _DOWNLOAD_KEYS
+    if "python_package" in pin:
+        _require_keys(name, pin, (*_PACKAGE_KEYS, "runtime", "setuptools"))
+        _require_keys(f"{name} runtime", pin["runtime"], _PACKAGE_KEYS)
+        _require_keys(f"{name} setuptools", pin["setuptools"], _SOURCE_KEYS)
+        return
+    _require_keys(name, pin, _CARGO_KEYS if "cargo_bin" in pin else _NODE_KEYS if name == "node" else _DOWNLOAD_KEYS)
+
+
+def _require_keys(name: str, pin: dict, keys: tuple[str, ...]) -> None:
     missing = [key for key in keys if not pin.get(key)]
     if missing:
         raise EnginesStoreError(f"the {name} pin lacks {', '.join(missing)}: {pin!r}")
 
 
 def ensure_tool(name: str, pin: dict) -> Path:
-    """The store entry for one pinned engine; its executable is `entry / pin["bin_name"]`."""
+    """Return the directory containing `bin_name`, or the import root for Python packages."""
     validate_pin(name, pin)
     what = f"{name} {pin['version']}"
-    build = _cargo_build if "cargo_bin" in pin else _download_build
-    artifacts = (pin["bin_name"], *(Path(library).name for library in pin.get("archive_libraries", ())),
-                 *((pin["npm_cli"],) if "npm_cli" in pin else ()))
-    return ensure(name, pin["version"], pin, lambda tree, work: build(what, pin, tree, work), artifacts)
+    if "python_package" in pin:
+        build = _python_build
+        artifacts = tuple(f"{package['python_package']}/__init__.py" for package in (pin["runtime"], pin))
+    else:
+        build = _cargo_build if "cargo_bin" in pin else _download_build
+        artifacts = (pin["bin_name"], *(Path(library).name for library in pin.get("archive_libraries", ())),
+                     *((pin["npm_cli"],) if "npm_cli" in pin else ()))
+    return ensure(name, pin["version"], _recipe(pin), lambda tree, work: build(what, pin, tree, work), artifacts)
+
+
+def tool_entry(name: str, pin: dict) -> Path:
+    """Where ensure_tool keeps the pin's entry, installed or not."""
+    return entry_dir(name, pin["version"], _recipe(pin))
+
+
+def _recipe(pin: dict) -> dict:
+    # A compiled Python module loads only in the Python ABI it was built for.
+    return {**pin, "python_abi": sysconfig.get_config_var("EXT_SUFFIX")} if "python_package" in pin else pin
 
 
 def ensure_npm(lock_dir: Path, npm: Callable[[], tuple[list[str], dict[str, str]]]) -> Path:
@@ -328,7 +346,7 @@ def _installed_version(manifest: Path) -> str | None:
     return data.get("version") if isinstance(data, dict) else None
 
 
-def download(url: str, sha256: str, dest: Path, what: str) -> None:
+def download(url: str, sha256: str, dest: Path, what: str, offline: str = _OFFLINE_TOOL) -> None:
     """Fetch `url` into `dest`, refusing bytes that differ from the pinned sha256."""
     print(f"tackbox: fetching {what} from {url}", file=sys.stderr, flush=True)
     digest = hashlib.sha256()
@@ -340,7 +358,7 @@ def download(url: str, sha256: str, dest: Path, what: str) -> None:
                 out.write(chunk)
                 size += len(chunk)
     except (OSError, http.client.HTTPException) as error:
-        raise EnginesStoreError(f"cannot fetch {what} from {url}: {error}; {_OFFLINE}") from error
+        raise EnginesStoreError(f"cannot fetch {what} from {url}: {error}; {offline}") from error
     if digest.hexdigest() != sha256:
         raise EnginesStoreError(
             f"{what} from {url} is not the pinned file: {size} bytes with sha256 "
@@ -376,12 +394,7 @@ def _cargo_build(what: str, pin: dict, tree: Path, work: Path) -> None:
         )
     crate = work / "source.crate"
     download(pin["source_url"], pin["archive_sha256"], crate, f"{what} source")
-    with tarfile.open(crate) as tf:
-        tf.extractall(work / "src", filter="data")
-    roots = list((work / "src").iterdir())
-    if len(roots) != 1:
-        raise EnginesStoreError(f"{what}: {pin['source_url']} unpacks to {len(roots)} top-level entries, not one crate")
-    (source,) = roots
+    source = _unpack_source(crate, work / "src", what, pin)
     print(f"tackbox: building {what} with {cargo}; this happens once", file=sys.stderr, flush=True)
     try:
         completed = proc.run(
@@ -399,6 +412,48 @@ def _cargo_build(what: str, pin: dict, tree: Path, work: Path) -> None:
     exe = tree / pin["bin_name"]
     shutil.copyfile(built, exe)
     exe.chmod(exe.stat().st_mode | 0o111)
+
+
+def _python_build(what: str, pin: dict, tree: Path, work: Path) -> None:
+    # Use the pinned backend instead of letting an installer fetch setuptools.
+    backend = work / "setuptools"
+    wheel = work / "setuptools.whl"
+    download(pin["setuptools"]["source_url"], pin["setuptools"]["archive_sha256"], wheel,
+             f"setuptools {pin['setuptools']['version']} to build {what}", _OFFLINE)
+    with zipfile.ZipFile(wheel) as zf:
+        zf.extractall(backend)
+    env = {name: value for name, value in os.environ.items() if not name.startswith("PYTHON")}
+    env["PYTHONPATH"] = str(backend)
+    for package in (pin["runtime"], pin):
+        module = package["python_package"]
+        label = f"{module} {package['version']}"
+        archive = work / f"{module}.tar.gz"
+        download(package["source_url"], package["archive_sha256"], archive, f"{label} source", _OFFLINE)
+        source = _unpack_source(archive, work / module, label, package)
+        print(f"tackbox: building {label} for {what}; this happens once per Python version",
+              file=sys.stderr, flush=True)
+        try:
+            completed = proc.run(
+                [sys.executable, "setup.py", "--no-user-cfg", "build", "--build-lib", str(tree),
+                 "--build-temp", str(work / f"{module}-objects")],
+                cwd=source, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+        except OSError as error:
+            raise EnginesStoreError(f"cannot run {sys.executable}: {error}") from error
+        if completed.returncode != 0:
+            raise EnginesStoreError(
+                f"building {label} for {what} failed (exit {completed.returncode}); it needs a C compiler "
+                f"and the Python headers (Termux: pkg install clang python): {_tail(completed.stdout)}"
+            )
+
+
+def _unpack_source(archive: Path, dest: Path, what: str, pin: dict) -> Path:
+    with tarfile.open(archive) as tf:
+        tf.extractall(dest, filter="data")
+    roots = list(dest.iterdir())
+    if len(roots) != 1:
+        raise EnginesStoreError(f"{what}: {pin['source_url']} unpacks to {len(roots)} top-level entries, not one")
+    return roots[0]
 
 
 def _extract_member(archive: Path, member: str, dest: Path, what: str) -> None:

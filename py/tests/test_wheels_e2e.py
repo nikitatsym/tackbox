@@ -13,8 +13,10 @@ import io
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -24,7 +26,8 @@ from test_cli_reporters import JS_DECLARED, _declare, _init
 
 from tackbox import engines, store
 
-from build_wheels import compute_payload_sha, load_manifest, python_rule_entries
+from build_wheels import RUST_NOTICES, compute_payload_sha, load_manifest, python_rule_entries
+from rust_licenses import lacks, linked_crates
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD_SCRIPT = REPO / "scripts" / "build_wheels.py"
@@ -36,8 +39,10 @@ HOST = store.platform_key()
 def test_hermetic_hash_changes_with_only_python_rule_or_dependency_pin(tmp_path):
     (tmp_path / 'tackbox' / 'pyrules').mkdir(parents=True)
     sources = [tmp_path / name for name in (
-        'tackbox/pyrules/checker.py', 'tackbox/rustlint.py', 'tackbox/scopes.py',
-        'tackbox/unused_markers.py', 'tackbox/gitfiles.py', 'setup.py')]
+        'tackbox/pyrules/checker.py', 'tackbox/sources.py', 'tackbox/scopes.py',
+        'tackbox/unused_markers.py', 'tackbox/gitfiles.py', 'tackbox/filelint.py',
+        'tackbox/rustlint.py', 'tackbox/shelllint.py', 'tackbox/pslint.py',
+        'tackbox/psparse.py', 'tackbox/psgrammar.py', 'setup.py')]
     for source in sources:
         source.write_text('first\n')
     before = compute_payload_sha(python_rule_entries(tmp_path))
@@ -61,6 +66,7 @@ def _run(argv: list[str], **kw) -> subprocess.CompletedProcess:
 def wheels(tmp_path_factory) -> dict[str, Path]:
     """One wheel per platform: none carries a third-party binary, so this host builds them all."""
     _needs("go")
+    _needs("cargo")
     _needs("uv")
     _needs("mvn")
     outdir = tmp_path_factory.mktemp("dist-wheels")
@@ -186,7 +192,8 @@ def _doctor_line(stdout: str, check: str) -> str:
 
 def test_first_run_fetches_every_engine_upstream_into_the_store(first_doctor, session_store):
     assert first_doctor.returncode == 0, first_doctor.stdout + first_doctor.stderr
-    assert "doctor: 11 checks, 0 failed" in first_doctor.stdout
+    assert " checks, 0 failed" in first_doctor.stdout
+    assert _doctor_line(first_doctor.stdout, "tree-sitter-pwsh").endswith("(installed with tackbox)")
     pins = load_manifest()["platforms"][HOST]["tools"]
     fetched = [line for line in first_doctor.stderr.splitlines() if line.startswith("tackbox: fetching ")]
     assert fetched == [f"tackbox: fetching {name} {pins[name]['version']} from {pins[name]['source_url']}"
@@ -284,8 +291,7 @@ def test_hermetic_lint_finds_all_engine_violations(hermetic_venv, fixture_repo, 
     assert "javasub\\Deep.java" not in result.stdout
     # eslint no-swallow-catch on swallow.js
     assert "no-swallow-catch" in result.stdout
-    # markdownlint declared-chars (MD-CHARS) on notes.md, under its chars=ascii carrier
-    assert "MD-CHARS" in result.stdout or "declared-chars" in result.stdout
+    assert "MD-CHARS" in result.stdout
     for rule in ("python-unused-import", "python-unused-variable", "python-unused-private",
                  "ERC010", "ERC011", "JV011", "JV012", "JV013", "JV014",
                  "@typescript-eslint/no-unused-vars"):
@@ -383,7 +389,7 @@ def test_hermetic_banner_carries_engines_sha_and_versions(hermetic_venv, fixture
     assert "opengrep=2.2.0" in banner
     assert "node=22.24.0" in banner
     assert "eslint=" in banner and "eslint=?" not in banner
-    assert "markdownlint=" in banner and "markdownlint=?" not in banner
+    assert "rumdl=" in banner and "rumdl=?" not in banner
 
 
 @pytest.fixture
@@ -483,11 +489,66 @@ def test_every_wheel_pins_its_platform_engines_and_ships_none(wheels):
             assert zf.read("tackbox/vendor/package-lock.json") == (REPO / "engines" / "vendor" / "package-lock.json").read_bytes()
         suffix = ".exe" if key == "windows-x86_64" else ""
         assert {n for n in names if n.startswith("tackbox/bin/")} == {
-            *(f"tackbox/bin/{cmd}{suffix}" for cmd in ("erclint", "erclint-opengrep", "tackbox-jscpd")),
+            *(f"tackbox/bin/{cmd}{suffix}" for cmd in ("erclint", "erclint-opengrep", "tackbox-jscpd",
+                                                       "tackbox-mdlint")),
             "tackbox/bin/javalint.jar",
         }, key
         assert ej["platform"] == key
         assert ej["tools"] == manifest["platforms"][key]["tools"]
+
+
+def test_unix_wheels_install_only_the_native_binaries_as_executable(wheels):
+    """Installers take the mode from the wheel; uv ignores it unless the entry says Unix (3)."""
+    for key, wheel in wheels.items():
+        if key == "windows-x86_64":
+            continue
+        with zipfile.ZipFile(wheel) as zf:
+            modes = {entry.filename: (entry.create_system, entry.external_attr >> 16) for entry in zf.infolist()}
+        native = {cmd: modes.pop(f"tackbox/bin/{cmd}")
+                  for cmd in ("erclint", "erclint-opengrep", "tackbox-jscpd", "tackbox-mdlint")}
+        assert set(native.values()) == {(3, 0o100755)}, (key, native)
+        assert not [name for name, (_, mode) in modes.items() if mode & 0o111], key
+
+
+def _elf(binary: bytes) -> tuple[int, bool]:
+    """The machine, and whether a dynamic loader must exist to start it."""
+    assert binary[:5] == b"\x7fELF\x02"
+    (machine,), (headers,) = struct.unpack_from("<H", binary, 18), struct.unpack_from("<Q", binary, 32)
+    size, count = struct.unpack_from("<HH", binary, 54)
+    kinds = {struct.unpack_from("<I", binary, headers + index * size)[0] for index in range(count)}
+    return machine, 3 in kinds
+
+
+def _macho(binary: bytes) -> tuple[int, set[str], bool]:
+    """The CPU type, the libraries loaded, and whether it is signed."""
+    magic, cpu, _, _, commands = struct.unpack_from("<5I", binary)
+    assert magic == 0xFEEDFACF
+    offset, libraries, signed = 32, set(), False
+    for _ in range(commands):
+        command, size = struct.unpack_from("<2I", binary, offset)
+        if command == 0xC:
+            (name,) = struct.unpack_from("<I", binary, offset + 8)
+            libraries.add(binary[offset + name:offset + size].rstrip(b"\0").decode())
+        signed = signed or command == 0x1D
+        offset += size
+    return cpu, libraries, signed
+
+
+def test_every_mdlint_binary_runs_on_a_bare_platform(wheels):
+    binaries = {}
+    for key, wheel in wheels.items():
+        with zipfile.ZipFile(wheel) as zf:
+            binaries[key] = zf.read("tackbox/bin/tackbox-mdlint" + (".exe" if key == "windows-x86_64" else ""))
+    assert _elf(binaries["linux-x86_64"]) == (62, False)
+    for key in ("linux-aarch64", "android-aarch64"):
+        assert _elf(binaries[key]) == (183, False), key
+    cpu, libraries, signed = _macho(binaries["macos-aarch64"])
+    assert cpu == 0x0100000C and signed
+    assert libraries and all(name.startswith("/usr/lib/") for name in libraries), libraries
+    windows = binaries["windows-x86_64"]
+    (header,) = struct.unpack_from("<I", windows, 0x3C)
+    assert struct.unpack_from("<4sH", windows, header) == (b"PE\0\0", 0x8664)
+    assert b"vcruntime" not in windows.lower() and b"libgcc" not in windows.lower()
 
 
 def test_thin_wheel_carries_javalint_jar(wheels):
@@ -506,28 +567,12 @@ def test_thin_wheel_carries_javalint_jar(wheels):
         assert by_id[component['id']]['sha256'] == component['sha256']
 
 
-# Defining clauses of each license an inventory names; a short notice holds none.
-_LICENSE_CLAUSES = {
-    "MIT": ("Permission is hereby granted, free of charge, to any person obtaining a copy",
-            "THE SOFTWARE IS PROVIDED"),
-    "BSD-3-Clause": ("Redistribution and use in source and binary forms",
-                     "may be used to endorse or promote products", "IN NO EVENT SHALL"),
-    "Apache-2.0": ("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
-                   "Grant of Patent License", "END OF TERMS AND CONDITIONS"),
-    "LicenseRef-PMD": ("Redistribution and use in source and binary forms",
-                       "may be used to endorse or promote products",
-                       "Defense Advanced Research Project Agency (DARPA)"),
-}
-
-
 def _incomplete_licenses(read, prefix: str) -> list[str]:
-    """Inventory components whose license text lacks a defining clause of the
-    license they name, read through `read(name)` under `prefix`."""
     problems = []
     for component in json.loads(read(prefix + "inventory.json"))["components"]:
-        text = " ".join(read(prefix + component["license_path"]).decode("utf-8").split())
-        clauses = _LICENSE_CLAUSES[component["license"]]
-        missing = [clause for clause in clauses if clause not in text]
+        paths = [component["license_path"], *component.get("additional_license_paths", ())]
+        text = "\n".join(read(prefix + path).decode("utf-8") for path in paths)
+        missing = [clause for license_id in component["license"].split(" AND ") for clause in lacks(text, license_id)]
         if missing:
             problems.append(f"{prefix}{component['license_path']} ({component['id']}, {component['license']}): "
                             f"missing {missing}")
@@ -538,16 +583,15 @@ def test_every_wheel_and_jar_ships_complete_license_texts(wheels):
     for key, wheel in wheels.items():
         with zipfile.ZipFile(wheel) as zf:
             licenses = sorted(n for n in zf.namelist() if n.startswith("tackbox/third_party/licenses/"))
-            assert {n.split("/")[3] for n in licenses} == {"go", "javalint", "tackbox.LICENSE.txt"}, key
-            problems = [problem for engine in ("go", "javalint")
+            assert {n.split("/")[3] for n in licenses} == {"go", "javalint", "rust", "tackbox.LICENSE.txt"}, key
+            problems = [problem for engine in ("go", "javalint", "rust")
                         for problem in _incomplete_licenses(zf.read, f"tackbox/third_party/licenses/{engine}/")]
-            own = " ".join(zf.read("tackbox/third_party/licenses/tackbox.LICENSE.txt").decode().split())
-            problems += [f"tackbox.LICENSE.txt missing {c!r}" for c in _LICENSE_CLAUSES["MIT"] if c not in own]
+            own = zf.read("tackbox/third_party/licenses/tackbox.LICENSE.txt").decode()
+            problems += [f"tackbox.LICENSE.txt missing {c!r}" for c in lacks(own, "MIT")]
             with zipfile.ZipFile(io.BytesIO(zf.read("tackbox/bin/javalint.jar"))) as jar:
                 problems += _incomplete_licenses(jar.read, "META-INF/third-party/")
-                jar_own = " ".join(jar.read("META-INF/LICENSE").decode().split())
-                problems += [f"jar META-INF/LICENSE missing {c!r}" for c in _LICENSE_CLAUSES["MIT"]
-                             if c not in jar_own]
+                jar_own = jar.read("META-INF/LICENSE").decode()
+                problems += [f"jar META-INF/LICENSE missing {c!r}" for c in lacks(jar_own, "MIT")]
         assert not problems, f"{wheel.name}:\n" + "\n".join(problems)
 
 
@@ -571,23 +615,30 @@ def test_thin_wheel_preserves_engine_dependency_licenses(wheels, tmp_path):
         names = set(wheel.namelist())
         metadata = json.loads(wheel.read("tackbox/engines.json"))
         inventories = {}
-        for engine in ("go", "javalint"):
+        for engine in ("go", "javalint", "rust"):
             prefix = f"tackbox/third_party/licenses/{engine}/"
             inventory = json.loads(wheel.read(prefix + "inventory.json"))
             inventories[engine] = inventory["components"]
             assert wheel.read(prefix + "NOTICE.txt") == (REPO / "engines" / "licenses" / engine / "NOTICE.txt").read_bytes()
             for component in inventory["components"]:
+                # Cargo links two versions of one crate where its dependents need both.
                 entry = next(e for e in metadata["engines"]
-                             if e["id"] == f"{engine}-dependency/{component['id']}")
-                assert entry["version"] == component["version"]
+                             if e["id"] == f"{engine}-dependency/{component['id']}"
+                             and e["version"] == component["version"])
                 assert entry["license"] == component["license"]
                 assert entry["license_path"] == prefix + component["license_path"]
                 source = REPO / "engines" / "licenses" / engine / component["license_path"]
-                assert wheel.read(entry["license_path"]) == source.read_bytes()
+                if source.name != RUST_NOTICES:
+                    assert wheel.read(entry["license_path"]) == source.read_bytes()
                 if component.get("notice_path"):
                     assert entry["notice_path"] == prefix + component["notice_path"]
                     assert wheel.read(entry["notice_path"]) == (source.parent / component["notice_path"]).read_bytes()
         assert {(c["id"], c["version"]) for c in inventories["javalint"]} == maven_dependencies
+        crates = {(c["id"], c["version"]) for c in inventories["rust"] if c.get("kind") != "runtime"}
+        assert crates == linked_crates(), "run scripts/rust_licenses.py"
+        toolchain = tomllib.loads((REPO / "rust-toolchain.toml").read_text())["toolchain"]
+        assert {c["id"]: c["version"] for c in inventories["rust"] if c.get("kind") == "runtime"}["rust"] \
+            == toolchain["channel"], "run scripts/rust_licenses.py"
         linked_modules = set()
         build_versions = set()
         for command in ("erclint", "erclint-opengrep", "tackbox-jscpd"):

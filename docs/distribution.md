@@ -3,16 +3,12 @@
 How tackbox gets the third-party engines it runs. The requirements and
 platforms are in the [README](../README.md#requirements).
 
-`uvx tackbox@latest` installs one platform wheel, `tackbox`. It carries
-tackbox's own code - the CLI, the Go analyzers, `javalint.jar` and the rules -
-and the pins of every third-party engine: a source URL and sha256 per
-platform (`tackbox/engines.json`, from
-[engines/manifest.json](../engines/manifest.json)) and the npm lockfile
-(`tackbox/vendor`, from
-[engines/vendor/package-lock.json](../engines/vendor/package-lock.json)). It
-ships no third-party binary. Besides flake8 and pyflakes it depends on
-`ast-grep-cli`, upstream's own PyPI distribution of ast-grep, except on
-Android, where it has no wheel.
+`uvx tackbox@latest` installs a platform wheel with the CLI, Go and Markdown
+analyzers, `javalint.jar` and the rules. Third-party engines come from
+upstream, not inside the wheel. The wheel pins downloads in
+[`tackbox/engines.json`](../engines/manifest.json) and
+[the npm lockfile](../engines/vendor/package-lock.json). Python dependencies
+are installed with tackbox.
 
 ## Where each engine comes from
 
@@ -21,8 +17,9 @@ Android, where it has no wheel.
 | opengrep | its GitHub release; on Windows the zip, with its DLLs | the static Linux arm64 release binary |
 | jscpd | its npm platform package from the npm registry | the crates.io crate, built with the system Rust toolchain |
 | Node.js | the `node` on PATH if it fits; else the nodejs.org build | the `node` on PATH (Termux `nodejs-lts`) |
-| ESLint, markdownlint and their parsers | `npm ci --ignore-scripts` of the pinned lockfile from the npm registry, run by the npm beside the chosen Node.js or on PATH, else by the nodejs.org build's npm | the same, with Termux's `npm` package |
+| ESLint and its parsers | `npm ci --ignore-scripts` of the pinned lockfile from the npm registry, run by the npm beside the chosen Node.js or on PATH, else by the nodejs.org build's npm | the same, with Termux's `npm` package |
 | ast-grep | the `ast-grep-cli` wheel from PyPI, installed with tackbox | the crates.io crate, built with the system Rust toolchain |
+| PowerShell parser | the `tree-sitter` and `tree-sitter-pwsh` wheels from PyPI, installed with tackbox | their pinned source archives, built with the system C compiler |
 
 A Node.js fits when its version is in `^22.18.0 || >=24.0.0`, the
 range every pinned npm package supports. A fitting Node.js without npm still
@@ -60,11 +57,10 @@ dependency handling and install layout. Network, proxy, registry and
 credential settings stay yours. The entry is kept only when every package of
 the lockfile is installed at its locked version.
 
-`tackbox doctor` resolves every engine, fetching what is absent, and reports
-where each came from. It fails an entry whose files changed since install,
-and npm packages from which the Node.js tackbox runs cannot resolve a module
-tackbox loads. Removing an entry's directory makes the next run fetch it
-again.
+`tackbox doctor` fetches or builds missing engines and shows their sources.
+It checks for changed store files, unresolved npm modules and a PowerShell
+parser that fails to load or differs from its pin. To reinstall a store entry,
+remove its directory and run `tackbox fetch`.
 
 ## Installed tools
 
@@ -80,8 +76,8 @@ version and whether that matches the pin, for example:
 tackbox: TACKBOX_USE_INSTALLED: opengrep 1.9.0 at /usr/bin/opengrep differs from the pinned 2.2.0
 ```
 
-The npm packages still come from the pinned lockfile, installed as without
-the opt-in. Findings then depend on the installed versions.
+Findings depend on the installed versions. The npm packages and the
+PowerShell parser stay pinned.
 
 ## Offline
 
@@ -101,33 +97,33 @@ nothing is fetched.
 The store holds the third-party engines only. The offline machine still
 needs:
 
-- tackbox and its Python dependencies (flake8, pyflakes, and `ast-grep-cli`
-  outside Android) where `uvx` finds them without network, such as a uv cache
-  that a networked run of the same `uvx tackbox@<version>` filled;
+- tackbox and its Python dependencies (flake8, pyflakes, and outside Android
+  `ast-grep-cli`, `tree-sitter` and `tree-sitter-pwsh`) where `uvx` finds them
+  without network, such as a uv cache that a networked run of the same
+  `uvx tackbox@<version>` filled;
 - Git, and Go or Java for repos with `.go` or `.java` files;
-- on Android, Termux's Node.js; npm and Rust only to install npm packages
-  or build crates the store lacks.
+- on Android, Termux's Node.js and the same Python ABI as the machine that
+  built the PowerShell parser.
 
-`TACKBOX_USE_INSTALLED=1` covers tools installed by other means, but the npm
-packages still need a store that holds them.
+Even with `TACKBOX_USE_INSTALLED=1`, the store must hold the npm packages
+and, on Android, the PowerShell parser if needed.
 
 ## Android
 
-Upstream publishes no Android build of Node.js, jscpd or ast-grep. tackbox
-uses Termux's Node.js and npm (`pkg install nodejs-lts npm`; `nodejs-lts`
-does not install npm itself), and builds the pinned jscpd and ast-grep
-crates with Termux's Rust once per pin (`pkg install rust`). opengrep's static
-Linux arm64 binary runs as is.
+Install the [Termux packages](../README.md#requirements), then run
+`tackbox fetch` with the version the hook runs. Repeat after a tackbox or
+Python update. This avoids a hook timeout during the first jscpd build;
+an interrupted build starts over.
 
-Building jscpd takes long, and a build that is cut off keeps nothing: the next
-run starts over. The post-edit [agent hook](agent-hook.md) needs jscpd and can
-time out during the build, so run `tackbox fetch` ahead of an edit session,
-after the first install and after each update, with the tackbox version the hook
-runs. It builds both crates and fetches the other engines.
+Termux's `rust` package supplies clang for the PowerShell parser. Only
+`fetch` and `doctor` build it, once per pin and Python ABI. Lint and the
+hook need it only for PowerShell files. If it is missing, they fail with
+instructions to run `tackbox fetch`.
 
 ## Bumping an engine
 
-Change its URL and sha256 in `engines/manifest.json`, or regenerate
-`engines/vendor/package-lock.json`. The next tackbox release carries the new
-pins; no other project is published. How the wheels are built:
-[CONTRIBUTING.md](../CONTRIBUTING.md#releases).
+Update the URL and sha256 in `engines/manifest.json`, regenerate the npm
+lockfile or change the dependency pin in `py/setup.py`. For the PowerShell
+parser, keep both Python pins in sync with the Android entry and `VERSION` in
+`py/tackbox/psgrammar.py`. For rumdl and other libraries compiled into the
+Markdown analyzer, see [Releases](../CONTRIBUTING.md#releases).

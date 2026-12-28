@@ -333,15 +333,17 @@ scope - a scope-following CI check would be a bypass; the lint section
 is always headed `approvals (whole tree):`. Agent hooks consume the same
 predicate for session debt only, as specified in D020.
 
-The approval act rides on the manifest itself: a full new text of the
-manifest that adds a line draws the pre-edit ask, quoting the entry;
-removals are free; a multi-entry addition draws one all-or-nothing ask
-(the permission decision is per-edit and indivisible). A manifest edit
-that is not a full new text, and deleting or moving the manifest, are
-refused before they run: the ask must show exactly the lines that
-land. Markers in code
-are free text: planting one - Edit, sed, merge, anything - never
-asks; it makes the tree inconsistent. `dev.py check` and CI report
+Direct edits must supply the entire manifest so the pre-edit question can
+show exactly which lines will be added. One answer covers all additions;
+removals are free. Partial edits, moves and deletion are refused.
+
+In OMP, an agent can instead [request one marker](../docs/agent-hook.md#asking-for-one-marker)
+by file and line. The extension derives the entry, asks in the main session
+of that agent's tree and appends it only after approval. A failed recheck,
+a change to the source or a change to that entry's count voids consent.
+
+Adding a marker in code never asks; without a matching approval it makes
+the tree inconsistent. `dev.py check` and CI report
 that inconsistency statelessly, even after a commit made with
 `--no-verify`. Hooks enforce only the session delta (D020). Checkout
 or merge of a branch whose markers are covered by its own manifest
@@ -379,14 +381,14 @@ Svelte template HTML-comment marker suppresses within the whole
 element that follows - wider than line-adjacent, accepted
 deliberately.
 
-## D012 - only lintable files' markers participate (2026-07-23)
+## D012 - only lintable files' markers participate (2026-12-28)
 
 Rules affected: none. A `tackbox hook` / `tackbox lint` contract;
 engine dispatch is unchanged.
 
-Decision: the marker inventory behind the approvals check (D011)
-covers only files the engine dispatch would lint (extension match
-plus the engine's own path filter, e.g. Go's testdata/ convention).
+Decision: the approvals check (D011) uses the same file selection as lint,
+including [script selection](../docs/rules.md#shell) and engine path filters
+such as Go's `testdata/` convention.
 The Markdown chars marker is not a suppression (D017), so it is not in
 the inventory. A marker in a
 file no engine lints is dead text: nothing reads it, so it needs no
@@ -453,7 +455,7 @@ that legitimately steps off it (a marker, a tier-2 declaration, a
 quiet or notify lane choice) must be enumerable in one cheap command
 that review tooling of any harness can consume.
 
-## D014 - approval-manifest identity schema (2026-07-19)
+## D014 - approval-manifest identity schema (2026-12-28)
 
 Rules affected: none. The carrier-independent address schema behind
 D011. All reads go through one provider seam
@@ -487,7 +489,9 @@ assigned directly in a `const`/`let`/`var` declarator takes the
 variable's name. Rust `impl` segments use the target type and, for trait
 implementations, the trait (D025). Java method segments carry a parameter-type
 signature `name(int,int)`, normalized by whitespace collapse only -
-types as written in source. Markdown chains are the heading outline
+types as written in source. Shell and PowerShell functions contribute their
+names, as do PowerShell classes, methods and enums. PowerShell script block
+expressions are anonymous. Markdown chains are the heading outline
 (ATX + setext, built by a level stack); fenced code is inert.
 Same-name siblings of any kind disambiguate by a document-order
 ordinal: the first keeps the bare name, the k-th is `name@k`.
@@ -502,9 +506,9 @@ Svelte: the top-level script blocks are located by an html parse of
 the file - never regex - and resolved as JS/TS per the `lang`
 attribute with byte offsets mapped back; chains inside follow the
 JS/TS rules. Markers outside script anchor at file scope; `<style>`
-content takes no markers (no rule dispatches there). A file whose
-language parse has ERROR nodes refuses resolution: its markers and
-entries report as unresolvable, never guessed; for `.svelte` only
+content takes no markers (no rule dispatches there). If the parser reports
+ERROR nodes or rejects a script, marker addresses are unresolvable, never
+guessed. For `.svelte` only
 the extracted scripts' parse counts - ERROR nodes in the html
 container parse are expected on every real component and exempt.
 
@@ -513,14 +517,15 @@ A6); inserting an earlier same-name sibling renumbers later
 ordinals - accepted last-resort churn; Svelte snippet blocks are not
 yet named scopes - file scope is the coarse address.
 
-## D015 - outline engine: ast-grep, pinned, behind a seam (2026-10-27)
+## D015 - outline engine: ast-grep, pinned, behind a seam (2026-12-28)
 
 Rules affected: none. The tooling decision behind D014's scope
 resolution.
 
-Decision: scope outlines come from ast-grep 0.51.4. Host wheels depend on
-`ast-grep-cli==0.51.4`; Android bundles the same version built from its pinned
-crate because ast-grep-cli publishes no Android wheel. The canonical
+Decision: shell and PowerShell use their lint parsers for scope outlines
+(D029, D030). Other languages use ast-grep. Desktop wheels depend on
+`ast-grep-cli`; Android builds the same version from its pinned crate because
+upstream publishes no Android wheel. The canonical
 executable is `ast-grep`, never the `sg` alias, which conflicts with the Linux
 setgroups utility. It is invoked as a subprocess with `--json`
 behind an internal contract: declarations and comments with ranges
@@ -627,109 +632,60 @@ superset on literal names. (R4) host
 attribute spellings drift; the honored set is pinned here - extending
 it is a plan-level change, not an executor call.
 
-## D017 - declared-charset conformance lane (2026-07-23)
+## D017 - declared-charset conformance lane (2026-12-28)
 
-Rules affected: the Markdown character rule, now MD-CHARS /
-declared-chars; its semantics are inverted from the former strict-ASCII
-default.
+Rules affected: MD-CHARS / declared-chars.
 
-Decision: a Markdown file's character repertoire is checked only when the
-file declares one, and the declaration widens nothing it does not name.
-An `<!-- tackbox: chars=... -->` HTML comment within the first five lines
-lists named character sets, comma-joined (union); with a marker present,
-every codepoint in the file must fall in the always-allowed ASCII base
-(U+0000-U+007F, the Markdown syntax alphabet) or in one of the declared
-sets, else it is a finding. With no marker, the charset is not checked at
-all - the pre-flip strict-ASCII default is gone.
+Decision: a Markdown file opts into a [character allowlist](../docs/rules.md#declared-charset)
+with one HTML comment starting in the first five physical lines. A code
+example or an escaped `\<!--` does not declare anything. With a valid
+declaration, check the entire text, including front matter, comments and
+code. An invalid declaration is itself a finding; do not assume a default.
+The declaration is not a suppression and stays out of approvals and escapes.
 
-Sets are named by repertoire, not by language (a set proves nothing about
-the prose's language, so a language name would mislead): `ascii` (adds
-nothing - its role is to declare the check with no extension), `cyrillic`
-(the U+0400-U+04FF block), `punct` (typographic punctuation: em/en dash,
-guillemets, ellipsis, curly and low quotes, NBSP). Russian prose declares
-`chars=cyrillic,punct`; a grep-friendly zone declares `chars=cyrillic`. A
-new set is one added entry on real need. Negation ("everything but X") is
-unsupported: it breaks the allowlist model, and "almost anything goes"
-asserts nothing.
+Rationale: physical lines and whole-file coverage give readers and the
+checker the same boundary. Sets name characters, not languages: a character
+check proves nothing about the language or style of the prose.
 
-Marker parsing: tokens are trimmed (a space after a comma is allowed); an
-empty token, a duplicate set, an unknown set, a duplicate marker, or a
-marker below the fifth line is an invalid declaration - a finding on the
-marker itself, and the content charset is then not checked (no default to
-fall back to; a broken declaration does not pass silently).
+Named gaps: five lines of front matter leave no room for a declaration.
+Removing the declaration removes the check; only review can catch that.
 
-The marker strengthens the check rather than weakening it, so it is not a
-suppression: it stays out of the marker inventory (D012), the approvals
-manifest, the hook Pre gate, and `tackbox escapes` - it is not a bypass
-and draws no approval. Named residual: removing a chars marker drops the
-check silently for the linter; it is a visible diff and review's to own.
+## D018 - document link integrity lane (2026-12-28)
 
-The style markdownlint preset (its `default: true` rule bank - line
-length, heading style, and the rest) is off: it was scope picked up by
-accident. The Markdown engine keeps only the four link-reference
-built-ins (MD011, MD042, MD051, MD052) plus this charset rule; Markdown
-and prose style are not enforced.
+Rules affected: MD-LINK / link-integrity, MD011, MD042, MD051, MD052.
 
-Formulation: ASCII base plus explicit per-document script declaration;
-natural-language choice remains a review convention.
+Decision: check [Markdown links and images](../docs/rules.md#markdown)
+offline. MD051 checks local fragments; MD-LINK resolves relative paths
+against the document directory, drops queries, and decodes percent escapes
+in paths and fragments. A fragment in a target `.md` must match a heading
+slug, an HTML anchor or `#top`.
 
-## D018 - document link integrity lane (2026-07-23)
+Use the Git inventory before attribute exclusions (D016), not the disk:
+an ignored file can exist locally but be missing from a clean clone. A
+symlink counts without being followed. A directory counts if any entry
+lies under it. A gitlink counts, but its contents are unknown. Both the
+inventory and the repository root are mandatory inputs to `tackbox-mdlint`.
 
-Rules affected: a new Markdown rule, MD-LINK / link-integrity, alongside the
-MD051 built-in.
+The Rust analyzer calls rumdl's MD011, MD042 and MD051 directly, bypassing
+configuration and inline switches. MD052 reports every unresolved explicit
+reference from the parser, including images and repeated uses. The library's
+MD052 skips some sections (including `Example` and `Output`), code-like
+labels and repeats. Shortcut references without definitions can be ordinary
+text. No Markdown rule accepts a suppression.
 
-Decision: a relative Markdown link or image target must exist inside the repo,
-and a fragment into a target Markdown file must name a real anchor. The rule is
-cross-file only - MD051 (enabled) already holds a file's own fragments. It is
-fully offline: a target carrying any RFC3986 URI scheme
-(`^[a-zA-Z][a-zA-Z0-9+.-]*:` - http, mailto, tel, data, ...) or an absolute
-path is out of scope, and no external URL is ever resolved.
+Cache a document's findings, links and anchors by the SHA-256 of its bytes.
+Always resolve outgoing links against the current inventory and target
+anchors, including targets outside the lint scope. Never cache a cross-file
+verdict under the source digest alone.
 
-Existence is decided against a link-target inventory, not `fs.exists`: a link to
-a gitignored file is broken in a clean clone, so it is a finding. The inventory
-is built from the raw git listing before source-set filtering (which drops the
-symlinks and gitlinks the inventory must record) and rides a list-file to the
-wrapper. Its kinds:
+Rationale: on a phone, starting Node.js and loading a JS linter dominate
+post-edit checks. A cache alone cannot avoid startup for an edited file.
+Use rumdl's interpretation even where GitHub differs: correcting it would
+require a second Markdown parser.
 
-- F: a source-set file, taken BEFORE attribute exclusion (D016) - an
-  attribute-excluded file is a valid link target, since a target existing does
-  not mean it is linted;
-- L: a tracked symlink - its target exists, is not dereferenced, and its
-  fragment is not checked;
-- G: a gitlink root - a target under it is skipped.
-
-A link to a directory is valid when the inventory holds any entry under that
-prefix (hosts render such links). Anchor and target semantics follow the MD051 /
-GitHub contract, not a private approximation: percent-encoded paths are decoded
-before matching, a query before the fragment is dropped, and a target's anchors
-are its heading slugs (the GitHub slugger, with the -1/-2 duplicate suffixes and
-unicode headings - legal since the charset flip, D017) plus HTML `id=` /
-`<a name=>` anchors, with `#top` always valid. markdownlint does not export its
-fragment helper, so the slugger is ported and pinned by fixtures.
-
-The wrapper (`tackbox-mdlint`, public on npm) takes `--link-targets-from` and
-`--repo-root`, both mandatory - a call missing either is a usage error (exit 2).
-There is no silent fall-back that drops the cross-file rule when the inventory
-is absent, and no implicit root (cwd would break a call from a subdirectory; the
-inventory's own directory is a temp dir). Both flags are an approved breaking
-change to the bin, whose only caller is the tackbox CLI.
-
-The Markdown engine is cacheable=False (the jscpd precedent): a per-file digest
-cannot express the dependency on a target's content or the inventory's
-composition, so it always re-lints - a warm cache never hides a target renamed
-out from under a link.
-
-There is no suppression for this lane: an escape is a semantically foreign
-marker here, and a real need would be its own marker kind with the full
-hook/approvals wiring, added by its own decision.
-
-Named residuals: (L1) a submodule's contents are unverifiable from the
-superproject - a target under a gitlink is skipped, not resolved. (L2) a scoped
-run and the hook check a file's OUTGOING links against the whole-tree inventory
-but do not re-check INCOMING links to an edited file (editing only b.md leaves a
-now-dangling a.md -> b.md#old unseen); the authority is the full `dev.py check`
-/ CI, which with cacheable=False always re-lints every Markdown file. (L3)
-removing a link, like removing a target, is a visible diff review owns.
+Named gaps: submodule contents, renderer differences and deleted links need
+review. Scoped runs and hooks do not check incoming links; a full run can
+catch links broken by editing only the target.
 
 ## D019 - callable-header duplicate pairs are filtered structurally (2026-07-25)
 
@@ -838,7 +794,8 @@ to undo writes. The pre refusal stops unrelated edits while leaving a
 human-gated route to repair the current debt. Commits do not approve
 markers; they only change which debt belongs to the session. The tree gates
 check consistency, not approval: a marker and a manifest line that agree pass
-them whoever wrote the line. Owner approval is the pre-edit ask alone (D023).
+them whoever wrote the line. Owner approval is the pre-edit ask (D023) or, in
+OMP, the answer to a request for one marker (D011).
 
 ## D021 - unused bindings are a mandatory lane (2026-10-10)
 
@@ -1040,7 +997,8 @@ the started core does not answer.
 What it guarantees: a hint, not a protection or a security boundary (D011
 A1). It catches the ordinary ways an agent writes a gate file from a shell and
 names the right route; deliberate tricks are out of scope. Owner approval
-exists only as the pre-edit ask on the file tools. `dev.py check` and CI
+exists only as the pre-edit ask on the file tools and OMP's request for one
+marker (D011). `dev.py check` and CI
 establish that the tree is consistent - each marker covered by a manifest
 line, each line by a marker - not that the owner approved the lines.
 
@@ -1080,52 +1038,40 @@ hooks) and a reader the same text redirects through `PATH` are not inspected.
 (T6) the text is read as Bash; another shell may read the same text
 differently.
 
-## D024 - engines from upstream, runtimes from the system, no republishing (2026-12-19)
+## D024 - engines from upstream, runtimes from the system, no republishing (2026-12-28)
 
 Rules affected: none. A distribution decision: which executables run the
 rules and where they come from.
 
-Decision: tackbox publishes only its own code. The `tackbox` wheel carries
-the CLI, the Go analyzers, `javalint.jar`, the rules, and the pins of the
-third-party engines; it ships no third-party binary or package. Every
-third-party engine runs at its exactly pinned version, fetched from its
-upstream source on first use and verified by sha256 into a per-user store
-keyed by the pin's digest: opengrep from its GitHub release (the Windows zip
-with its DLLs), jscpd from its npm platform package, the npm packages of
-`engines/vendor/package-lock.json` through `npm ci --ignore-scripts`, and
-ast-grep through upstream's `ast-grep-cli` wheel. Runtimes and toolchains
-come from the system when they fit: a PATH Node.js in
-`^22.18.0 || >=24.0.0` runs the npm packages, else the pinned
-nodejs.org build is fetched like an engine; installing the packages uses the
-npm beside the chosen Node.js or on PATH, else that build's npm. Where
-upstream ships no build for a platform (Android: Node.js, jscpd, ast-grep),
-the system supplies it: Termux's Node.js and npm, and the pinned crates.io
-crates built with the system Rust toolchain. A store entry is used only when
-its record names its pin and its files are present, and every engine runs by
-the absolute path tackbox resolved, so nothing falls back to a tool on PATH.
-`TACKBOX_USE_INSTALLED=1` is the only way to run tools already on PATH
-instead; it is never automatic, and tackbox prints each tool it then uses
-with its version against the pin. The shipped license texts cover only the
-libraries compiled into tackbox's own analyzers.
+Decision: ship tackbox's own analyzers, rules and notices for linked
+libraries, not standalone third-party engines. Pin [upstream sources](../docs/distribution.md#where-each-engine-comes-from).
+The Python installer supplies Python dependencies. The per-user store
+keys downloaded tools by pin digest, verifies archives by SHA-256 and uses
+an entry only if its record matches and its files exist. npm and Cargo
+verify dependencies against their lockfiles.
+
+Use a suitable system Node.js and npm where available. Otherwise fetch a
+pinned Node.js distribution where supported. On Android use Termux's Node.js
+and npm and build jscpd, ast-grep and the PowerShell parser from source.
+Only `fetch` and `doctor` build the parser: the build can outlast the hook's
+timeout, and an interrupted build starts over.
+
+Run executables by resolved path. The explicit `TACKBOX_USE_INSTALLED=1`
+opt-in reports installed versions against their pins; it does not switch
+the npm packages or PowerShell parser.
 
 Rationale: republishing made tackbox the distributor of code it does not
 change, with that code's license obligations, two PyPI projects and their
 release pipeline, and a publish step between an upstream release and its
 use. Pins and hashes keep the versions exact without any of that.
 
-Named gaps: (G1) a first run needs network access to GitHub, nodejs.org and
-the npm registry, and on Android crates.io; offline use copies a store that
-`tackbox fetch` filled on the same platform (`TACKBOX_STORE`) or opts into
-installed tools, and still needs tackbox's Python packages from a uv cache.
-(G2) npm packages and crate dependencies are verified by their lockfiles'
-hashes, not by a sha256 in the manifest. (G3) doctor checks a store entry
-against the tree recorded at install; a change that rewrites that record too
-goes unseen. (G4) Android's first run builds jscpd and ast-grep, which needs
-`pkg install rust` and takes long. (G5) under `TACKBOX_USE_INSTALLED`,
-findings follow the installed versions; the lint cache keys on them, the
-approval manifest does not.
+Named gaps: [offline use](../docs/distribution.md#offline) requires both
+the store and Python packages. Android builds can take long enough to time
+out in hooks; PowerShell checks fail until the parser is built. `doctor`
+cannot detect a change that also rewrites the store's install record.
+Installed versions affect findings and cache keys, not approval addresses.
 
-## D025 - Rust checks use syntax without a crate build (2026-12-24)
+## D025 - Rust checks use syntax without a crate build (2026-12-28)
 
 Rules affected: RS001-006 and DUP001-003 on `.rs` files.
 
@@ -1135,9 +1081,10 @@ and iterator adapters that drop errors.
 A discard needs an `ok()` conversion, a direct standard filesystem call
 (qualified or a visible `std::fs` module import), or an explicit Result
 type. A general Err pattern binds a name, `_` or `..`; a guard or specific
-error pattern is outside the rule. The adjacent standalone line marker is
-`parse-skip` for defaults, `test-skip` for ignored tests, `check-skip` for
-inline directives (D027) and `no-report` for other failures (D009, D011).
+error pattern is outside the rule. A parse fallback closure counts only when
+it takes no parameter or `_` and its whole body is a literal. Use `parse-skip`
+for defaults, `test-skip` for ignored tests, `check-skip` for inline
+directives (D027) and `no-report` for other failures (D009, D011).
 Rust modules, traits, implementations,
 functions and closures participate in scope resolution. An `impl` contributes
 its type or `<Type as Trait>`, retaining generic arguments and removing
@@ -1156,8 +1103,9 @@ the caller receives a plausible value or an incomplete collection.
 Named gaps: no type resolution, macro expansion, reporter checks or flow
 analysis. Same-named methods and shadowed names can match; aliases, other
 calls without an explicit Result type, macro-generated attributes and
-nonempty handlers can go unchecked. Multiple blocks for the same type and
-trait use the usual sibling ordinals (D014).
+nonempty handlers can go unchecked. Parse fallback closures with negative
+numbers, named parameters or block bodies also go unchecked. Multiple blocks
+for the same type and trait use the usual sibling ordinals (D014).
 
 ## D026 - frontend check suppressions require approval (2026-12-24)
 
@@ -1192,10 +1140,10 @@ options analysis. A parameter of `test.each` can be arbitrary test data,
 so it is not assumed to be a test context. Scope-grained
 approvals do not bind the directive text itself (D011 A3).
 
-## D027 - inline check suppressions require approval across languages (2026-12-24)
+## D027 - inline check suppressions require approval across languages (2026-12-28)
 
-Rules affected: TBX013, ERC012, JV015, RS006, `no-check-suppression`,
-`go-exit-in-recover` and the marker inventory.
+Rules affected: TBX013, ERC012, JV015, RS006, SH003, PS003,
+`no-check-suppression`, `go-exit-in-recover` and the marker inventory.
 
 Decision: require `check-skip` for lint, type-check, compiler warning,
 coverage and scanner suppressions listed in the [language references](../docs/rules.md).
@@ -1212,7 +1160,9 @@ Rationale: a switch at the site can remove the only check for a failure.
 A native explanation is not in the approval inventory. Formatter switches
 change layout, not which code gets checked.
 
-Named gaps: the check recognizes syntax, not the project's enabled rules.
+Named gaps: shell and PowerShell cover only ShellCheck's `disable` and the
+SuppressMessage attribute (D029, D030).
+The check recognizes syntax, not the project's enabled rules.
 One comment, annotation or outer attribute can disable multiple checks.
 Java matches annotation names without symbol resolution. Go follows the
 native analyzer's build and file selection. Project configuration and
@@ -1233,3 +1183,66 @@ finding alone is not proof: the rule may not have run.
 
 Named gaps: coverage depends on the platform and Go build settings. Svelte
 `//` markers matched as text (D014) may not be comments.
+
+## D029 - shell checks stop at what the syntax shows (2026-12-28)
+
+Rules affected: SH001-003.
+
+Decision: use `mvdan.cc/sh/v3/syntax` for [shell checks](../docs/rules.md#shell).
+Lint, hooks, approvals and escapes use the same extension and shebang rules
+for worktree and Git content. The pre-call Bash check (D023) is separate.
+
+SH001 means the file was not checked, not that it is invalid. Report the
+parser's diagnosis or the encoding problem; do not guess another dialect.
+No suppression or MARK001 verdict applies. SH002 covers only bare `|| true`
+and `|| :`; SH003 covers ShellCheck `disable` directives (D027).
+
+Rationale: these forms are visible in syntax. ShellCheck itself does not
+flag `|| true` and obeys its own suppressions. Whether `set +e`, a pipeline
+or an unread status loses a failure depends on execution.
+
+Named gaps: other fallbacks such as `|| echo` and `|| return 0` go unchecked.
+A `.sh` file without a shebang may use Bash syntax unnoticed when intended
+for POSIX sh. The parser rejects some valid Bash and accepts an unclosed
+here-document.
+
+## D030 - a PowerShell file the parser rejects is not clean (2026-12-28)
+
+Rules affected: PS000-003.
+
+Decision: use tree-sitter with tree-sitter-pwsh for [PowerShell checks](../docs/rules.md#powershell).
+Parse the source as written. PS000 means the file was not checked: invalid
+encoding, NUL characters, error or missing nodes, code hidden by a comment
+inside a here-string, or an ambiguous `catch` command following an assigned
+`try`. The name `catch` alone is not enough. As with SH001, no suppression
+or MARK001 verdict applies.
+
+Limit checks to empty `catch`, `trap` with only `continue`, and qualified
+`SuppressMessage` attributes (D027).
+
+Rationale: an incomplete tree can hide findings. PowerShell's own parser
+and PSScriptAnalyzer require PowerShell or .NET on every machine, and
+PSScriptAnalyzer honors its own suppressions.
+
+Named gaps: the grammar rejects some valid scripts, such as `${x}?.Name`,
+and accepts some invalid ones. Error preferences, stream redirection,
+unread `$LASTEXITCODE` and attributes shortened with `using namespace`
+go unchecked.
+
+## D031 - only the last Python except can be a useless re-raise (2026-12-28)
+
+Rules affected: TBX005.
+
+Decision: report an `except` that only re-raises the caught exception when
+it is the last or only one of its `try`. `raise e from ...` changes the cause
+and is not a plain re-raise. The fix removes that handler; the `try` stays
+while it has another `except` or a `finally`.
+
+Rationale: an earlier re-raise can keep its exceptions from a broader
+`except` below it, such as a cancellation from `except Exception`. Whether
+it does depends on the class hierarchy, which syntax does not show. After
+the last `except` there is nothing left to bypass.
+
+Named gaps: an earlier re-raise that no later `except` would catch goes
+unreported. `except*` is not checked. JV004 still judges a Java `catch` by its
+body alone.

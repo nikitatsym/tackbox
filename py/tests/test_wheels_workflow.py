@@ -36,8 +36,7 @@ RUNNER_OS = {
     ANDROID: "linux",
 }
 
-# No Android runner exists: Android cross-builds on x86_64 Linux, the host of
-# the NDK build_wheels.py pins.
+# No Android runner exists: Android cross-builds on x86_64 Linux.
 ALLOWED_RUNNERS = {
     "linux-x86_64": {"ubuntu-22.04", "ubuntu-24.04"},
     "linux-aarch64": {"ubuntu-22.04-arm", "ubuntu-24.04-arm"},

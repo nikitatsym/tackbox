@@ -1,11 +1,15 @@
 const payload = require('./payload')
 const hook = require('./hook')
+const approve = require('./approve')
+const { bindApprovalRoute } = require('./approval-route')
 const manifest = require('../../package.json')
 
 const CONFIRM_TITLE = 'tackbox approval'
 const NO_UI_NOTE =
   'This needs the owner\'s approval, and nobody can approve from this session (it has no UI, as in a subagent),' +
-  ' so tackbox blocked the call. The main agent or the owner must make this change.'
+  ' so tackbox blocked the call. For one suppression marker, call tackbox_approve with its file and line: it shows' +
+  ' the owner the code in the main session, so do not ask in chat first or rewrite the manifest.' +
+  ' The main agent or the owner must make any other change.'
 const NO_DIALOG_NOTE = 'This OMP session has no confirmation dialog, so tackbox blocked the call unapproved.'
 const NOT_APPROVED = 'tackbox: not approved (the dialog was declined or dismissed), so the call did not run.'
 const FINDINGS = 'tackbox found issues after this change:'
@@ -16,8 +20,9 @@ const TEXT_FIELDS = new Map([['bash', 'command'], ['eval', 'code']])
 // Module state is shared with subagents' UI-less bindings, which notify through the last session with a UI.
 let ownerUi = null
 
-module.exports = function tackbox(pi, host) {
+module.exports = function tackbox(pi, host, openJournal) {
   pi.setLabel('tackbox')
+  pi.registerTool(approve.tool(pi, host, bindApprovalRoute(pi, approve.handler(openJournal))))
   pi.on('session_start', (_event, ctx) => rememberOwner(ctx))
   pi.on('tool_call', (event, ctx) => onToolCall(event, ctx, host))
   pi.on('tool_result', (event, ctx) => onToolResult(event, ctx, host))
@@ -84,8 +89,8 @@ async function applyPre(decision, ctx) {
     return { block: true, reason: `${decision.reason}\n\n${NO_UI_NOTE}` }
   }
   if (typeof ctx.ui.confirm !== 'function') return { block: true, reason: `${decision.reason}\n\n${NO_DIALOG_NOTE}` }
-  // No timeout: OMP pauses the tool_call budget for the dialog, and a dialog timeout submits its highlighted Yes.
-  if ((await ctx.ui.confirm(CONFIRM_TITLE, decision.reason)) === true) return undefined
+  // Enter may belong to a message the owner was typing when the dialog opened.
+  if ((await ctx.ui.confirm(CONFIRM_TITLE, decision.reason, { initialIndex: 1 })) === true) return undefined
   return { block: true, reason: `${NOT_APPROVED}\n${decision.reason}` }
 }
 

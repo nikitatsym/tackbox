@@ -1,32 +1,33 @@
 """(unit, engine) cache: layout, digests, marker ops, GC.
 
 Layout: `<TACKBOX_CACHE_HOME>/<CACHE_VERSION>/<engines-hash>/<unit-digest>.<engine-id>`.
-Marker is an empty file. `TACKBOX_CACHE_HOME` defaults to `~/.cache/tackbox`;
-tests point it at a tmp dir.
+`TACKBOX_CACHE_HOME` defaults to `~/.cache/tackbox`. Markdown caches document
+facts separately in `<engines-hash>/tackbox-mdlint/` (D018).
 
-Cache policy:
+Empty-file markers for clean units:
 - Cache only clean results, never unchecked or unused suppressions (D028).
 - Cache hit re-touches the marker: mtime is the LRU signal.
 - Corrupt / unreadable marker -> treated as miss (rerun), never fatal.
 - Cache failures warn once per process and do not stop lint.
 
 Unit granularity:
-- eslint / rustlint / pyrules / javalint / opengrep -> unit = file, digest = sha256(repo-relative path +
-  file content + language-specific reporter policy). Test exemptions can depend on the path.
+- File digests include the repo-relative path, content and language-specific
+  reporter policy. Test exemptions and the script language can depend on the path.
 - erclint -> unit = Go package, including tests and transitive dependencies.
   The digest distinguishes active from ignored files, uses versions for pinned
   modules and content for local files, and includes go.mod, go.sum, reporter
   policy and the filenames eligible for marker checks.
 
 engines-hash:
-- Dev mode digests Go, Java, frontend, pyrules and rustlint sources plus their
+- Dev mode digests Go, Java, frontend, Markdown and Python rule sources plus their
   dependency manifests, so rule and dependency changes invalidate prior markers.
   Python engine result normalization is also payload; unrelated orchestration
   is not. Hermetic wheels include Python rule sources and analyzer pins in their digest.
 - Unit digests also include the running Python implementation/version and
-  installed flake8/pyflakes dependencies for pyrules, and the system Java runtime
-  version for javalint. In dev mode, Node and installed ESLint versions salt
-  ESLint units. Pinned opengrep, Node.js and npm packages are covered by the
+  installed flake8/pyflakes dependencies for pyrules, the system Java runtime
+  version for javalint, and the PowerShell grammar version for pslint. In dev
+  mode, Node and installed ESLint versions salt ESLint units. Pinned opengrep,
+  Node.js and npm packages are covered by the
   engines-hash (the dev payload holds engines/manifest.json); a system Node.js
   salts hermetic ESLint units with its version, and under TACKBOX_USE_INSTALLED
   an installed opengrep or node salts its units the same way. A root
@@ -50,7 +51,7 @@ from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 
-from . import proc
+from . import proc, psgrammar
 from .engines import (
     EnginesStoreError,
     erclint_base_import_path,
@@ -96,7 +97,13 @@ _DEV_PAYLOAD = (
     "go.mod",
     "go.sum",
     "py/tackbox/pyrules",
+    "py/tackbox/filelint.py",
+    "py/tackbox/psgrammar.py",
+    "py/tackbox/pslint.py",
+    "py/tackbox/psparse.py",
     "py/tackbox/rustlint.py",
+    "py/tackbox/shelllint.py",
+    "py/tackbox/sources.py",
     "py/tackbox/scopes.py",
     "py/tackbox/unused_markers.py",
     "py/tackbox/gitfiles.py",
@@ -110,6 +117,10 @@ _DEV_PAYLOAD = (
     "package-lock.json",
     "java/src/main",
     "java/pom.xml",
+    "markdown/src",
+    "markdown/Cargo.toml",
+    "markdown/Cargo.lock",
+    "rust-toolchain.toml",
 )
 
 
@@ -202,6 +213,8 @@ def engine_runtime_version(engine_id: str, repo_root: Path, tackbox_root: Path) 
         return required_tool_version(["java", "-version"], repo_root, stderr=True)
     if engine_id == "rustlint":
         return tool("ast-grep").version
+    if engine_id == "pslint":
+        return tool(psgrammar.NAME).version
     if engine_id == "erclint-opengrep":
         opengrep = tool("opengrep")
         version = opengrep.version if opengrep.origin == "installed" else ""

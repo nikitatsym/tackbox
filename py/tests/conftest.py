@@ -236,12 +236,9 @@ def plant(root: Path, code: str) -> str:
     return os.pathsep.join([str(root), str(_PY_DIR)])
 
 
-def run_lint(repo, cache_home, *extra):
-    """`python -m tackbox.cli lint . [extra]` under `repo` with the cache redirected
-    to `cache_home`. Shared by the cache and mdlint-link CLI tests so the spawn
-    boilerplate does not clone across files (jscpd)."""
+def run_lint(repo, cache_home, *extra, scope="."):
     return subprocess.run(
-        [sys.executable, "-m", "tackbox.cli", "lint", ".", *extra],
+        [sys.executable, "-m", "tackbox.cli", "lint", scope, *extra],
         cwd=repo,
         env=tackbox_env(TACKBOX_CACHE_HOME=str(cache_home)),
         capture_output=True,

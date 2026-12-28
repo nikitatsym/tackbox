@@ -29,7 +29,10 @@ MESSAGES: dict[str, str] = {
     "TBX002": "restructure so the error cannot raise instead of suppressing it",
     "TBX003": "bare except catches KeyboardInterrupt/SystemExit; catch a specific exception type",
     "TBX004": "raise in except without from e discards the traceback; use raise NewError(...) from e",
-    "TBX005": "except that only re-raises is a no-op; remove the try/except",
+    "TBX005": (
+        "a last except that only re-raises is a no-op; remove this handler, and the try "
+        "only if it has no other except or finally"
+    ),
     "TBX006": "Import inside a function; move it to module top",
     "TBX007": "sys.exit inside except masks the original error; let the exception propagate",
     "TBX008": "Run the test or approve a test-skip marker; an early return counts as a pass",
