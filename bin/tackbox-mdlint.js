@@ -49,11 +49,13 @@ async function run() {
   }
   if (!repoRoot || !linkTargetsFrom) {
     process.stderr.write(USAGE)
-    process.exit(2)
+    process.exitCode = 2
+    return
   }
   if (files.length === 0) {
     process.stderr.write('tackbox-mdlint: no files supplied\n')
-    process.exit(2)
+    process.exitCode = 2
+    return
   }
   const { F, L, G } = readLinkTargets(linkTargetsFrom)
   const result = await lint({
@@ -90,12 +92,20 @@ async function run() {
         file + ':' + e.lineNumber + col + ' ' + name + ' ' + e.ruleDescription + detail + '\n'
       )
     }
+    // No Markdown rule accepts suppressions.
+    if (machine) process.stdout.write(JSON.stringify({ checked: file }) + '\n')
   }
-  process.exit(count > 0 ? 1 : 0)
+  // process.exit would cut off output still queued for a pipe.
+  process.exitCode ??= count > 0 ? 1 : 0
 }
+
+process.stdout.on('error', err => {
+  process.stderr.write(`tackbox-mdlint: cannot write the report: ${err.message}\n`)
+  process.exitCode = 2
+})
 
 // no-report: CLI bootstrap, no reporter wired before run() executes
 run().catch(err => {
   process.stderr.write('tackbox-mdlint: ' + (err && err.stack || err) + '\n')
-  process.exit(2)
+  process.exitCode = 2
 })

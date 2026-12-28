@@ -2,11 +2,11 @@
 // ruleset. The rules are embedded into the binary at build time so
 // the binary is self-contained; `--opengrep <absolute path>` names the
 // opengrep executable to run, which is never looked up on PATH.
+// `--text <file>` saves human-readable output even in machine mode.
 package main
 
 import (
 	"bytes"
-	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -17,10 +17,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/nikitatsym/tackbox/go/internal/wrapcli"
-	"github.com/nikitatsym/tackbox/go/report"
 )
 
 //go:embed all:rules
@@ -50,7 +50,19 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	textFile, args, err := takePath(args, "--text")
+	if err != nil {
+		return 0, err
+	}
 	machine, scanArgs := splitMachine(args)
+	findings, human := io.Discard, stdout
+	if machine {
+		findings, human = stdout, io.Discard
+	}
+	var text bytes.Buffer
+	if textFile != "" {
+		human = io.MultiWriter(human, &text)
+	}
 
 	rulesDir, err := os.MkdirTemp("", "erclint-rules-*")
 	if err != nil {
@@ -80,16 +92,33 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	// machine dedup keys on (file,line,rule), which never spans batches.
 	targets := wrapcli.ToAbs(origCwd, scanArgs)
 	maxCode := 0
-	for _, batch := range chunkByArgvBytes(targets, scanArgvByteBudget()) {
-		code, err := scanBatch(opengrep, batch, rulesDir, scanCwd, machine, origCwd, stdout, stderr)
+	var failures []error
+	for i, batch := range chunkByArgvBytes(targets, scanArgvByteBudget()) {
+		batchText := filepath.Join(scanCwd, fmt.Sprintf("text-%d.txt", i))
+		code, err := scanBatch(opengrep, batch, rulesDir, scanCwd, batchText, origCwd, findings, human, stderr)
+		maxCode = max(maxCode, code)
 		if err != nil {
-			return 0, err
-		}
-		if code > maxCode {
-			maxCode = code
+			failures = append(failures, err)
+			if !errors.Is(err, errMalformed) {
+				break
+			}
 		}
 	}
-	return maxCode, nil
+	if textFile != "" {
+		failures = append(failures, os.WriteFile(textFile, text.Bytes(), 0o600))
+	}
+	return maxCode, errors.Join(failures...)
+}
+
+// Only malformed output is specific to one batch.
+var errMalformed = errors.New("malformed opengrep result")
+
+func malformed(exit int, cause error) error {
+	err := fmt.Errorf("%w (exit %d): %w", errMalformed, exit, cause)
+	if exit > 1 {
+		return err // A failed scan need not produce JSON.
+	}
+	return wrapcli.EngineDefect("opengrep-output", fmt.Sprintf("exit %d: %s", exit, wrapcli.JSONReason(cause)), err)
 }
 
 // maxScanArgvBytes caps target bytes per opengrep invocation, leaving space
@@ -107,15 +136,11 @@ func scanArgvByteBudget() int {
 	return maxScanArgvBytes
 }
 
-// scanBatch runs opengrep over one batch of targets and writes its (translated,
-// path-rewritten) output to stdout/stderr, returning opengrep's exit code.
-func scanBatch(opengrep string, targets []string, rulesDir, scanCwd string, machine bool, origCwd string, stdout, stderr io.Writer) (int, error) {
-	full := []string{"scan", "--config", rulesDir, "--error", "--disable-nosem"}
-	if machine {
-		full = append(full, "--json")
-	}
-	full = append(full, targets...)
-	cmd := exec.Command(opengrep, full...)
+// scanBatch raises the exit code to at least 2 for an incomplete scan.
+func scanBatch(opengrep string, targets []string, rulesDir, scanCwd, textFile, origCwd string, findings, human, stderr io.Writer) (int, error) {
+	// Opengrep writes no --json-output file when it rejects a rule or a target.
+	full := []string{"scan", "--config", rulesDir, "--error", "--disable-nosem", "--json", "--text-output=" + textFile}
+	cmd := exec.Command(opengrep, append(full, targets...)...)
 	cmd.Dir = scanCwd
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
@@ -125,31 +150,65 @@ func scanBatch(opengrep string, targets []string, rulesDir, scanCwd string, mach
 	var exitErr *exec.ExitError
 	exited := runErr == nil || errors.As(runErr, &exitErr) && exitErr.Exited()
 
-	// Opengrep sees absolute paths; rewrite them back so consumers see the
-	// same shape they would if opengrep ran directly in origCwd. Machine mode
-	// translates opengrep's stable JSON into the internal one-finding-per-line
-	// {file, line, rule} contract instead of the decorative text; the JSON of a
-	// killed opengrep can be cut off anywhere, so it is dropped.
-	if !machine {
-		if _, err := io.WriteString(stdout, rewritePaths(outBuf.String(), origCwd)); err != nil {
-			return 0, fmt.Errorf("write stdout: %w", err)
-		}
-	} else if exited {
-		if err := emitMachine(stdout, outBuf.Bytes(), origCwd); err != nil {
-			return 0, fmt.Errorf("translate opengrep json: %w", err)
-		}
+	// The scan runs outside the caller's working directory.
+	text, textErr := os.ReadFile(textFile)
+	if _, err := io.WriteString(human, rewritePaths(string(text), origCwd)); err != nil {
+		return 0, fmt.Errorf("write text: %w", err)
 	}
 	if _, err := io.WriteString(stderr, rewritePaths(errBuf.String(), origCwd)); err != nil {
 		return 0, fmt.Errorf("write stderr: %w", err)
 	}
 
-	// The exit code is data (0 clean, 1 findings, 2 opengrep error) that we
-	// propagate as our own; an opengrep that could not start or that a signal
-	// killed has none.
+	// A signal can truncate JSON mid-record.
 	if !exited {
 		return 0, fmt.Errorf("invoke %s: %w", opengrep, runErr)
 	}
-	return cmd.ProcessState.ExitCode(), nil
+	code := cmd.ProcessState.ExitCode()
+
+	result, err := parseResult(outBuf.Bytes())
+	if err != nil {
+		return code, malformed(code, err)
+	}
+	if err := emitMachine(findings, result.Results, origCwd); err != nil {
+		return code, fmt.Errorf("write findings: %w", err)
+	}
+
+	exit := code
+	rulesRejected := slices.Contains(rulesExitCodes, exit)
+	// Opengrep can exit 0 after a timeout or partial parse.
+	for _, e := range result.Errors {
+		code = max(code, 2)
+		rulesRejected = rulesRejected || e.Level == "error" && e.RuleID != ""
+		reason := clip(rewritePaths(strings.Join(strings.Fields(e.Message), " "), origCwd))
+		if _, err := fmt.Fprintf(stderr, "erclint-opengrep: scan incomplete: %s\n", reason); err != nil {
+			return code, fmt.Errorf("write stderr: %w", err)
+		}
+	}
+	if rulesRejected {
+		return code, wrapcli.EngineDefect("opengrep-rules", fmt.Sprintf("opengrep exit %d", exit),
+			errors.New("opengrep rejected the bundled rules"))
+	}
+	if slices.ContainsFunc(result.Results, scanFinding.incomplete) {
+		return code, malformed(exit, wrapcli.ShapeError("a result lacks its rule, path or line"))
+	}
+	if textErr != nil {
+		return code, fmt.Errorf("read opengrep text: %w", textErr)
+	}
+	return code, nil
+}
+
+// `opengrep scan --help`: invalid pattern, YAML, configuration or language.
+var rulesExitCodes = []int{4, 5, 7, 8}
+
+const maxReasonRunes = 300
+
+// Parse errors can quote the entire unparsed suffix.
+func clip(reason string) string {
+	runes := []rune(reason)
+	if len(runes) <= maxReasonRunes {
+		return reason
+	}
+	return string(runes[:maxReasonRunes]) + "..."
 }
 
 // chunkByArgvBytes splits targets into batches each within budget bytes of argv.
@@ -259,18 +318,9 @@ func expandPathsFrom(args []string) ([]string, error) {
 // splitOpengrep takes the required `--opengrep <path>` pair out of the scan
 // args. The path must be absolute: exec resolves a bare name through PATH.
 func splitOpengrep(args []string) (string, []string, error) {
-	opengrep := ""
-	var out []string
-	for i := 0; i < len(args); i++ {
-		if args[i] != "--opengrep" {
-			out = append(out, args[i])
-			continue
-		}
-		if i+1 >= len(args) {
-			return "", nil, wrapcli.UsageError("--opengrep requires the opengrep executable's path")
-		}
-		i++
-		opengrep = args[i]
+	opengrep, rest, err := takePath(args, "--opengrep")
+	if err != nil {
+		return "", nil, err
 	}
 	if opengrep == "" {
 		return "", nil, wrapcli.UsageError("--opengrep <path> is required: the opengrep executable to run")
@@ -278,7 +328,18 @@ func splitOpengrep(args []string) (string, []string, error) {
 	if !filepath.IsAbs(opengrep) {
 		return "", nil, wrapcli.UsageError(fmt.Sprintf("--opengrep needs an absolute path, got %q", opengrep))
 	}
-	return opengrep, out, nil
+	return opengrep, rest, nil
+}
+
+func takePath(args []string, flag string) (string, []string, error) {
+	i := slices.Index(args, flag)
+	if i < 0 {
+		return "", args, nil
+	}
+	if i+1 == len(args) {
+		return "", nil, wrapcli.UsageError(flag + " requires a path argument")
+	}
+	return args[i+1], slices.Concat(args[:i], args[i+2:]), nil
 }
 
 // splitMachine strips the internal --machine flag (opengrep JSON translated to
@@ -296,37 +357,47 @@ func splitMachine(args []string) (bool, []string) {
 	return machine, out
 }
 
-// emitMachine translates opengrep's --json output into the internal contract:
-// one {file, line, rule} object per line. Paths are made repo-relative and
-// check_id is reduced to its final segment (the rule id, the temp rules dir
-// prefix dropped). A whole-output parse failure surfaces as an error, never a
-// silent drop. Findings are deduped by (rule, path, line): a rule can bind the
-// same offending line via several metavariables and opengrep emits one result
-// per binding, but the caller contract is one finding per located line.
-func emitMachine(w io.Writer, jsonOut []byte, cwd string) error {
-	if len(bytes.TrimSpace(jsonOut)) == 0 {
-		return nil
+type scanResult struct {
+	Results []scanFinding `json:"results"`
+	Errors  []scanError   `json:"errors"`
+}
+
+type scanFinding struct {
+	CheckID string `json:"check_id"`
+	Path    string `json:"path"`
+	Start   struct {
+		Line int `json:"line"`
+	} `json:"start"`
+	Extra struct {
+		Message string `json:"message"`
+	} `json:"extra"`
+}
+
+func (f scanFinding) incomplete() bool {
+	return f.CheckID == "" || f.Path == "" || f.Start.Line < 1
+}
+
+type scanError struct {
+	Level   string `json:"level"`
+	RuleID  string `json:"rule_id"`
+	Message string `json:"message"`
+}
+
+// A complete scan includes both arrays even when empty.
+func parseResult(raw []byte) (scanResult, error) {
+	var result scanResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return scanResult{}, err
 	}
+	if result.Results == nil || result.Errors == nil {
+		return scanResult{}, wrapcli.ShapeError("missing results or errors")
+	}
+	return result, nil
+}
+
+// Opengrep reports each binding; tackbox reports each rule once per source line.
+func emitMachine(w io.Writer, results []scanFinding, cwd string) error {
 	enc := json.NewEncoder(w)
-	var parsed struct {
-		Results []struct {
-			CheckID string `json:"check_id"`
-			Path    string `json:"path"`
-			Start   struct {
-				Line int `json:"line"`
-			} `json:"start"`
-			Extra struct {
-				Message string `json:"message"`
-			} `json:"extra"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(jsonOut, &parsed); err != nil {
-		report.Error(context.Background(),
-			"opengrep --json output unparseable", err, nil, "erclint-opengrep.machine")
-		// Never drop a finding: a location-unknown record makes the caller
-		// over-report rather than silently see zero findings.
-		return enc.Encode(wrapcli.Finding{Rule: "opengrep-json-unparseable"})
-	}
 	// Dedup key excludes Message: duplicate bindings on one line may
 	// interpolate different metavariables into it; the first message wins.
 	type key struct {
@@ -335,7 +406,10 @@ func emitMachine(w io.Writer, jsonOut []byte, cwd string) error {
 		rule string
 	}
 	seen := map[key]bool{}
-	for _, r := range parsed.Results {
+	for _, r := range results {
+		if r.CheckID == "" {
+			continue // Malformed results fail the scan separately.
+		}
 		rule := r.CheckID
 		if i := strings.LastIndex(rule, "."); i >= 0 {
 			rule = rule[i+1:]

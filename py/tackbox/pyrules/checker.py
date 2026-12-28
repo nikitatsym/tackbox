@@ -10,15 +10,12 @@ stays id-for-id. TBX008 (python-test-skip) is py-native from the start.
 from __future__ import annotations
 
 import ast
-import io
-import json
 import re
 import sys
-import tokenize
 
 from tackbox import __version__ as _version
 
-from .codes import CODE_TO_ID, MESSAGES, PYFLAKES_CODES
+from .codes import CODE_TO_ID, MESSAGES
 from .markers import MarkerIndex, TEST_SKIP, check_suppressions
 from . import origin
 from .unused_private import findings as unused_private_findings
@@ -603,30 +600,25 @@ class Plugin:
     version = _version
 
     _reporter_names: frozenset[str] = frozenset()
+    unparsed_reporters: dict[str, SyntaxError] = {}
 
     def __init__(self, tree, filename, file_tokens):
-        self.tree = tree
-        self.filename = filename
-        self.file_tokens = file_tokens
-
-    def analyze(self):
-        owner = _is_owner_file(self.filename)
+        # flake8 attaches the filename to constructor errors but not to run() errors.
+        owner = _is_owner_file(filename)
         visitor = _Visitor(
-            MarkerIndex(self.file_tokens),
-            MarkerIndex(self.file_tokens, prefix=TEST_SKIP),
+            MarkerIndex(file_tokens),
+            MarkerIndex(file_tokens, prefix=TEST_SKIP),
             type(self)._reporter_names,
-            _skip_imports(self.tree),
-            origin.resolve_map(self.tree, owner=owner),
+            _skip_imports(tree),
+            origin.resolve_map(tree, owner=owner),
             owner,
-            _is_test_file(self.filename),
+            _is_test_file(filename),
         )
-        visitor.visit(self.tree)
-        visitor.findings.extend(unused_private_findings(self.tree))
-        visitor.findings.extend(check_suppressions(self.file_tokens))
-        return visitor.findings
+        visitor.visit(tree)
+        self.findings = [*visitor.findings, *unused_private_findings(tree), *check_suppressions(file_tokens)]
 
     def run(self):
-        for line, col, code, detail, _kind, marker_line in self.analyze():
+        for line, col, code, detail, _kind, marker_line in self.findings:
             if marker_line is not None:
                 continue
             msg = detail or MESSAGES[code]
@@ -645,7 +637,7 @@ class Plugin:
     @classmethod
     def parse_options(cls, options) -> None:
         specs = _parse_reporter_specs(options.reporters)
-        names, dead = _reporters.resolve_declared(specs)
+        names, dead, cls.unparsed_reporters = _reporters.resolve_declared(specs)
         if dead is not None:
             # Hard error, scope-independent: parity with go/js reporter validation.
             file, func = dead
@@ -671,29 +663,10 @@ def _parse_reporter_specs(raw: str) -> list[tuple[str, str]]:
     return specs
 
 
-def _machine(files: list[str], options) -> int:
-    Plugin.parse_options(options)
-    failed = False
-    for filename in files:
-        with tokenize.open(filename) as source:
-            content = source.read()
-        tree = ast.parse(content, filename=filename)
-        tokens = list(tokenize.generate_tokens(io.StringIO(content).readline))
-        plugin = Plugin(tree, filename, tokens)
-        for line, _col, code, detail, kind, marker_line in plugin.analyze():
-            suppressed = marker_line is not None
-            print(json.dumps({
-                "file": filename, "line": line, "rule": CODE_TO_ID[code],
-                "message": detail or MESSAGES[code], "suppressed": suppressed,
-                "marker_kind": kind, "marker_line": marker_line,
-            }))
-            failed |= not suppressed
-    return int(failed)
-
-
 if __name__ == "__main__":
     # List files avoid ARG_MAX; keep flake8 out of the main CLI process.
     import argparse
+    import traceback
     from .flake8_runner import run as _run_flake8
 
     _parser = argparse.ArgumentParser(add_help=False)
@@ -703,12 +676,14 @@ if __name__ == "__main__":
     _ns, _passthrough = _parser.parse_known_args()
     with open(_ns.files_from, encoding="utf-8") as _fh:
         _files = [line for line in _fh.read().splitlines() if line]
-    if _ns.machine:
-        _failed = _machine(_files, _ns)
-        _failed |= bool(_run_flake8(
-            _files, ["--isolated", "--disable-noqa", "--select=" + ",".join(PYFLAKES_CODES)], True,
-        ))
-        sys.exit(_failed)
-    sys.exit(bool(_run_flake8(
-        _files, [*_passthrough, f"--reporters={_ns.reporters}"], False,
-    )))
+    Plugin.parse_options(_ns)
+    try:
+        _code = _run_flake8(_files, [*_passthrough, f"--reporters={_ns.reporters}"], _ns.machine)
+    except Exception as _error:
+        # Python exits 1 on a crash, which here means findings.
+        traceback.print_exc()
+        raise SystemExit(2) from _error
+    for _file, _problem in Plugin.unparsed_reporters.items():
+        sys.stderr.write(f".tackbox/reporters: cannot parse {_file}: {_problem}\n")
+        _code = 2
+    sys.exit(_code)

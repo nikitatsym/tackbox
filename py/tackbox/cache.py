@@ -4,23 +4,19 @@ Layout: `<TACKBOX_CACHE_HOME>/<CACHE_VERSION>/<engines-hash>/<unit-digest>.<engi
 Marker is an empty file. `TACKBOX_CACHE_HOME` defaults to `~/.cache/tackbox`;
 tests point it at a tmp dir.
 
-Semantics per plan:
-- Marker written only on success. Failures are not cached.
+Cache policy:
+- Cache only clean results, never unchecked or unused suppressions (D028).
 - Cache hit re-touches the marker: mtime is the LRU signal.
 - Corrupt / unreadable marker -> treated as miss (rerun), never fatal.
-- `mark_clean` is best-effort; cache is an optimisation, never a hard error.
+- Cache failures warn once per process and do not stop lint.
 
 Unit granularity:
 - eslint / rustlint / pyrules / javalint / opengrep -> unit = file, digest = sha256(repo-relative path +
-  file content + reporter policy). Path folds in so identical content at two
-  paths digests apart (a test-exempt path vs a production path); policy folds in
-  so a `.tackbox/reporters` change invalidates.
-- erclint -> unit = Go package, digest = sha256(import path + own .go files
-  (GoFiles + CgoFiles + TestGoFiles + XTestGoFiles + IgnoredGoFiles) + transitive in-module deps'
-  .go files + go.mod + go.sum + reporter policy). A signature change in package B
-  invalidates every in-module package that depends on B; a _test.go edit or a
-  policy change invalidates the package. The selected Go version is queried in
-  each module with `go env GOVERSION`, honoring PATH and GOTOOLCHAIN.
+  file content + language-specific reporter policy). Test exemptions can depend on the path.
+- erclint -> unit = Go package, including tests and transitive dependencies.
+  The digest distinguishes active from ignored files, uses versions for pinned
+  modules and content for local files, and includes go.mod, go.sum, reporter
+  policy and the filenames eligible for marker checks.
 
 engines-hash:
 - Dev mode digests Go, Java, frontend, pyrules and rustlint sources plus their
@@ -33,19 +29,23 @@ engines-hash:
   ESLint units. Pinned opengrep, Node.js and npm packages are covered by the
   engines-hash (the dev payload holds engines/manifest.json); a system Node.js
   salts hermetic ESLint units with its version, and under TACKBOX_USE_INSTALLED
-  an installed opengrep or node salts its units the same way.
+  an installed opengrep or node salts its units the same way. A root
+  .semgrepignore must invalidate hits so erclint-opengrep can reject it.
   Only dispatched cacheable engines resolve versions; unresolved versions fail
   the command rather than permitting a stale hit.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable, Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
@@ -53,12 +53,13 @@ from pathlib import Path
 from . import proc
 from .engines import (
     EnginesStoreError,
+    erclint_base_import_path,
     is_hermetic,
     iter_json_objects,
     tool,
 )
 from .hashing import sha256_file
-from .source_set import group_go_packages_by_module, module_relative
+from .source_set import files_to_go_packages, group_go_packages_by_module, module_relative
 
 
 CACHE_ROOT_ENV = "TACKBOX_CACHE_HOME"
@@ -97,6 +98,8 @@ _DEV_PAYLOAD = (
     "py/tackbox/pyrules",
     "py/tackbox/rustlint.py",
     "py/tackbox/scopes.py",
+    "py/tackbox/unused_markers.py",
+    "py/tackbox/gitfiles.py",
     "py/tackbox/engines.py",
     "py/setup.py",
     "engines/manifest.json",
@@ -131,13 +134,20 @@ def _hash_payload_file(h, rel: str, path: Path) -> None:
     h.update(b"\n")
 
 
-def policy_digest(reporter_pairs: tuple[tuple[str, str, str], ...]) -> str:
-    """Hex sha256 over the sorted (file, function, kind) reporter declarations.
-
-    Reason text is not in the pairs, so a reason-only edit does not churn the
-    cache. Deterministic and well-defined for an empty policy (no pairs)."""
+def policy_digest(repo_root: Path, reporter_pairs: tuple[tuple[str, str, str], ...]) -> str:
+    """Hash declarations and sources, not reasons. A cache hit skips symbol checks."""
     h = hashlib.sha256()
     h.update(b"policy-v2\n")
+    files = sorted({Path(file).as_posix() for file, _function, _kind in reporter_pairs})
+    for file in files:
+        _hash_payload_file(h, file, repo_root / file)
+    # erclint finds the function in any active file of the declared file's package.
+    groups, _orphans = group_go_packages_by_module(
+        files_to_go_packages(files), lambda d: (repo_root / d / "go.mod").is_file()
+    )
+    for module in sorted(groups):
+        for import_path, package in _go_list(repo_root, module, groups[module], "-find").items():
+            h.update(f"{import_path}\t{_listed_digest(package, _optional_file_digest)}\n".encode())
     for file, function, kind in sorted(reporter_pairs):
         h.update(file.encode())
         h.update(b"\t")
@@ -194,7 +204,8 @@ def engine_runtime_version(engine_id: str, repo_root: Path, tackbox_root: Path) 
         return tool("ast-grep").version
     if engine_id == "erclint-opengrep":
         opengrep = tool("opengrep")
-        return opengrep.version if opengrep.origin == "installed" else ""
+        version = opengrep.version if opengrep.origin == "installed" else ""
+        return version + (" .semgrepignore" if os.path.lexists(repo_root / ".semgrepignore") else "")
     if not is_hermetic():
         if engine_id == "tackbox-eslint":
             node = required_tool_version(["node", "--version"], repo_root)
@@ -212,37 +223,45 @@ def engine_runtime_version(engine_id: str, repo_root: Path, tackbox_root: Path) 
     return ""
 
 
+_warned = False
+
+
+@contextmanager
+def _optional():
+    global _warned
+    try:
+        yield
+    except OSError as error:
+        # no-report: the run goes on without the cache; an entry that a concurrent run removed is no failure
+        if not _warned and not isinstance(error, FileNotFoundError):
+            _warned = True
+            print(f"tackbox: warning: cache unavailable: {error}", file=sys.stderr)
+
+
 def is_cached(key: CacheKey, root: Path) -> bool:
     """Return True iff a valid marker file exists; re-touch for LRU on hit."""
     p = key.marker(root)
-    try:
-        if not p.is_file():
-            return False
-        p.touch()
-        return True
-    except OSError:
-        # no-report: cache is transparent - a miss is never a run failure
-        return False
+    with _optional():
+        if p.is_file():
+            p.touch()
+            return True
+    return False
 
 
 def mark_clean(key: CacheKey, root: Path) -> None:
-    """Write empty marker; swallow any OSError so cache never blocks a run."""
     p = key.marker(root)
-    try:
+    with _optional():
         p.parent.mkdir(parents=True, exist_ok=True)
         p.touch()
-    except OSError:
-        # no-report: cache is transparent - a write miss is never a run failure
-        pass
 
 
 def gc_stale_engines(current: str, root: Path) -> None:
     """Drop every `<engines-hash>/` sibling other than `current`."""
-    if not root.is_dir():
-        return
-    for entry in root.iterdir():
-        if entry.is_dir() and entry.name != current:
-            shutil.rmtree(entry, ignore_errors=True)
+    with _optional():
+        for entry in root.iterdir():
+            if entry.is_dir() and entry.name != current:
+                with _optional():
+                    shutil.rmtree(entry)
 
 
 def gc_soft_cap(engines_hash: str, cap: int, root: Path) -> None:
@@ -250,10 +269,9 @@ def gc_soft_cap(engines_hash: str, cap: int, root: Path) -> None:
 
     Files that vanish under us (concurrent run) are ignored - GC never blocks.
     """
-    d = root / engines_hash
-    if not d.is_dir():
-        return
-    markers = [p for p in d.iterdir() if p.is_file()]
+    markers: list[Path] = []
+    with _optional():
+        markers = [p for p in (root / engines_hash).iterdir() if p.is_file()]
     if len(markers) <= cap:
         return
 
@@ -268,14 +286,15 @@ def gc_soft_cap(engines_hash: str, cap: int, root: Path) -> None:
 
     markers.sort(key=_mtime)
     for m in markers[: len(markers) - cap]:
-        try:
+        with _optional():
             m.unlink()
-        except OSError:
-            # no-report: best-effort GC unlink; a miss is never a run failure
-            pass
 
 
 # -- erclint package digest -----------------------------------------------
+
+
+_GO_FILE_KINDS = ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles", "IgnoredGoFiles")
+_GO_LIST_FIELDS = ",".join(("ImportPath", "Dir", "Standard", "Module", "Deps", "Error", "DepsErrors", *_GO_FILE_KINDS))
 
 
 class GoListError(EnginesStoreError):
@@ -283,14 +302,11 @@ class GoListError(EnginesStoreError):
 
 
 def erclint_package_digests(
-    repo_root: Path, package_dirs: list[str], policy: str
+    repo_root: Path, package_dirs: list[str], policy: str, included: Iterable[str] = ()
 ) -> dict[str, str]:
     """Compute {package_dir: unit_digest} for erclint units.
 
-    Packages digest per their nearest enclosing go.mod, so invalidation never
-    crosses a module boundary. `policy` (the reporter-policy digest) folds
-    into every package digest, so a `.tackbox/reporters` change invalidates
-    the packages it can affect.
+    `included` is the sorted source set for the whole tree, not the lint scope.
 
     Missing / not-a-package / no-enclosing-module entries are dropped from
     the returned map; the caller decides what to do (usually: skip caching
@@ -301,76 +317,51 @@ def erclint_package_digests(
     groups, _orphans = group_go_packages_by_module(
         package_dirs, lambda d: (repo_root / d / "go.mod").is_file()
     )
+    included_in: dict[str, list[str]] = {}
+    for file in included:
+        for package in files_to_go_packages([file]):
+            included_in.setdefault(package, []).append(file)
     result: dict[str, str] = {}
     for module in sorted(groups):
-        result.update(_module_digests(repo_root, module, groups[module], policy))
+        result.update(_module_digests(repo_root, module, groups[module], policy, included_in))
     return result
 
 
-def _module_digests(
-    repo_root: Path, module: str, package_dirs: list[str], policy: str
-) -> dict[str, str]:
-    module_dir = repo_root / module
-    args = [f"./{module_relative(module, p)}" for p in package_dirs]
+def _go_list(repo_root: Path, module: str, package_dirs: list[str], *flags: str) -> dict[str, dict]:
+    # Without -e, a broken test import prevents caching the entire module.
     completed = proc.run(
-        ["go", "list", "-deps", "-json", *args],
-        cwd=module_dir,
+        ["go", "list", "-e", *flags, f"-json={_GO_LIST_FIELDS}",
+         *(f"./{module_relative(module, p)}" for p in package_dirs)],
+        cwd=repo_root / module,
         capture_output=True,
     )
     if completed.returncode != 0:
         raise GoListError(
             f"go list failed in {module}: {completed.stderr.strip()}"
         )
-    go_version = required_tool_version(["go", "env", "GOVERSION"], module_dir)
-    pkgs = list(iter_json_objects(completed.stdout))
+    return {p["ImportPath"]: p for p in iter_json_objects(completed.stdout)}
 
-    our_module = _module_path_from_pkgs(pkgs)
-    if our_module is None:
-        return {}
 
-    in_module: dict[str, dict] = {}
-    for p in pkgs:
-        if p.get("Standard"):
-            continue
-        mod = p.get("Module") or {}
-        if mod.get("Path") != our_module:
-            continue
-        import_path = p["ImportPath"]
-        dir_ = Path(p["Dir"])
-        # skiptest/ERC008 runs on _test.go (EachTestFile); cgo/xtest belong to
-        # the package's analyzed set too. Over-inclusion is safe; under-inclusion
-        # was the bug (a _test.go edit left the digest unchanged).
-        go_files = (
-            list(p.get("GoFiles") or [])
-            + list(p.get("CgoFiles") or [])
-            + list(p.get("TestGoFiles") or [])
-            + list(p.get("XTestGoFiles") or [])
-            + list(p.get("IgnoredGoFiles") or [])
-        )
-        # Deps is the transitive closure per `go list -json`; filter later.
-        deps = set(p.get("Deps") or [])
-        in_module[import_path] = {
-            "dir": dir_,
-            "files": [dir_ / f for f in go_files],
-            "deps": deps,
-        }
-    for info in in_module.values():
-        info["deps"] = {d for d in info["deps"] if d in in_module}
-
-    file_digest: dict[Path, str] = {}
-    for info in in_module.values():
-        for f in info["files"]:
-            if f not in file_digest and f.is_file():
-                file_digest[f] = sha256_file(f)
+def _module_digests(
+    repo_root: Path, module: str, package_dirs: list[str], policy: str, included_in: dict[str, list[str]]
+) -> dict[str, str]:
+    module_dir = repo_root / module
+    pkgs = _go_list(repo_root, module, package_dirs, "-test", "-deps")
+    build = required_tool_version(
+        ["go", "env", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOFLAGS"], module_dir)
+    source_digest = functools.cache(_optional_file_digest)
+    listed_digest = functools.cache(lambda import_path: _listed_digest(pkgs.get(import_path, {}), source_digest))
 
     go_mod_digest = _optional_file_digest(module_dir / "go.mod")
     go_sum_digest = _optional_file_digest(module_dir / "go.sum")
 
     dir_to_import: dict[str, str] = {}
     repo_resolved = repo_root.resolve()
-    for import_path, info in in_module.items():
+    for import_path, package in pkgs.items():
+        if "Dir" not in package or _pinned_version(package) or erclint_base_import_path(import_path) != import_path:
+            continue
         try:
-            rel = info["dir"].resolve().relative_to(repo_resolved)
+            rel = Path(package["Dir"]).resolve().relative_to(repo_resolved)
         except ValueError:
             # no-report: dir outside repo boundary - not ours to digest, skip
             continue
@@ -382,9 +373,17 @@ def _module_digests(
         import_path = dir_to_import.get(pkg_dir)
         if import_path is None:
             continue
+        package = pkgs[import_path]
+        errors = [error for error in (package.get("Error"), *(package.get("DepsErrors") or [])) if error]
+        if errors:
+            reasons = dict.fromkeys(f"{error['Pos']}: {error['Err']}".removeprefix(": ") for error in errors)
+            raise GoListError(f"go list failed in {module}: {'; '.join(reasons)}")
+        test_main = pkgs.get(f"{import_path}.test", {})
+        closure = {import_path, *(package.get("Deps") or []), *(test_main.get("Deps") or [])}
         result[pkg_dir] = with_runtime_digest(_package_digest(
-            import_path, in_module, file_digest, go_mod_digest, go_sum_digest, policy
-        ), go_version)
+            {path: listed_digest(path) for path in sorted(closure)},
+            go_mod_digest, go_sum_digest, policy, included_in.get(pkg_dir, [])
+        ), build)
     return result
 
 
@@ -423,55 +422,47 @@ def erclint_import_paths(
     return result
 
 
+def _pinned_version(package: dict) -> str:
+    """Local modules can change in place, so they have no pinned version."""
+    if package.get("Standard"):
+        return "std"
+    module = package.get("Module") or {}
+    return (module.get("Replace") or module).get("Version", "")
+
+
+def _listed_digest(package: dict, source_digest: Callable[[Path], str]) -> str:
+    """Build settings can change file selection without changing file contents."""
+    version = _pinned_version(package)
+    h = hashlib.sha256()
+    for kind in _GO_FILE_KINDS:
+        h.update(f"---{kind}---\n".encode())
+        for name in package.get(kind) or []:
+            h.update(f"{name}\t{version or source_digest(Path(package['Dir'], name))}\n".encode())
+    return h.hexdigest()
+
+
 def _package_digest(
-    import_path: str,
-    in_module: dict[str, dict],
-    file_digest: dict[Path, str],
+    listed: dict[str, str],
     go_mod_digest: str,
     go_sum_digest: str,
     policy: str,
+    included: list[str],
 ) -> str:
     h = hashlib.sha256()
-    h.update(import_path.encode())
-    h.update(b"\n---self---\n")
-    _hash_files(h, in_module[import_path]["files"], file_digest)
-    h.update(b"---deps---\n")
-    for dep in sorted(in_module[import_path]["deps"]):
-        h.update(dep.encode())
-        h.update(b"\n")
-        _hash_files(h, in_module[dep]["files"], file_digest)
+    for import_path, digest in listed.items():
+        h.update(f"{import_path}\t{digest}\n".encode())
     h.update(b"---go.mod---\n")
     h.update(go_mod_digest.encode())
     h.update(b"\n---go.sum---\n")
     h.update(go_sum_digest.encode())
     h.update(b"\n---policy---\n")
     h.update(policy.encode())
+    h.update(b"\n---included---\n")
+    h.update("\0".join(included).encode())
     return h.hexdigest()
-
-
-def _hash_files(h, files, file_digest: dict[Path, str]) -> None:
-    for f in sorted(files):
-        digest = file_digest.get(f)
-        if digest is None:
-            continue
-        h.update(f.name.encode())
-        h.update(b"\t")
-        h.update(digest.encode())
-        h.update(b"\n")
 
 
 def _optional_file_digest(path: Path) -> str:
     if not path.is_file():
         return ""
     return sha256_file(path)
-
-
-def _module_path_from_pkgs(pkgs: list[dict]) -> str | None:
-    for p in pkgs:
-        if p.get("Standard"):
-            continue
-        mod = p.get("Module") or {}
-        path = mod.get("Path")
-        if path:
-            return path
-    return None

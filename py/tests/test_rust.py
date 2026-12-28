@@ -2,7 +2,7 @@ import json
 import subprocess
 import sys
 
-from conftest import commit_all, init_repo, run_lint, tackbox_env
+from conftest import commit_all, init_repo, plant, run_lint, tackbox_env
 
 
 def _issues(repo, *args):
@@ -142,6 +142,24 @@ def test_rust_human_output_preserves_unicode_paths_on_a_cp1252_console(tmp_path)
         cwd=tmp_path, env=tackbox_env(PYTHONIOENCODING="cp1252"), capture_output=True,
     )
     assert result.returncode == 1 and f"{name}:1: RS003:".encode() in result.stdout, result.stderr
+
+
+def test_rust_crash_after_a_finding_does_not_exit_as_findings(tmp_path):
+    (tmp_path / "a.rs").write_text("fn f() { g().ok(); }\n")
+    (tmp_path / "b.rs").write_text("// planted\n")
+    (tmp_path / "paths").write_text("a.rs\nb.rs\n")
+    path = plant(tmp_path / "site", """
+from tackbox import scopes
+
+scan = scopes._ast_scan
+scopes._ast_scan = lambda content, rules: [{}] if "planted" in content else scan(content, rules)
+""")
+    result = subprocess.run(
+        [sys.executable, "-m", "tackbox.rustlint", "--files-from", "paths"],
+        cwd=tmp_path, env=tackbox_env(PYTHONPATH=path), capture_output=True, text=True,
+    )
+    assert result.returncode == 2 and "KeyError" in result.stderr, result.stderr
+    assert "a.rs:1: RS001" in result.stdout
 
 
 def test_rust_marker_continuations_end_at_code_or_a_blank_line(tmp_path):

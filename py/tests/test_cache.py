@@ -63,7 +63,8 @@ def test_engines_hash_dev_changes_when_rule_source_changes(tmp_path):
     assert cache.engines_hash_dev(tmp_path) != before
 
 
-@pytest.mark.parametrize("relative", ["py/tackbox/pyrules/checker.py", "py/tackbox/engines.py", "py/setup.py", "go.mod", "go.sum"])
+@pytest.mark.parametrize("relative", ["py/tackbox/pyrules/checker.py", "py/tackbox/engines.py", "py/tackbox/gitfiles.py",
+                                      "py/setup.py", "go.mod", "go.sum"])
 def test_engines_hash_dev_changes_with_python_rules_and_go_dependencies(tmp_path, relative):
     _payload_tree(tmp_path)
     target = tmp_path / relative
@@ -269,6 +270,22 @@ def test_gc_soft_cap_survives_files_vanishing_mid_scan(monkeypatch, tmp_path):
     assert len([p for p in d.iterdir() if p.is_file()]) == 1
 
 
+@pytest.mark.parametrize(("error", "warnings"), [
+    (PermissionError(13, "Permission denied"), 1), (FileNotFoundError(2, "a concurrent run removed it"), 0),
+])
+def test_gc_that_cannot_list_the_cache_never_fails_the_run(monkeypatch, tmp_path, capsys, error, warnings):
+    (tmp_path / "current").mkdir()
+
+    def unlistable(_self):
+        raise error
+
+    monkeypatch.setattr(cache, "_warned", False)
+    monkeypatch.setattr(Path, "iterdir", unlistable)
+    cache.gc_stale_engines("current", tmp_path)
+    cache.gc_soft_cap("current", cap=0, root=tmp_path)
+    assert capsys.readouterr().err.count("cache unavailable: [Errno 13] Permission denied") == warnings
+
+
 # -- File digest
 
 
@@ -388,6 +405,52 @@ def test_erclint_digest_of_dependent_stable_when_unrelated_pkg_changes(tmp_path)
     (tmp_path / "pkg_c" / "c.go").write_text(_PKG_C_UNRELATED + "\n// unrelated\n")
     after = cache.erclint_package_digests(tmp_path, ["pkg_a"], "")["pkg_a"]
     assert before == after, "unrelated pkg change must not touch pkg_a's digest"
+
+
+def test_erclint_digest_follows_the_files_that_go_selects(tmp_path, monkeypatch):
+    _needs_go()
+    _make_go_repo(tmp_path)
+    (tmp_path / "pkg_b" / "fast.go").write_text("//go:build amd64.v2\n\npackage pkg_b\n")
+    monkeypatch.setenv("GOARCH", "amd64")
+    digests = []
+    for level in ("v1", "v2", "v1"):
+        monkeypatch.setenv("GOAMD64", level)
+        digests.append(cache.erclint_package_digests(tmp_path, ["pkg_a", "pkg_b", "pkg_c"], ""))
+    low, high, low_again = digests
+    assert low == low_again
+    assert {package for package in low if low[package] != high[package]} == {"pkg_a", "pkg_b"}
+
+
+def test_erclint_digest_covers_what_only_a_test_imports(tmp_path):
+    _needs_go()
+    _make_go_repo(tmp_path)
+    (tmp_path / "pkg_c" / "c_test.go").write_text('package pkg_c\n\nimport _ "cachefixture/pkg_b"\n')
+    before = cache.erclint_package_digests(tmp_path, ["pkg_c"], "")["pkg_c"]
+    (tmp_path / "pkg_b" / "b.go").write_text(_PKG_B_ADD3)
+    assert cache.erclint_package_digests(tmp_path, ["pkg_c"], "")["pkg_c"] != before
+
+
+def test_a_broken_test_import_does_not_cost_the_module_its_digests(tmp_path):
+    _needs_go()
+    _make_go_repo(tmp_path)
+    before = cache.erclint_package_digests(tmp_path, ["pkg_a", "pkg_c"], "")
+    (tmp_path / "pkg_c" / "c_test.go").write_text('package pkg_c\n\nimport _ "cachefixture/absent"\n')
+    after = cache.erclint_package_digests(tmp_path, ["pkg_a", "pkg_c"], "")
+    assert after["pkg_a"] == before["pkg_a"] and after["pkg_c"] != before["pkg_c"]
+
+
+def test_erclint_digest_covers_a_locally_replaced_module(tmp_path):
+    _needs_go()
+    _make_go_repo(tmp_path)
+    (tmp_path / "go.mod").write_text(_GO_MOD_DIGEST + "\nrequire lib v0.0.0\n\nreplace lib => ./lib\n")
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "go.mod").write_text("module lib\n\ngo 1.24\n")
+    (tmp_path / "lib" / "lib.go").write_text("package lib\n\nfunc Do() int { return 1 }\n")
+    (tmp_path / "pkg_a" / "lib.go").write_text('package pkg_a\n\nimport _ "lib"\n')
+    before = cache.erclint_package_digests(tmp_path, ["pkg_a", "pkg_b"], "")
+    (tmp_path / "lib" / "lib.go").write_text('package lib\n\nfunc Do() string { return "" }\n')
+    after = cache.erclint_package_digests(tmp_path, ["pkg_a", "pkg_b"], "")
+    assert before["pkg_a"] != after["pkg_a"] and before["pkg_b"] == after["pkg_b"]
 
 
 def test_erclint_digest_changes_when_go_mod_changes(tmp_path):
@@ -530,7 +593,7 @@ def test_erclint_digest_changes_when_test_go_changes(tmp_path):
 
 
 def test_non_go_unit_digest_differs_by_path():
-    sha, policy = "deadbeef", cache.policy_digest(())
+    sha, policy = "deadbeef", cache.policy_digest(Path(), ())
     assert cache.non_go_unit_digest(
         "src/app.py", sha, policy
     ) != cache.non_go_unit_digest("tests/app.py", sha, policy), (
@@ -545,22 +608,36 @@ def test_non_go_unit_digest_stable_for_same_inputs():
 
 
 def test_policy_digest_stable_with_no_pairs():
-    d = cache.policy_digest(())
-    assert d == cache.policy_digest(())
+    d = cache.policy_digest(Path(), ())
+    assert d == cache.policy_digest(Path(), ())
     assert isinstance(d, str) and len(d) == 64
 
 
-def test_policy_digest_ignores_reason_text():
+def test_policy_digest_ignores_reason_text(tmp_path):
     """reporters.pairs drops the reason, so a reason-only .tackbox/reporters edit
     yields the same policy digest and never churns the cache."""
+    (tmp_path / "rep.py").write_text("def f(): ...\n")
     a = reporters.pairs(reporters.parse("rep.py#f: original reason text\n"))
     b = reporters.pairs(reporters.parse("rep.py#f: reworded reason entirely\n"))
-    assert cache.policy_digest(a) == cache.policy_digest(b)
+    assert cache.policy_digest(tmp_path, a) == cache.policy_digest(tmp_path, b)
 
 
-def test_policy_change_moves_non_go_digest():
-    p0 = cache.policy_digest(())
-    p1 = cache.policy_digest((("a.py", "f", "capture"),))
+def test_policy_digest_follows_the_module_of_a_go_reporter(tmp_path):
+    _needs_go()
+    _make_nested_go_repo(tmp_path)
+    declared = (("other/pkg_c/c.go", "Pong", "capture"),)
+    before = cache.policy_digest(tmp_path, declared)
+    (tmp_path / "other" / "go.mod").write_text("module renamed\n\ngo 1.24\n")
+    assert cache.policy_digest(tmp_path, declared) != before
+    (tmp_path / "other" / "go.mod").write_text("garbage directive\n")
+    with pytest.raises(cache.GoListError, match="go list failed in other"):
+        cache.policy_digest(tmp_path, declared)
+
+
+def test_policy_change_moves_non_go_digest(tmp_path):
+    (tmp_path / "a.py").write_text("def f(): ...\n")
+    p0 = cache.policy_digest(tmp_path, ())
+    p1 = cache.policy_digest(tmp_path, (("a.py", "f", "capture"),))
     assert cache.non_go_unit_digest("a.py", "s", p0) != cache.non_go_unit_digest(
         "a.py", "s", p1
     )
@@ -569,8 +646,8 @@ def test_policy_change_moves_non_go_digest():
 def test_policy_change_moves_erclint_digest(tmp_path):
     _needs_go()
     _make_go_repo_with_test(tmp_path)
-    p0 = cache.policy_digest(())
-    p1 = cache.policy_digest((("pkg_a/a.go", "Add", "capture"),))
+    p0 = cache.policy_digest(tmp_path, ())
+    p1 = cache.policy_digest(tmp_path, (("pkg_a/a.go", "Add", "capture"),))
     d0 = cache.erclint_package_digests(tmp_path, ["pkg_a"], p0)["pkg_a"]
     d1 = cache.erclint_package_digests(tmp_path, ["pkg_a"], p1)["pkg_a"]
     assert d0 != d1, "a reporter-policy change must invalidate the package digest"

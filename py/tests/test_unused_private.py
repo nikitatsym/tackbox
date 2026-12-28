@@ -14,7 +14,7 @@ from tackbox.pyrules.checker import Plugin
 def _findings(source, filename="module.py"):
     tree = ast.parse(source)
     tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
-    return [item for item in Plugin(tree, filename, tokens).analyze() if item[2] == "TBX012"]
+    return [item for item in Plugin(tree, filename, tokens).findings if item[2] == "TBX012"]
 
 
 @pytest.mark.parametrize("source", [

@@ -121,10 +121,10 @@ def test_run_pins_the_repo_root_as_cwd(monkeypatch):
 
 
 def test_fixture_failures_do_not_reach_the_callers_project(monkeypatch):
-    monkeypatch.setenv("SENTRY_DSN", "sentry")
-    monkeypatch.setenv("GLITCHTIP_DSN", "glitchtip")
-    child = dev._fixture_env()
-    assert "SENTRY_DSN" not in child and "GLITCHTIP_DSN" not in child
+    names = {"TACKBOX_DSN", "SENTRY_DSN", "GLITCHTIP_DSN"}
+    for name in names:
+        monkeypatch.setenv(name, "https://key@example.invalid/1")
+    assert not names & dev._fixture_env().keys()
 
 
 def test_fixture_git_leaves_the_hook_repository_untouched(tmp_path, monkeypatch):

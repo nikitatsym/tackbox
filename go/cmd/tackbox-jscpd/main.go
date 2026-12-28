@@ -1,17 +1,21 @@
 // Command tackbox-jscpd wraps the vendored jscpd copy/paste detector into the
 // tackbox engine contract: post-process one raw jscpd JSON report, drop Java
 // file-header and callable-header clone pairs, apply dup-ok suppression, ban
-// native jscpd ignore markers (DUP002), and emit findings.
+// native jscpd ignore markers (DUP002), and emit findings. `--text <file>` saves
+// human-readable output. `--coverage <report>` lists scanned files instead.
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nikitatsym/tackbox/go/internal/wrapcli"
 )
@@ -35,42 +39,51 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) (int, error) {
-	machine, reportPath, zonesPath, files, err := parseArgs(args)
+	if len(args) == 2 && args[0] == "--coverage" {
+		return 0, emitCoverage(args[1], stdout)
+	}
+	opts, err := parseArgs(args)
 	if err != nil {
 		return 0, err
 	}
-	if reportPath == "" {
+	if opts.report == "" {
 		return 0, wrapcli.UsageError("missing --report <path> (raw jscpd JSON report)")
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return 0, fmt.Errorf("get cwd: %w", err)
 	}
-	absFiles := wrapcli.ToAbs(cwd, files)
-	rep, err := readReport(reportPath)
-	if err != nil {
-		return 0, err
-	}
-	if len(rep.Duplicates) > 0 && zonesPath == "" {
-		return 0, wrapcli.UsageError("raw jscpd report has clone endpoints but --callable-zones was not provided")
+	absFiles := wrapcli.ToAbs(cwd, opts.files)
+	rep, reportErr := readReport(opts.report)
+	if len(rep.Duplicates) > 0 && opts.zones == "" {
+		return 0, errors.Join(reportErr,
+			wrapcli.UsageError("raw jscpd report has clone endpoints but --callable-zones was not provided"))
 	}
 	zones := callableZones{}
-	if zonesPath != "" {
-		zones, err = readCallableZones(zonesPath)
+	if opts.zones != "" {
+		zones, err = readCallableZones(opts.zones)
 		if err != nil {
-			return 0, err
+			return 0, errors.Join(reportErr, err)
 		}
 	}
 	fl := newFileLines()
-	surviving, err := emit(rep, zones, fl, cwd, machine, stdout)
-	if err != nil {
+	emitAll := func(machine bool, w io.Writer) (int, error) {
+		surviving, emitErr := emit(rep, zones, fl, cwd, machine, w)
+		banned, banErr := emitIgnoreBans(fl, absFiles, cwd, machine, w)
+		return surviving + banned, errors.Join(emitErr, banErr)
+	}
+	found, err := emitAll(opts.machine, stdout)
+	if opts.text != "" {
+		var text bytes.Buffer
+		if _, textErr := emitAll(false, &text); err == nil {
+			err = textErr
+		}
+		err = errors.Join(err, os.WriteFile(opts.text, text.Bytes(), 0o600))
+	}
+	if err := errors.Join(reportErr, err); err != nil {
 		return 0, err
 	}
-	banned, err := emitIgnoreBans(fl, absFiles, cwd, machine, stdout)
-	if err != nil {
-		return 0, err
-	}
-	if surviving+banned > 0 {
+	if found > 0 {
 		return 1, nil
 	}
 	return 0, nil
@@ -99,44 +112,46 @@ func (fl *fileLines) get(path string) ([]string, error) {
 	return lines, nil
 }
 
-func parseArgs(args []string) (machine bool, reportPath, zonesPath string, files []string, err error) {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--machine":
-			machine = true
-		case a == "--report":
-			if i+1 >= len(args) {
-				return false, "", "", nil, wrapcli.UsageError("--report requires a path argument")
-			}
-			i++
-			reportPath = args[i]
-		case strings.HasPrefix(a, "--report="):
-			reportPath = strings.TrimPrefix(a, "--report=")
-		case a == "--callable-zones":
-			if i+1 >= len(args) {
-				return false, "", "", nil, wrapcli.UsageError("--callable-zones requires a path argument")
-			}
-			i++
-			zonesPath = args[i]
-		case strings.HasPrefix(a, "--callable-zones="):
-			zonesPath = strings.TrimPrefix(a, "--callable-zones=")
-		case a == "--paths-from":
-			if i+1 >= len(args) {
-				return false, "", "", nil, wrapcli.UsageError("--paths-from requires a path argument")
-			}
-			i++
-			// The file set rides a list-file, not positional argv (ARG_MAX safety).
-			paths, rerr := wrapcli.ReadPathList(args[i])
-			if rerr != nil {
-				return false, "", "", nil, rerr
-			}
-			files = append(files, paths...)
-		default:
-			files = append(files, a)
-		}
+type options struct {
+	machine             bool
+	report, zones, text string
+	files               []string
+}
+
+func parseArgs(args []string) (options, error) {
+	var opts options
+	var list string
+	paths := map[string]*string{
+		"--report": &opts.report, "--callable-zones": &opts.zones, "--text": &opts.text, "--paths-from": &list,
 	}
-	return machine, reportPath, zonesPath, files, nil
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--machine" {
+			opts.machine = true
+			continue
+		}
+		name, value, assigned := strings.Cut(args[i], "=")
+		target := paths[name]
+		if target == nil {
+			opts.files = append(opts.files, args[i])
+			continue
+		}
+		if !assigned {
+			if i++; i == len(args) {
+				return options{}, wrapcli.UsageError(name + " requires a path argument")
+			}
+			value = args[i]
+		}
+		*target = value
+	}
+	if list != "" {
+		// A file list avoids ARG_MAX.
+		files, err := wrapcli.ReadPathList(list)
+		if err != nil {
+			return options{}, err
+		}
+		opts.files = append(opts.files, files...)
+	}
+	return opts, nil
 }
 
 type sourcePoint struct {
@@ -177,6 +192,7 @@ type clone struct {
 
 type jscpdReport struct {
 	Duplicates []clone `json:"duplicates"`
+	incomplete bool
 }
 
 type zonePoint struct {
@@ -210,25 +226,35 @@ func readCallableZones(path string) (callableZones, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read callable zones %s: %w", path, err)
 	}
+	zones, err := parseCallableZones(data)
+	if err != nil {
+		// tackbox's own CLI writes the zones.
+		return nil, &wrapcli.Defect{Stage: "callable-zones", Reason: wrapcli.JSONReason(err),
+			Err: fmt.Errorf("parse callable zones %s: %w", path, err)}
+	}
+	return zones, nil
+}
+
+func parseCallableZones(data []byte) (callableZones, error) {
 	var doc callableZoneDocument
-	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("parse callable zones %s: %w", path, err)
+		return nil, err
 	}
 	if doc.Files == nil {
-		return nil, fmt.Errorf("parse callable zones %s: missing files object", path)
+		return nil, wrapcli.ShapeError("missing files object")
 	}
 	out := callableZones{}
 	for file, zones := range doc.Files {
 		if file == "" {
-			return nil, fmt.Errorf("parse callable zones %s: empty file path", path)
+			return nil, wrapcli.ShapeError("empty file path")
 		}
 		out[file] = []callableZone{}
 		for i, raw := range zones {
 			if raw.Start.Line == nil || raw.Start.Column == nil ||
 				raw.End.Line == nil || raw.End.Column == nil {
-				return nil, fmt.Errorf("parse callable zones %s: incomplete zone %s[%d]", path, file, i)
+				return nil, fmt.Errorf("%s[%d]: %w", file, i, wrapcli.ShapeError("incomplete zone"))
 			}
 			zone := callableZone{
 				Start: zonePoint{Line: *raw.Start.Line, Column: *raw.Start.Column},
@@ -236,13 +262,13 @@ func readCallableZones(path string) (callableZones, error) {
 			}
 			if !validZonePoint(zone.Start) || !validZonePoint(zone.End) ||
 				!pointLess(zone.Start, zone.End) {
-				return nil, fmt.Errorf("parse callable zones %s: invalid zone %s[%d]", path, file, i)
+				return nil, fmt.Errorf("%s[%d]: %w", file, i, wrapcli.ShapeError("invalid zone"))
 			}
 			out[file] = append(out[file], zone)
 		}
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return nil, fmt.Errorf("parse callable zones %s: trailing JSON data", path)
+		return nil, wrapcli.ShapeError("trailing JSON data")
 	}
 	return out, nil
 }
@@ -255,30 +281,108 @@ func pointLess(a, b zonePoint) bool {
 	return a.Line < b.Line || (a.Line == b.Line && a.Column < b.Column)
 }
 
+// readReport can return valid clones alongside an error.
 func readReport(path string) (*jscpdReport, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read jscpd report %s: %w", path, err)
+		return &jscpdReport{incomplete: true}, fmt.Errorf("read jscpd report %s: %w", path, err)
 	}
-	var envelope struct {
-		Duplicates json.RawMessage `json:"duplicates"`
+	clones, err := parseReport(data)
+	for i := range clones {
+		clones[i].FirstFile.Name = plainWindowsPath(clones[i].FirstFile.Name)
+		clones[i].SecondFile.Name = plainWindowsPath(clones[i].SecondFile.Name)
 	}
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		return nil, fmt.Errorf("parse jscpd report %s: %w", path, err)
+	rep := &jscpdReport{Duplicates: clones, incomplete: err != nil}
+	if err != nil {
+		return rep, wrapcli.EngineDefect("jscpd-report", wrapcli.JSONReason(err),
+			fmt.Errorf("parse jscpd report %s: %w", path, err))
 	}
-	duplicates := strings.TrimSpace(string(envelope.Duplicates))
-	if !strings.HasPrefix(duplicates, "[") {
-		return nil, fmt.Errorf("parse jscpd report %s: missing duplicates array", path)
+	return rep, nil
+}
+
+func parseReport(data []byte) ([]clone, error) {
+	var doc struct {
+		Duplicates []json.RawMessage `json:"duplicates"`
 	}
-	var rep jscpdReport
-	if err := json.Unmarshal(envelope.Duplicates, &rep.Duplicates); err != nil {
-		return nil, fmt.Errorf("parse jscpd report %s duplicates: %w", path, err)
+	if err := unmarshal(data, &doc); err != nil {
+		return nil, err
 	}
-	for i := range rep.Duplicates {
-		rep.Duplicates[i].FirstFile.Name = plainWindowsPath(rep.Duplicates[i].FirstFile.Name)
-		rep.Duplicates[i].SecondFile.Name = plainWindowsPath(rep.Duplicates[i].SecondFile.Name)
+	if doc.Duplicates == nil {
+		return nil, wrapcli.ShapeError("missing duplicates array")
 	}
-	return &rep, nil
+	clones := make([]clone, 0, len(doc.Duplicates))
+	var invalid error
+	for i, raw := range doc.Duplicates {
+		c, err := parseClone(raw)
+		if err == nil {
+			clones = append(clones, c)
+		} else if invalid == nil {
+			invalid = fmt.Errorf("duplicates[%d]: %w", i, err)
+		}
+	}
+	return clones, invalid
+}
+
+func parseClone(raw []byte) (clone, error) {
+	var c clone
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return clone{}, err
+	}
+	if c.FirstFile.Name == "" || c.SecondFile.Name == "" {
+		return clone{}, wrapcli.ShapeError("a clone lacks a file name")
+	}
+	return c, nil
+}
+
+// unmarshal rejects the invalid UTF-8 that encoding/json would replace.
+func unmarshal(data []byte, v any) error {
+	if !utf8.Valid(data) {
+		return wrapcli.ShapeError("not UTF-8")
+	}
+	return json.Unmarshal(data, v)
+}
+
+func emitCoverage(path string, w io.Writer) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read jscpd coverage %s: %w", path, err)
+	}
+	files, err := parseCoverage(data)
+	if err != nil {
+		return wrapcli.EngineDefect("jscpd-coverage", wrapcli.JSONReason(err),
+			fmt.Errorf("parse jscpd coverage %s: %w", path, err))
+	}
+	enc := json.NewEncoder(w)
+	for _, file := range files {
+		if err := enc.Encode(map[string]string{"checked": file}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func parseCoverage(data []byte) ([]string, error) {
+	var doc struct {
+		Summary struct {
+			Files []struct {
+				Path string `json:"path"`
+			} `json:"files"`
+		} `json:"summary"`
+	}
+	if err := unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	if doc.Summary.Files == nil {
+		return nil, wrapcli.ShapeError("missing files array")
+	}
+	files := make([]string, len(doc.Summary.Files))
+	for i, file := range doc.Summary.Files {
+		if file.Path == "" {
+			return nil, wrapcli.ShapeError("a file lacks its path")
+		}
+		files[i] = plainWindowsPath(filepath.FromSlash(file.Path))
+	}
+	return files, nil
 }
 
 // plainWindowsPath drops the extended-length prefix jscpd 5.4.4 puts on every
@@ -410,7 +514,8 @@ func emit(rep *jscpdReport, zones callableZones, fl *fileLines, cwd string, mach
 	}
 	keys := make([]markerKey, 0, len(uses))
 	for key, usage := range uses {
-		if usage.autoDropped && !usage.surviving {
+		// An omitted clone may still need the marker.
+		if usage.autoDropped && !usage.surviving && !rep.incomplete {
 			keys = append(keys, key)
 		}
 	}

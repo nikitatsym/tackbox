@@ -12,6 +12,17 @@ is no separate install:
 uvx tackbox@latest lint .
 ```
 
+## Defect reports
+
+Only the Opengrep and duplication wrappers use `TACKBOX_DSN`. Set it to a
+Sentry or GlitchTip DSN to report wrapper crashes, malformed output from
+tackbox or a pinned engine, and bundled rules rejected by pinned Opengrep.
+The wrappers ignore `SENTRY_DSN` and `GLITCHTIP_DSN`. Usage errors, unreadable
+files and scan timeouts stay local.
+
+Reports include the wrapper, version, platform, failure stage or panic, and
+stack frames, but no absolute paths, source text, arguments or host name.
+
 ## Rules
 
 | Code   | Name          | Summary                              |
@@ -200,9 +211,11 @@ t.SkipNow()
 In `-json` mode, erclint emits suppressed findings separately from normal
 analysis diagnostics, with the same rule text plus `suppressed`,
 `marker_kind`, and `marker_line`. The duplication wrapper uses the same
-fields in its `--machine` output. Suppressed findings do not fail lint or
-appear in ordinary lint output or codequality; only the approvals renderer
-presents them (D020 in [../rules/DECISIONS.md](../rules/DECISIONS.md)).
+fields in its `--machine` output. erclint's `--machine` adds a `{"checked": path}`
+line for each file checked for markers. Trust these lines only on exit `0`.
+Suppressed findings do not fail lint or appear in ordinary lint output or
+codequality. Only approval messages show them (D020 in
+[../rules/DECISIONS.md](../rules/DECISIONS.md)).
 
 ## Capture and propagation
 

@@ -42,7 +42,6 @@ async function handle(event, options = {}) {
   if (argv.error !== null) return refusal(routed.phase, argv.error)
   const run = await protocol.execute(argv.value, event, NO_TIMEOUT)
   if (run.failure !== null) return refusal(routed.phase, run.failure)
-  if (run.code === null) return refusal(routed.phase, `${argv.value[0]} was killed before it decided`)
   if (routed.phase === PRE) return preAnswer(argv.value[0], run)
   return { code: run.code, stdout: run.stdout, stderr: run.stderr }
 }

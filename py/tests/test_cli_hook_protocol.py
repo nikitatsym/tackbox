@@ -11,6 +11,7 @@ from pathlib import Path
 from conftest import GO_MODULE_FAILURES, commit_all, git, init_repo, tackbox_env
 
 from tackbox import cli, engines, hookproto
+from tackbox.gitfiles import GitNames
 
 TACKBOX_ROOT = Path(__file__).resolve().parents[2]
 
@@ -459,7 +460,7 @@ def test_post_scope_maps_native_paths_to_posix_rels(tmp_path):
         tool="edit",
         targets=(hookproto.Target(Path(str(target)), added=("const b = 2",)),),
     )
-    scope = cli._post_scope(tmp_path, event)
+    scope = cli._post_scope(tmp_path, event, GitNames(tmp_path, ()))
     assert scope.files == {"src/app.js": {2}} and scope.failures == ()
 
 
@@ -470,7 +471,7 @@ def test_post_scope_refuses_targets_outside_its_repository(tmp_path):
         tool="edit",
         targets=(hookproto.Target(outside, added=("x = 1",)),),
     )
-    scope = cli._post_scope(tmp_path, event)
+    scope = cli._post_scope(tmp_path, event, GitNames(tmp_path, ()))
     assert scope.files == {}
     assert len(scope.failures) == 1
     assert "outside repository" in scope.failures[0]
@@ -487,7 +488,7 @@ def test_post_scope_widens_a_repeated_path_to_the_whole_file(tmp_path):
             hookproto.Target(target),
         ),
     )
-    scope = cli._post_scope(tmp_path, event)
+    scope = cli._post_scope(tmp_path, event, GitNames(tmp_path, ()))
     assert scope.files == {"app.js": None} and scope.failures == ()
 
 
@@ -606,6 +607,88 @@ def test_repository_discovery_corrupt_git_config_is_unverified(tmp_path, monkeyp
     assert stderr.strip() in result.reason
 
 
+@pytest.mark.parametrize(("phase", "decision"), [("pre", "block"), ("post", "warn")])
+def test_a_worktree_with_a_broken_gitdir_is_unverified_not_inactive(tmp_path, phase, decision):
+    (tmp_path / ".git").write_text("gitdir: ../gone\n")
+    (tmp_path / "a.py").write_text("x = 1\n")
+    payload = _decide(_event(phase, "edit", [_edit_target(tmp_path, "a.py")]))
+    assert payload["decision"] == decision, payload
+    assert "not a git repository: " in payload["reason"]
+
+
+def test_an_unreadable_index_is_named_by_git(tmp_path):
+    _repo(tmp_path)
+    (tmp_path / "a.py").write_text("x = 1\n")
+    (tmp_path / ".git/index").write_bytes(b"garbage" * 10)
+    payload = _decide(_event("post", "edit", [_edit_target(tmp_path, "a.py")]))
+    assert payload["decision"] == "warn", payload
+    assert "cannot inspect the worktree: git diff failed (exit 128): " in payload["reason"]
+    assert "index file corrupt" in payload["reason"]
+
+
+def test_pre_keeps_every_established_reason_beside_a_check_that_failed(tmp_path, monkeypatch):
+    _repo(tmp_path)
+    (tmp_path / ".tackbox").mkdir()
+    (tmp_path / ".tackbox/approvals").write_text(MANIFEST_ENTRY + "\n", encoding="utf-16")
+
+    def unavailable(*_args, **_kwargs):
+        raise cli.GitError("git check-attr failed (exit 1): killed")
+
+    monkeypatch.setattr(cli, "resolve_attributes", unavailable)
+    decision = _decide_here(_event("pre", "edit", [
+        _write_target(tmp_path, ".tackbox/approvals", MANIFEST_ENTRY + "\n"),
+        _write_target(tmp_path, ".gitattributes", "*.py linguist-generated\n"),
+        _edit_target(tmp_path, "other.py"),
+    ]))
+    assert decision.decision == "block", decision
+    for reason in (".gitattributes exclusion line added: *.py linguist-generated", "cannot read ",
+                   "cannot resolve target attributes: git check-attr failed (exit 1): killed"):
+        assert reason in decision.reason
+
+
+def test_a_letter_case_rename_on_disk_leaves_a_file_checked_and_fixable(tmp_path):
+    def decide(phase, name):
+        return _decide_here(_event(phase, "edit", [_edit_target(tmp_path, name)]))
+
+    body = "".join(f"    add(first, second, {i})\n" for i in range(12))
+    (tmp_path / "a.py").write_text("value = 1\n")
+    _repo(tmp_path)
+    (tmp_path / "a.py").rename(tmp_path / "A.py")
+    (tmp_path / "A.py").write_text(
+        f"# no-report: the caller retries\n{PY_SWALLOW}\n\ndef total():\n{body}\n\ndef count():\n{body}")
+    # On case-insensitive filesystems Git keeps the indexed name.
+    one_file = (tmp_path / "a.py").exists()
+    name = "a.py" if one_file else "A.py"
+    reason = decide("post", "A.py").reason
+    for finding in ("1: unapproved no-report marker", "3: python-swallowed-exception", "9: DUP001"):
+        assert f"{name}:{finding}" in reason, reason
+    assert decide("pre", "A.py").decision == "allow"
+    assert decide("pre", "a.py").decision == ("allow" if one_file else "block")
+    unrelated = decide("pre", "other.py")
+    assert unrelated.decision == "block" and f"{name}:1: " in unrelated.reason, unrelated
+    (tmp_path / "A.py").write_text("value = 2\n")
+    assert decide("post", "A.py").decision == decide("pre", "other.py").decision == "allow"
+
+
+def test_post_target_that_cannot_be_resolved_keeps_the_others_checked(tmp_path, monkeypatch):
+    _repo(tmp_path)
+    (tmp_path / "a.py").write_text(PY_SWALLOW)
+    resolve = cli._hook_rel_strict
+
+    def looping(target, root):
+        if target.name == "loop.py":
+            raise cli.HookFileError(f"cannot resolve hook target {target}: symlink loop")
+        return resolve(target, root)
+
+    monkeypatch.setattr(cli, "_hook_rel_strict", looping)
+    decision = _decide_here(_event("post", "edit", [
+        _edit_target(tmp_path, "loop.py"), _edit_target(tmp_path, "a.py"),
+    ]))
+    assert decision.decision == "block", decision
+    assert "a.py:2: python-swallowed-exception" in decision.reason
+    assert "symlink loop" in decision.unverified
+
+
 @pytest.mark.parametrize("operation", ["delete", "move"])
 def test_pre_root_devpy_removal_and_move_ask(tmp_path, operation):
     _repo(tmp_path)
@@ -684,7 +767,7 @@ def test_missing_added_fragment_widens_to_whole_file_with_explicit_failure(tmp_p
         tool="edit",
         targets=(hookproto.Target(target, added=("const missing = true",)),),
     )
-    scope = cli._post_scope(tmp_path, event)
+    scope = cli._post_scope(tmp_path, event, GitNames(tmp_path, ()))
     assert scope.files == {"a.js": None}
     assert scope.failures == (
         "added fragment was not found in landed a.js; lint widened to the whole file",
@@ -726,7 +809,7 @@ def test_excluded_target_with_unavailable_attribute_child_is_unverified(tmp_path
         targets=(target,),
     )
     def unavailable(*args, **kwargs):
-        raise cli.AttributeResolutionError("git check-attr unavailable")
+        raise cli.GitError("git check-attr unavailable")
 
     monkeypatch.setattr(cli, "resolve_attributes", unavailable)
     outcome = cli._hook_outcome(event)
@@ -1287,6 +1370,22 @@ def test_post_reports_each_modules_compile_error_alongside_other_findings(tmp_pa
     assert "other.py:2: python-swallowed-exception" in payload["reason"]
 
 
+def test_post_gives_each_package_of_a_module_its_own_compile_error(tmp_path):
+    _repo(tmp_path)
+    (tmp_path / "go.mod").write_text("module example.com/m\n\ngo 1.24\n")
+    sources = {"a": "func Run() { missingA() }", "b": "func Run() { missingB() }",
+               "c": 'import "example.com/m/b"\n\nfunc Run() { b.Run() }'}
+    for name, body in sources.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "p.go").write_text(f"package {name}\n\n{body}\n")
+    payload = _decide(_event("post", "edit", [_edit_target(tmp_path, f"{name}/p.go") for name in sources]))
+    assert payload["decision"] == "block", payload
+    errors = {line.split()[1]: line for line in payload["reason"].splitlines() if "does not compile" in line}
+    assert "undefined: missingA" in errors["example.com/m/a"]
+    assert "undefined: missingB" in errors["example.com/m/b"]
+    assert "none in its own files" in errors["example.com/m/c"]
+
+
 @pytest.mark.parametrize(("added_line", "expected"), [(3, "block"), (1, "warn")])
 @pytest.mark.parametrize("failure", GO_MODULE_FAILURES)
 def test_post_names_a_failed_go_module_next_to_another_modules_finding(
@@ -1331,6 +1430,39 @@ def test_post_js_syntax_error_is_a_violation_wherever_the_parser_stops(tmp_path)
     assert "broken.js:5: tackbox/syntax-error: Parsing error: " in payload["reason"]
     assert "swallow.js:1: tackbox/no-swallow-catch" in payload["reason"]
     assert "unverified" not in payload, payload
+
+
+def test_post_python_syntax_error_is_not_excused_by_a_finding_elsewhere(tmp_path):
+    _repo(tmp_path)
+    (tmp_path / "a.py").write_text(PY_SWALLOW + "\n\nx = 1\n")
+    (tmp_path / "broken.py").write_text("x = 1\n\n\ndef broken(:\n    pass\n")
+    payload = _decide(_event("post", "edit", [
+        _edit_target(tmp_path, "a.py", addedLines=[8]), _edit_target(tmp_path, "broken.py", addedLines=[1]),
+    ]))
+    assert payload["decision"] == "block", payload
+    assert "broken.py:4: python-syntax-error: SyntaxError: " in payload["reason"]
+    assert "1 pre-existing elsewhere" in payload["reason"]
+    assert "unverified" not in payload, payload
+
+
+@pytest.mark.parametrize("expected", ["block", "warn"])
+@pytest.mark.parametrize(("ext", "source", "line", "unchecked", "reason"), [
+    (".py", PY_SWALLOW, 2, b"x = " + b" + ".join([b"1"] * 3000), "RecursionError"),
+    (".rs", "fn f() { g().ok(); }\n", 1, b"// caf\xe9\n", "can't decode byte 0xe9"),
+], ids=["python", "rust"])
+def test_post_unchecked_file_hides_no_finding_and_is_never_green(
+    tmp_path, ext, source, line, unchecked, reason, expected
+):
+    _repo(tmp_path)
+    (tmp_path / f"a{ext}").write_bytes(unchecked)
+    (tmp_path / f"z{ext}").write_text(source)
+    decision = _decide_here(_event("post", "edit", [
+        _edit_target(tmp_path, f"a{ext}"),
+        _edit_target(tmp_path, f"z{ext}", addedLines=[line if expected == "block" else line + 1]),
+    ]))
+    assert decision.decision == expected, decision
+    assert (f"z{ext}:{line}: " in decision.reason) is (expected == "block")
+    assert f"a{ext}" in decision.unverified and reason in decision.unverified
 
 
 def test_post_reports_findings_when_the_session_debt_cannot_be_read(tmp_path, unavailable_ast_grep):

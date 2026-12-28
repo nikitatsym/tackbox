@@ -154,12 +154,12 @@ lint:
 
 ## Commands
 
-- `tackbox lint [path]` - `0` clean, `1` findings, `2` a scope matching no
-  files, an unusable `--changed` / `--since` (an unknown ref, or a repo with
-  no commits), or an engine or setup failure. An engine that cannot run does
-  not stop the others, nor does a Go module that erclint cannot check stop the
-  other modules: their findings are reported next to the failure. A closed
-  downstream pipe (`lint | head`) exits `141`.
+- `tackbox lint [path]` - `0` clean, `1` findings, `2` no matching files,
+  an unusable `--changed` / `--since` (unknown ref or no commits), or a setup
+  or engine failure. The highest code wins, including engine exit codes such
+  as `1` for an analyzer failure or `137` for a killed engine. If an engine,
+  Go module, Python file or Rust file fails, lint still reports findings from
+  the others. A closed downstream pipe (`lint | head`) exits `141`.
 - `tackbox approvals` - check the approval manifest against the tree: `0`
   consistent, `2` inconsistent (uncovered markers, orphaned entries, or
   unresolvable files), `1` infra.
@@ -205,7 +205,8 @@ rule decision and its rationale.
 There are no flags to disable individual rules. To suppress a finding, put a
 marker with its reason at the site, such as `// no-report: <reason>`
 ([keywords and forms](docs/suppression.md#markers)), and approve it with a line
-in the approval manifest. The unused-binding lane has no suppression.
+in the approval manifest. [Unused markers](docs/suppression.md#unused-markers-mark001)
+are errors even if approved. Unused bindings cannot be suppressed.
 
 ### Approval manifest
 
@@ -215,7 +216,7 @@ an address (file plus named-scope chain) and the exact marker text.
 ```text
 py/app/svc.py#Handler.process: no-report: legacy path, covered upstream
 js/src/boot.ts#init.<h4f2a9c1e>: no-report: splash fallback, reported upstream
-tools/gen.py: parse-skip: config validated upstream
+tools/gen.mjs: parse-skip: config validated upstream
 ```
 
 Approving is adding the line (`tackbox approvals --draft` prints it, see

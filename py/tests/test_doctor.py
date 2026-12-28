@@ -158,6 +158,18 @@ def test_hermetic_missing_payload_flags_check(tmp_path, monkeypatch):
     assert "fail payload-checksums: missing tackbox/vendor/package-lock.json" in text
 
 
+def test_doctor_command_names_a_missing_lockfile(tmp_path, monkeypatch, capsys):
+    pkg = tmp_path / "tackbox"
+    pkg.mkdir()
+    lock = {"id": "lock", "path": "tackbox/vendor/package-lock.json", "sha256": "aa" * 32}
+    _setup_hermetic(tmp_path, monkeypatch, pkg, {"engines": [lock]})
+    assert cli._dispatch(["doctor"]) == 1
+    out, err = capsys.readouterr()
+    assert "fail payload-checksums: missing tackbox/vendor/package-lock.json" in out
+    assert "doctor: 11 checks, " in out
+    assert " eslint=? markdownlint=?" in err
+
+
 def _commit_one_file(tmp_path: Path, name: str, content: str) -> None:
     """Commit a single file into a fresh repo at tmp_path - a source set of one,
     used to prove a toolchain is/isn't needed by what the tree actually holds."""
@@ -254,9 +266,7 @@ def test_go_and_java_sections_share_one_resolution(tmp_path, monkeypatch):
     assert calls["n"] == 1, f"expected one attribute resolution, got {calls['n']}"
 
 
-def test_resolution_failure_surfaces_loudly_not_no_such_sources(tmp_path, monkeypatch):
-    # Adversarial: a genuine check-attr failure must NOT degrade to "no such
-    # sources" - it travels as AttributeResolutionError, loud.
+def test_unlisted_sources_fail_the_toolchain_checks_beside_the_others(tmp_path, monkeypatch):
     _needs_git()
     monkeypatch.chdir(tmp_path)
     _commit_one_file(tmp_path, "hello.py", "print('hi')\n")
@@ -266,11 +276,27 @@ def test_resolution_failure_surfaces_loudly_not_no_such_sources(tmp_path, monkey
 
     monkeypatch.setattr(gitfiles, "resolve_attributes", boom)
     out = io.StringIO()
-    with pytest.raises(gitfiles.AttributeResolutionError):
-        with mock.patch.object(engines_mod, "is_hermetic", return_value=False):
-            doctor.run(out)
-    assert "no such sources" not in out.getvalue()
-    assert "not needed" not in out.getvalue()
+    with mock.patch.object(engines_mod, "is_hermetic", return_value=False):
+        assert doctor.run(out) == 1
+    for check in ("go-toolchain", "java-toolchain"):
+        assert f"fail {check}: cannot list the source files: check-attr exploded" in out.getvalue()
+    assert "doctor: 11 checks, 2 failed" in out.getvalue()
+
+
+@pytest.mark.parametrize(("git_file", "reason"), [
+    ("gitdir: ../gone\n", "not a git repository: "),
+    ("garbage\n", "invalid gitfile format"),
+])
+def test_a_worktree_git_cannot_open_is_not_a_missing_repository(tmp_path, monkeypatch, git_file, reason):
+    (tmp_path / ".git").write_text(git_file)
+    (tmp_path / "Main.java").write_text("class Main {}\n")
+    monkeypatch.chdir(tmp_path)
+    out = io.StringIO()
+    with mock.patch.object(engines_mod, "is_hermetic", return_value=False):
+        assert doctor.run(out) == 1
+    assert "fail java-toolchain: cannot list the source files: git rev-parse failed (exit 128)" in out.getvalue()
+    assert reason in out.getvalue()
+    assert "ok git-in-path" in out.getvalue()
 
 
 @pytest.mark.parametrize(
@@ -282,15 +308,47 @@ def test_resolution_failure_surfaces_loudly_not_no_such_sources(tmp_path, monkey
     ],
 )
 def test_java_major_version_parses_modern_and_legacy(monkeypatch, banner, major):
-    class _Fake:
-        stdout = ""
-
-        def __init__(self, err):
-            self.stderr = err
-
     # `java -version` writes to stderr; the parser must read it there.
-    monkeypatch.setattr(doctor.subprocess, "run", lambda *a, **k: _Fake(banner))
+    monkeypatch.setattr(doctor.subprocess, "run",
+                        lambda argv, **_: subprocess.CompletedProcess(argv, 0, "", banner))
     assert doctor._java_major_version("/usr/bin/java") == major
+
+
+@pytest.mark.parametrize(("outcome", "reason"), [
+    (subprocess.CompletedProcess([], 3, "", 'openjdk version "21.0.11"\nError: cannot open\n  the archive'),
+     'exit 3; openjdk version "21.0.11" Error: cannot open the archive'),
+    (subprocess.CompletedProcess([], 0, "", "no version here"), "exit 0; no version here"),
+    (subprocess.CompletedProcess([], 0, "", ""), "exit 0; no output"),
+    (PermissionError(13, "Permission denied", "/usr/bin/java"), "Permission denied"),
+    (subprocess.TimeoutExpired(["java"], 60), "timed out after 60 seconds"),
+])
+def test_java_check_names_why_the_version_is_unknown(tmp_path, monkeypatch, outcome, reason):
+    monkeypatch.chdir(tmp_path)
+    _java_repo(tmp_path)
+    snapshot = doctor._resolve_source_snapshot()
+
+    def run(_argv, **_kwargs):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    result = doctor._check_java_toolchain(snapshot)
+    assert not result.ok
+    assert reason in result.detail and "\n" not in result.detail
+
+
+@pytest.mark.parametrize("stdout", ["", "warning: something\n"])
+def test_a_failing_node_is_named_by_its_own_message(tmp_path, monkeypatch, stdout):
+    pkg = tmp_path / "tackbox"
+    pkg.mkdir()
+    _setup_hermetic(tmp_path, monkeypatch, pkg, {})
+    monkeypatch.setattr(engines_mod.proc, "run", lambda argv, **_: subprocess.CompletedProcess(
+        argv, 9, stdout, "node: bad option: --frobnicate"))
+    result = doctor._check_store("npm-packages")
+    assert not result.ok
+    assert "(exit 9): node: bad option: --frobnicate" in result.detail
 
 
 # -- ast-grep check --------------------------------------------------------

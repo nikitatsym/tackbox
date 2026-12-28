@@ -92,7 +92,8 @@ since prose repetition is not a defect.
   finding; remove it.
 - **DUP003** flags a `dup-ok` marker that became unnecessary because
   its callable-header clone is filtered automatically. Remove the
-  marker and its matching approval together.
+  marker and its matching approval together. For other unused `dup-ok`
+  markers, see [MARK001](suppression.md#unused-markers-mark001).
 
 A pair repeated wholly inside two callable headers is filtered
 automatically when both complete clone endpoints fit reliable syntax
@@ -119,8 +120,8 @@ The same languages also honor a function declared in a repo-root
 `.tackbox/reporters` file (`file#function: reason`) - tier-2. A
 declaration names a report sink - it is not an exclude: it disables no
 rule, and a declared call is honored only when the caught error flows
-into its arguments. Declarations are validated every run - a dead file or
-symbol is a hard error.
+into its arguments. Even with cached results, lint requires all declared
+files to exist. It checks symbols only for the selected languages.
 
 A `[usage]` declaration (`file#function [usage]: reason`) names the
 opposite lane: a deliberate user-facing diagnostic exit, e.g. a CLI

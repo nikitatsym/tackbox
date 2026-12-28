@@ -18,19 +18,24 @@ from pathlib import Path
 
 def resolve_declared(
     specs: list[tuple[str, str]],
-) -> tuple[frozenset[str], tuple[str, str] | None]:
-    """Validate every `(file, func)` declaration, scope-independent.
+) -> tuple[frozenset[str], tuple[str, str] | None, dict[str, SyntaxError]]:
+    """Return reporter names, the first missing symbol and any parse errors.
 
-    Returns (reporter names, None) when all resolve, or (empty, (file, func))
-    for the first dead symbol - the caller turns that into a hard exit.
-    Returning rather than raising keeps the caller free of an except handler.
+    A syntax error does not prove a declared reporter is missing.
     """
     names: set[str] = set()
+    unparsed: dict[str, SyntaxError] = {}
     for file, func in specs:
-        if not _has_top_level_def(file, func):
-            return frozenset(), (file, func)
         names.add(func)
-    return frozenset(names), None
+        try:
+            alive = _has_top_level_def(file, func)
+        except SyntaxError as error:
+            # no-report: the caller fails the run with it after checking the files
+            unparsed[file] = error
+            continue
+        if not alive:
+            return frozenset(), (file, func), unparsed
+    return frozenset(names), None, unparsed
 
 
 def _has_top_level_def(file: str, func: str) -> bool:
@@ -38,7 +43,7 @@ def _has_top_level_def(file: str, func: str) -> bool:
     OR a top-level import binding of the name (a facade re-exporting a helper verb,
     D010): `from x import func`, `from x import y as func`, `import x as func`.
     Plain assignments stay invalid."""
-    tree = ast.parse(Path(file).read_text(encoding="utf-8"), filename=file)
+    tree = ast.parse(Path(file).read_bytes(), filename=file)
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == func:
             return True

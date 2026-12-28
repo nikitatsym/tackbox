@@ -289,9 +289,7 @@ def test_dispatch_dev_engines_routes_java_to_javalint():
 def test_dev_engines_javalint_extension_is_only_java():
     jl = next(e for e in DEV_ENGINES if e.id == "javalint")
     assert jl.extensions == frozenset([".java"])
-    # per-file (not package_mode) and erclint-shaped JSON, not machine NDJSON.
     assert jl.package_mode is False
-    assert jl.machine_flag is False
 
 
 def test_hermetic_javalint_argv_uses_system_java_and_argfile(tmp_path):
@@ -635,17 +633,81 @@ def test_a_failed_tool_is_resolved_once_for_every_engine_and_pass(monkeypatch):
 
 
 
-# -- resolve_dev_versions ---------------------------------------------------
+# -- the banner ------------------------------------------------------------
 
 
-def test_resolve_versions_erclint_degrades_to_question_without_go(
-    monkeypatch, tmp_path
-):
-    # No Go toolchain: the dev-binary build fails and the banner must show
-    # "?" for erclint instead of crashing the whole CLI.
-    def _no_go(_root, _name):
-        raise FileNotFoundError("go")
+@pytest.mark.parametrize("manifest", [None, "[]", "{}", "not json"])
+def test_the_dev_banner_builds_nothing_and_survives_a_broken_checkout(monkeypatch, tmp_path, manifest):
+    def build(_root, name):
+        raise AssertionError(f"the banner built {name}")
 
-    monkeypatch.setattr(engines, "_built_go_binary", _no_go)
+    if manifest is not None:
+        (tmp_path / "node_modules/eslint").mkdir(parents=True)
+        (tmp_path / "node_modules/eslint/package.json").write_text(manifest)
+    monkeypatch.setattr(engines, "_built_go_binary", build)
+    monkeypatch.setenv("PATH", str(tmp_path))
     versions = engines.resolve_dev_versions(tmp_path)
-    assert versions["erclint"] == "?"
+    assert (versions["erclint"], versions["node"], versions["eslint"]) == ("dev", "?", "?")
+
+
+@pytest.mark.parametrize("damaged", ["engines.json", "vendor/package-lock.json"])
+def test_the_wheel_banner_survives_a_broken_install(monkeypatch, tmp_path, damaged):
+    (tmp_path / "vendor").mkdir()
+    shutil.copyfile(REPO / "engines/vendor/package-lock.json", tmp_path / "vendor/package-lock.json")
+    (tmp_path / "engines.json").write_text(json.dumps({"payload_sha256": "abc", "tools": {"opengrep": {"version": "2.2.0"}}}))
+    (tmp_path / damaged).write_text("{")
+    monkeypatch.setattr(engines, "_TACKBOX_PKG_ROOT", tmp_path)
+    monkeypatch.setattr(engines, "is_hermetic", lambda: True)
+    versions = engines.resolve_hermetic_versions()
+    lost = {"engines", "erclint", "opengrep", "node"} if damaged == "engines.json" else {"eslint", "markdownlint"}
+    assert {name for name, version in versions.items() if version == "?"} >= lost
+    assert ("sha256:abc" in versions.values()) is (damaged != "engines.json")
+
+
+# -- machine output --------------------------------------------------------
+
+VALID_RECORD = json.dumps({"file": "a.js", "line": 2, "rule": "r", "message": "a\u2028b"}, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("bad", [
+    '{"file": "b.js", "line": 1, "rule": "r", "suppressed": "false"}',
+    '{"file": "b.js", "line": 1, "rule": "r", "suppressed": true, "marker_line": "1"}',
+    '{"file": "", "line": 0, "rule": "r"}', '{"file": "b.js", "li', "[]", '{"checked": 1}',
+])
+@pytest.mark.parametrize("code", [0, 1])
+def test_an_invalid_record_fails_the_run_and_keeps_the_valid_ones(bad, code):
+    raw = "\n".join(['{"checked": "a.js"}', bad, VALID_RECORD, ""])
+    result = engines.normalize_erclint_result(engines.EngineResult("tackbox-eslint", code, raw, ""))
+    assert [(f.file, f.message) for f in engines.located_findings("tackbox-eslint", result.stdout, REPO)] == [
+        ("a.js", "a\u2028b")]
+    assert engines.run_failed("tackbox-eslint", result.runs()[0])
+    assert "tackbox: invalid tackbox-eslint output: " in result.stderr and bad in result.stderr
+    assert result.checked == frozenset(), "the dropped record can belong to a checked file"
+
+
+@pytest.mark.parametrize("engine", ["erclint", "javalint"])
+@pytest.mark.parametrize("bad", ['{"checked": 1}', '{"checked": ""}', '{"checked": null}', '{"checked": "b'])
+def test_an_invalid_checked_record_fails_a_package_engine_and_keeps_its_findings(engine, bad):
+    tree = json.dumps({"p": {"errcheck": [{"posn": "a:1:1", "message": "m"}]}}, indent="\t")
+    raw = "\n".join(['{"checked": "a"}', bad, tree, ""])
+    result = engines.normalize_erclint_result(engines.EngineResult(engine, 0, raw, ""))
+    assert [f.message for f in engines.located_findings(engine, result.stdout, REPO)] == ["m"]
+    assert engines.run_failed(engine, result.runs()[0])
+    assert f"tackbox: invalid {engine} output: " in result.stderr and bad in result.stderr
+    assert result.checked == frozenset()
+
+
+@pytest.mark.parametrize("engine", ["erclint", "javalint"])
+def test_a_suppression_that_is_not_a_boolean_is_invalid_output(engine):
+    raw = json.dumps({"p": {"errcheck": [{"posn": "a:1:1", "message": "m", "suppressed": "false"}]}})
+    result = engines.normalize_erclint_result(engines.EngineResult(engine, 0, raw, ""))
+    assert engines.run_failed(engine, result.runs()[0])
+    assert f"invalid {engine} output" in result.stderr
+
+
+def test_a_java_analyzer_error_fails_a_run_that_exited_0():
+    raw = json.dumps({"A.java": {"JV001": {"error": "analyzer died"}},
+                      "B.java": {"JV001": [{"posn": "B.java:3:1", "message": "m"}]}})
+    result = engines.normalize_erclint_result(engines.EngineResult("javalint", 0, raw, ""))
+    assert engines.run_failed("javalint", result.runs()[0]) and "analyzer died" in result.stderr
+    assert [f.file for f in engines.located_findings("javalint", result.stdout, REPO)] == ["B.java"]

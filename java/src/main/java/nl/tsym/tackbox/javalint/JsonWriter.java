@@ -61,6 +61,10 @@ final class JsonWriter {
         return sb.toString();
     }
 
+    static String checked(String file) {
+        return "{\"checked\": " + quote(normalizeSeparators(file)) + "}";
+    }
+
     // Repo-relative keys must match git's separator on every OS. Only the real
     // platform separator is rewritten: off Windows a `\` belongs to the file
     // name, and replacing it would invent a key git never spells that way.

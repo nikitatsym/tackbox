@@ -8,25 +8,20 @@ go/report/report.go#logAt: no-report: this is the local log sink; err is emitted
 go/report/report.go#maskDSN: parse-skip: user-input
 hygiene.py#findings: no-report: collects a parse diagnostic into findings, no short-circuit
 java/report/src/main/java/nl/tsym/tackbox/report/Report.java#Report.maskDsn(String): no-report: malformed DSN is config; the opaque marker is the recovery
-java/src/main/java/nl/tsym/tackbox/javalint/Javalint.java#Javalint.run(String[]): no-report: CLI boundary: a malformed or dead reporter declaration
 java/src/main/java/nl/tsym/tackbox/javalint/rules/Flow.java#Flow.DoubleScan.step(Statement,St): dup-ok: parallel state walkers kept separate on purpose; generic merge couples them
 java/src/main/java/nl/tsym/tackbox/javalint/rules/Flow.java#Flow.DoubleScan.step(Statement,St): dup-ok: parallel state walkers kept separate on purpose; generic merge couples them
 java/src/main/java/nl/tsym/tackbox/javalint/rules/Flow.java#Flow.SilentScan.step(Statement,St): dup-ok: parallel state walkers kept separate on purpose; generic merge couples them
 java/src/main/java/nl/tsym/tackbox/javalint/rules/Flow.java#Flow.SilentScan.step(Statement,St): dup-ok: parallel state walkers kept separate on purpose; generic merge couples them
-js/omp/hook.js#execute.<he88c425a>: no-report: a synchronous stdin failure has the same unverified outcome as EPIPE.
-js/omp/hook.js#execute.<he88c425a>: no-report: synchronous spawn failure resolves the protocol failure outcome.
+js/omp/hook.js#execute.<h1f4d8cec>: no-report: a synchronous stdin failure has the same unverified outcome as EPIPE.
+js/omp/hook.js#execute.<h1f4d8cec>: no-report: synchronous spawn failure resolves the protocol failure outcome.
 js/omp/hook.js#parseJson: no-report: malformed JSON becomes an explicit unverified outcome.
 js/omp/hook.js#parseJson: parse-skip: protocol JSON is intentionally parsed only at this boundary.
 js/omp/index.mjs#loadHost: no-report: a missing OMP helper becomes a failure that blocks every edit and write and notifies the user.
 py/tackbox/cache.py#_module_digests: no-report: dir outside repo boundary - not ours to digest, skip
+py/tackbox/cache.py#_optional: no-report: the run goes on without the cache; an entry that a concurrent run removed is no failure
 py/tackbox/cache.py#erclint_import_paths: no-report: dir outside repo boundary - not ours to digest, skip
-py/tackbox/cache.py#gc_soft_cap: no-report: best-effort GC unlink; a miss is never a run failure
 py/tackbox/cache.py#gc_soft_cap._mtime: no-report: missing marker sorts as oldest for GC, never fails the run
-py/tackbox/cache.py#is_cached: no-report: cache is transparent - a miss is never a run failure
-py/tackbox/cache.py#mark_clean: no-report: cache is transparent - a write miss is never a run failure
 py/tackbox/cli.py#_claude_event: no-report: malformed Claude tool input must deny before execution
-py/tackbox/cli.py#_clean_args: no-report: crashed run never produced json -> attribute nothing, never a false clean
-py/tackbox/cli.py#_clean_args: no-report: nonzero = reporter-resolution crash, no json -> attribute nothing
 py/tackbox/cli.py#_clean_args: no-report: unparseable erclint json -> attribute nothing, never a false clean
 py/tackbox/cli.py#_clean_args: no-report: unparseable javalint json -> attribute nothing, never a false clean
 py/tackbox/cli.py#_dispatch: no-report: CLI boundary: a resolution failure is loud (exit 1), never a traceback
@@ -46,11 +41,13 @@ py/tackbox/doctor.py#_check_ast_grep: no-report: doctor reports the ast-grep pro
 py/tackbox/doctor.py#_check_binaries_start: no-report: doctor collects every failure to report them all (no short-circuit)
 py/tackbox/doctor.py#_check_store: no-report: doctor reports the store error via CheckResult (no short-circuit)
 py/tackbox/doctor.py#_java_major_version: no-report: doctor reports the unparseable/absent java via CheckResult
-py/tackbox/engines.py#_erclint_dev_version: no-report: no go toolchain - the dev binary builds on demand, so the
-py/tackbox/engines.py#_version_from_binary: no-report: binary missing or non-zero exit - the version banner degrades to "?"
-py/tackbox/engines.py#_version_from_npm_manifest: no-report: manifest missing or unparseable - the version banner degrades to "?"
+py/tackbox/doctor.py#_listed_sources: no-report: the toolchain checks fail with it, and the other checks still run
+py/tackbox/engines.py#_banner_field: no-report: the banner only informs; an engine or doctor reports a broken install
+py/tackbox/engines.py#_drop_invalid_records: no-report: the failing result names the record beside the valid ones
 py/tackbox/engines.py#normalize_erclint_result: no-report: malformed engine output returns a failing result with the parse error on stderr
 py/tackbox/engines.py#recorded_failure: no-report: the failing result carries the reason to every lint and hook verdict
+py/tackbox/pyrules/flake8_runner.py#run: no-report: each becomes a failure or a finding, and the other files are checked
+py/tackbox/pyrules/reporters.py#resolve_declared: no-report: the caller fails the run with it after checking the files
 py/tackbox/pyrules/unused_private.py#_Uses.visit_Constant: no-report: invalid forward-reference strings are values, not type references
 py/tests/test_engines_listfile.py#test_jscpd_endpoint_extended_length_name_maps_to_repo_relative: test-skip: only Windows resolves extended-length paths to the same file
 py/tests/test_publish_workflow.py#_find_matrix_job: no-report: malformed matrix entry in the scanned workflow yaml - skip it

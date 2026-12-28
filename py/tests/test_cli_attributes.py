@@ -200,25 +200,6 @@ def test_scoped_lint_performs_one_full_tree_resolution(tmp_path, monkeypatch):
 # -- doctor CLI boundary: resolution failure is loud, not a traceback
 
 
-def test_doctor_dispatch_resolution_failure_is_loud_not_traceback(
-    tmp_path, monkeypatch, capsys
-):
-    # A genuine resolution failure inside doctor must surface as `tackbox: <msg>`
-    # + exit 1 at the CLI boundary, never an uncaught traceback. The call
-    # RETURNING (instead of raising) is the proof no traceback escapes.
-    repo = _build(tmp_path, {"src/a.py": PY_CLEAN}, attrs="")
-    monkeypatch.chdir(repo)
-    monkeypatch.setattr(cli, "_print_banner", lambda _root: None)
-
-    def boom(*a, **k):
-        raise gitfiles.AttributeResolutionError("check-attr exploded")
-
-    monkeypatch.setattr(gitfiles, "resolve_attributes", boom)
-    rc = cli._dispatch(["doctor"])
-    assert rc == 1
-    assert "tackbox: check-attr exploded" in capsys.readouterr().err
-
-
 def test_doctor_dispatch_runtime_failure_is_loud_not_traceback(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(_build(tmp_path, {"src/a.py": PY_CLEAN}, attrs=""))
 
@@ -310,11 +291,22 @@ def test_erclint_filter_recognizes_json_escaped_windows_path(monkeypatch):
         json.dumps({"pkg": {"errcheck": [{"posn": r"C:\repo\kan\a.go:7:2"}]}}),
         "",
     )
-    monkeypatch.setattr(cli, "_posn_excluded", lambda item, root, paths: True)
+    monkeypatch.setattr(cli, "_posn_excluded", lambda item, names, paths: True)
     filtered = cli._filter_erclint_result(
-        result, Path("/repo"), frozenset({"kan/a.go"})
+        result, gitfiles.GitNames(Path("/repo"), ()), frozenset({"kan/a.go"})
     )
     assert filtered.stdout == ""
+
+
+def test_a_letter_case_rename_on_disk_keeps_a_go_file_excluded(tmp_path):
+    (tmp_path / "a.go").write_text("")
+    (tmp_path / "a.go").rename(tmp_path / "A.go")
+    finding = {"posn": f"{tmp_path / 'A.go'}:7:2"}
+    result = cli.EngineResult("erclint", 0, json.dumps({"pkg": {"errcheck": [finding]}}), "")
+    [filtered] = cli._filter_excluded_findings(
+        [result], gitfiles.GitNames(tmp_path, ["a.go"]), frozenset({"a.go"}))
+    same_file = (tmp_path / "a.go").exists()
+    assert (filtered.stdout == "") is same_file
 
 
 def test_broken_excluded_file_in_mixed_package_fails_loudly(tmp_path):

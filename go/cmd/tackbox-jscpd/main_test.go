@@ -340,30 +340,39 @@ func TestHumanSummaryShowsBothEndpoints(t *testing.T) {
 	}
 }
 
-func TestReadReportMissingIsError(t *testing.T) {
-	if _, err := readReport(filepath.Join(t.TempDir(), "absent.json")); err == nil {
-		t.Fatal("missing report must error, not parse to empty")
+func TestReadReportMissingIsALocalError(t *testing.T) {
+	_, err := readReport(filepath.Join(t.TempDir(), "absent.json"))
+	var defect *wrapcli.Defect
+	if err == nil || errors.As(err, &defect) {
+		t.Fatalf("want a local error, got %v", err)
 	}
 }
 
-func TestReadReportGarbageIsError(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "jscpd-report.json")
-	if err := os.WriteFile(p, []byte("{not json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readReport(p); err == nil {
-		t.Fatal("unparseable report must error, never a silent clean")
-	}
-}
-
-func TestReadReportMissingOrNullDuplicatesIsError(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"duplicates":null}`} {
+func TestMalformedReportIsADefectOfThePinnedJscpdOnly(t *testing.T) {
+	for raw, reason := range map[string]string{
+		`{not json`:                          "invalid JSON at byte 2",
+		`{}`:                                 "missing duplicates array",
+		`{"duplicates":null}`:                "missing duplicates array",
+		`{"duplicates":[{"tokens":"many"}]}`: "want int at byte",
+		`{"duplicates":[null]}`:              "a clone lacks a file name",
+		"{\"duplicates\":[],\"x\":\"\xff\"}": "not UTF-8",
+	} {
 		p := filepath.Join(t.TempDir(), "jscpd-report.json")
 		if err := os.WriteFile(p, []byte(raw), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readReport(p); err == nil {
-			t.Fatalf("raw report %s must fail loudly", raw)
+		t.Setenv("TACKBOX_USE_INSTALLED", "")
+		_, err := readReport(p)
+		var defect *wrapcli.Defect
+		if !errors.As(err, &defect) || !strings.HasPrefix(defect.Reason, reason) {
+			t.Fatalf("%s: want a defect with reason %q, got %#v", raw, reason, err)
+		}
+		if !strings.Contains(err.Error(), p) {
+			t.Fatalf("%s: the local message does not name the report: %v", raw, err)
+		}
+		t.Setenv("TACKBOX_USE_INSTALLED", "1")
+		if _, err := readReport(p); err == nil || errors.As(err, &defect) {
+			t.Fatalf("%s: want a local error for the user's own jscpd, got %#v", raw, err)
 		}
 	}
 }
@@ -548,8 +557,13 @@ func TestMalformedExplicitCallableZonesFailLoudly(t *testing.T) {
 		if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readCallableZones(path); err == nil {
-			t.Fatalf("malformed sidecar passed: %s", raw)
+		_, err := readCallableZones(path)
+		var defect *wrapcli.Defect
+		if !errors.As(err, &defect) {
+			t.Fatalf("malformed sidecar %s: want a defect, got %v", raw, err)
+		}
+		if strings.Contains(defect.Reason, "a.py") {
+			t.Fatalf("the sent reason names a source file: %q", defect.Reason)
 		}
 	}
 }
@@ -606,6 +620,32 @@ func TestMarkerSharedWithSurvivingEndpointIsNotDUP003(t *testing.T) {
 	finding := mustSingleFinding(t, dir, raw, zones, "DUP001")
 	if finding.File != "c.go" {
 		t.Fatalf("shared marker must stay valid for survivor: %+v", finding)
+	}
+}
+
+func TestIncompleteReportDoesNotCallAMarkerRedundant(t *testing.T) {
+	dir := t.TempDir()
+	a, b, zones := markedHeaderPair(t, dir)
+	var doc map[string][]any
+	if err := json.Unmarshal(mkReport(a, 5, b, 8), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["duplicates"] = append(doc["duplicates"], map[string]any{"tokens": 60})
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "report.json")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := readReport(path)
+	if err == nil || len(rep.Duplicates) != 1 {
+		t.Fatalf("want an error and one valid clone, got %v and %+v", err, rep)
+	}
+	var out strings.Builder
+	if n, err := emit(rep, zones, newFileLines(), dir, true, &out); err != nil || n != 0 {
+		t.Fatalf("n=%d err=%v out=%q", n, err, out.String())
 	}
 }
 

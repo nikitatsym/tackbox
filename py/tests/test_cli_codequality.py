@@ -297,6 +297,75 @@ def test_report_keeps_a_module_failure_even_when_the_second_run_succeeds(go_modu
     assert any(i["check_name"] == "errcheck" for i in json.loads(out.read_text()))
 
 
+def test_report_keeps_console_findings_when_the_second_run_fails(go_modules, monkeypatch, tmp_path):
+    real_lint = go_modules.lint
+    runs = Counter()
+
+    def fail_later(argv, module):
+        runs[module] += 1
+        if runs[module] > 1:
+            raise OSError("too many open files")
+        return real_lint(argv, module)
+
+    monkeypatch.setattr(go_modules, "lint", fail_later)
+    out = tmp_path / "quality.json"
+    assert cli._run_lint(".", True, False, None, str(out)) == 1
+    assert [i["location"]["path"] for i in json.loads(out.read_text()) if i["check_name"] == "errcheck"] == [
+        "healthy/p.go"]
+    assert all("too many open files" in error for error in _engine_errors(out)) and len(_engine_errors(out)) == 2
+
+
+def test_report_is_written_when_the_second_pass_cannot_start(go_modules, monkeypatch, tmp_path):
+    lint_results = cli._lint_results
+
+    def only_console(*args, machine=False, **kwargs):
+        if machine:
+            raise cli.GitError("git ls-files failed (exit 128): index.lock exists")
+        return lint_results(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_lint_results", only_console)
+    out = tmp_path / "quality.json"
+    assert cli._run_lint(".", True, False, None, str(out)) == 1
+    assert "errcheck" in {issue["check_name"] for issue in json.loads(out.read_text())}
+    [error] = _engine_errors(out)
+    assert "index.lock exists" in error
+
+
+def test_report_is_written_beside_a_malformed_approval_manifest(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".tackbox").mkdir(parents=True)
+    (repo / ".tackbox/approvals").write_text("no separator here\n")
+    (repo / "swallow.py").write_text(PY_SWALLOW)
+    init_repo(repo, commit=True)
+    out = tmp_path / "quality.json"
+    result = _run(repo, out)
+    assert result.returncode == 2 and "Traceback" not in result.stderr, result.stderr
+    assert "python-swallowed-exception" in {issue["check_name"] for issue in json.loads(out.read_text())}
+    [error] = _engine_errors(out)
+    assert ".tackbox/approvals:1: expected" in error
+
+
+@pytest.mark.parametrize("failure", [
+    subprocess.CompletedProcess([], 1, "", "go: updates to go.mod needed"), FileNotFoundError(2, "no go here"),
+])
+def test_go_list_failure_moves_a_package_error_to_its_module(tmp_path, monkeypatch, failure):
+    payload = {"m/broken": {"errcheck": {"error": engines.COMPILE_SKIP}},
+               "m/clean": {"errcheck": [{"posn": str(tmp_path / "mod/clean/p.go") + ":2:1", "message": "unchecked"}]}}
+    run = engines.EngineOutput("mod", ("mod/broken", "mod/clean"), 1, json.dumps(payload), "")
+
+    def go_list(*_args, **_kwargs):
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(engines.proc, "run", go_list)
+    findings = engine_findings(engines.EngineResult("erclint", 1, run.stdout, "", (run,)), tmp_path)
+    assert {(f.rule, f.file) for f in findings} == {("errcheck", "mod/clean/p.go"), ("tackbox-engine-error", "mod")}
+    [error] = [f.message for f in findings if f.rule == "tackbox-engine-error"]
+    assert engines.COMPILE_SKIP in error and "go list failed" in error
+    assert ("go.mod needed" in error) or ("no go here" in error)
+
+
 def test_js_syntax_error_is_a_located_finding_not_an_engine_error(tmp_path):
     (tmp_path / "broken.js").write_text("const a = 1\nconst = 2\n")
     (tmp_path / "swallow.js").write_text("try { work() } catch {}\n")
@@ -308,6 +377,26 @@ def test_js_syntax_error_is_a_located_finding_not_an_engine_error(tmp_path):
     assert issues.keys() == {"tackbox/syntax-error", "tackbox/no-swallow-catch"}
     assert issues["tackbox/syntax-error"]["location"] == {"path": "broken.js", "lines": {"begin": 2}}
     assert "Parsing error" in issues["tackbox/syntax-error"]["description"]
+
+
+@pytest.mark.parametrize(("ext", "source", "rule", "unchecked", "reason"), [
+    (".py", PY_SWALLOW, "python-swallowed-exception", b"x = " + b" + ".join([b"1"] * 3000), "RecursionError"),
+    (".rs", "fn f() { g().ok(); }\n", "RS001", b"// caf\xe9\n", "can't decode byte 0xe9"),
+], ids=["python", "rust"])
+def test_a_file_that_cannot_be_checked_keeps_the_findings_around_it(tmp_path, ext, source, rule, unchecked, reason):
+    around = [f"a{ext}", f"z{ext}"]
+    for name in around:
+        (tmp_path / name).write_text(source)
+    (tmp_path / f"m{ext}").write_bytes(unchecked)
+    init_repo(tmp_path, commit=True)
+    out = tmp_path / "quality.json"
+    result = _run(tmp_path, out)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert all(f"{name}:" in result.stdout for name in around)
+    assert [i["location"]["path"] for i in json.loads(out.read_text()) if i["check_name"] == rule] == around
+    [error] = _engine_errors(out)
+    for text in (result.stderr, error):
+        assert f"m{ext}" in text and reason in text
 
 
 # -- an engine whose dependency is unavailable

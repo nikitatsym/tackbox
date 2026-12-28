@@ -8,7 +8,7 @@ Python exception and test-skip rules ship as the `pyrules` flake8 plugin
 
 The `pyrules` flake8 plugin and selected pyflakes checks map their codes
 to stable rule ids in human, machine, CodeClimate, and hook output. Flake8
-runs isolated with `noqa` disabled and the fixed selection `TBX,F401,F841`;
+runs isolated with `noqa` disabled and the fixed selection `TBX,E999,F401,F841`;
 consumer flake8 configuration does not change the bundle.
 
 | Code | Rule | Summary |
@@ -25,6 +25,7 @@ consumer flake8 configuration does not change the bundle.
 | TBX011 | reporter-args | literal msg and dedup key; data in cause/tags |
 | TBX012 | unused-private | delete unused module-private code or make a cross-module API public |
 | TBX013 | check-suppression | inline check directives need approval |
+| E999 | syntax-error | fix the syntax or encoding so Python can parse the file |
 | F401 | unused-import | remove unused imports; declare re-exports in `__all__` |
 | F841 | unused-variable | remove unused local assignments; only bare `_` is a discard |
 

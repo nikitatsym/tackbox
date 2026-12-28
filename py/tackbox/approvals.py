@@ -21,8 +21,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import proc, scopes
-from .gitfiles import collect_snapshot
+from . import scopes, unused_markers
+from .gitfiles import collect_snapshot, git
 
 FILENAME = ".tackbox/approvals"
 
@@ -119,6 +119,9 @@ class Uncovered:
     file: str  # repo-relative path of the marker
     line: int
 
+    def key(self) -> tuple[str, int, str]:
+        return self.file, self.line, self.entry.marker.split(":", 1)[0]
+
 
 @dataclass(frozen=True)
 class Orphan:
@@ -131,6 +134,7 @@ class Report:
     uncovered: list[Uncovered] = field(default_factory=list)
     orphans: list[Orphan] = field(default_factory=list)
     unresolvable: list[str] = field(default_factory=list)
+    marked: frozenset[str] = frozenset()  # files with possible markers
 
     def ok(self) -> bool:
         return not (self.uncovered or self.orphans or self.unresolvable)
@@ -147,18 +151,18 @@ HEADER = "approvals (whole tree):"
 def render_blocks(report: Report, findings=()) -> list[str]:
     """Render one actionable line per inconsistency, without approval entries."""
     suppressed: dict[tuple[str, int, str], set[str]] = {}
+    unused = {finding.marker_key() for finding in findings if finding.rule == unused_markers.RULE}
     for finding in findings:
         if not finding.suppressed or not finding.message:
             continue
         text = " ".join(finding.message.split())
         if not re.match(r"^(?:ERC|JV|TBX)\d+: ", text):
             text = f"{finding.rule}: {text}"
-        key = (finding.file, finding.marker_line, finding.marker_kind)
-        suppressed.setdefault(key, set()).add(text)
+        suppressed.setdefault(finding.marker_key(), set()).add(text)
     lines = []
     for uncovered in report.uncovered:
-        kind = uncovered.entry.marker.split(":", 1)[0]
-        messages = suppressed.get((uncovered.file, uncovered.line, kind))
+        _file, _line, kind = uncovered.key()
+        messages = suppressed.get(uncovered.key())
         location = f"{uncovered.file}:{uncovered.line}: "
         if messages:
             lines.append(
@@ -166,6 +170,8 @@ def render_blocks(report: Report, findings=()) -> list[str]:
                 + f"; suppressed by an unapproved {kind} marker: fix the code, "
                 + f"or the owner approves the marker in {FILENAME}"
             )
+        elif uncovered.key() in unused:
+            lines.append(location + f"unapproved {kind} marker suppresses no finding: remove it")
         else:
             lines.append(
                 location + f"unapproved {kind} marker: check whether it is needed "
@@ -194,11 +200,11 @@ def check(
                   if split_address(entry.address)[0] in only_paths]
 
     manifest_paths = {split_address(e.address)[0] for e, _ln in parsed}
-    candidates = {
+    marked = frozenset(
         f for f in files
         if is_lintable(f) and scopes.has_marker_text(root, f, marker_re)
-    }
-    candidates |= {f for f in files if is_lintable(f) and f in manifest_paths}
+    )
+    candidates = marked | {f for f in files if is_lintable(f) and f in manifest_paths}
 
     occ_by_entry: dict[Entry, list[Uncovered]] = {}
     unresolvable: set[str] = set()
@@ -219,7 +225,7 @@ def check(
         lines = added_lines.get(path, ()) if added_lines is not None else ()
         return lines is None or line in lines, line
 
-    report = Report(unresolvable=sorted(unresolvable))
+    report = Report(unresolvable=sorted(unresolvable), marked=marked)
     for entry in set(occ_by_entry) | set(ent_by_entry):
         if split_address(entry.address)[0] in unresolvable:
             continue  # reported as unresolvable, not as orphan/uncovered
@@ -237,33 +243,24 @@ def check(
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
-def _git(root: Path, *args: str) -> bytes:
-    return proc.run_bytes(["git", *args], cwd=root, capture_output=True, check=True).stdout
-
-
 def session_report(root: Path, marker_re: re.Pattern[str], is_lintable) -> Report:
     """Return approvals debt introduced by the worktree's difference from HEAD."""
-    head = proc.run_bytes(
-        ["git", "rev-parse", "--verify", "--quiet", "HEAD"],
-        cwd=root, capture_output=True,
-    )
-    if head.returncode not in (0, 1):
-        head.check_returncode()
+    head = git(root, "rev-parse", "--verify", "--quiet", "HEAD", ok=(0, 1))
     if head.returncode == 1:
         snapshot = collect_snapshot(root)
         return check(root, snapshot.included, marker_re, is_lintable)
-    changed = set(_git(root, "diff", "--name-only", "--no-renames", "-z", "HEAD", "--")
-                  .decode("utf-8").split("\0")) - {""}
-    untracked = set(_git(root, "ls-files", "--others", "--exclude-standard", "-z")
-                    .decode("utf-8").split("\0")) - {""}
+    changed = set(git(root, "diff", "--name-only", "--no-renames", "-z", "HEAD", "--")
+                  .stdout.decode("utf-8").split("\0")) - {""}
+    untracked = set(git(root, "ls-files", "--others", "--exclude-standard", "-z")
+                    .stdout.decode("utf-8").split("\0")) - {""}
     changed |= untracked
     if not changed:
         return Report()
     added: dict[str, set[int] | None] = {path: None for path in untracked}
     removed: dict[str, set[int]] = {}
     for path in sorted(changed - untracked):
-        patch = _git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-                     "--unified=0", "HEAD", "--", f":(literal){path}").decode("utf-8", errors="replace")
+        patch = git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                    "--unified=0", "HEAD", "--", f":(literal){path}").stdout.decode("utf-8", errors="replace")
         added[path] = set()
         old_lines: set[int] = set()
         for line in patch.splitlines():
@@ -297,7 +294,7 @@ def session_report(root: Path, marker_re: re.Pattern[str], is_lintable) -> Repor
     for path in sorted(orphan_paths & removed.keys()):
         if not is_lintable(path):
             continue
-        baseline = scopes.resolve_content(path, _git(root, "show", f"HEAD:{path}"), marker_re)
+        baseline = scopes.resolve_content(path, git(root, "show", f"HEAD:{path}").stdout, marker_re)
         if baseline.unresolvable:
             debt.unresolvable.append(path)
             continue

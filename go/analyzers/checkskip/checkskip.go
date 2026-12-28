@@ -31,6 +31,10 @@ func run(pass *analysis.Pass) (interface{}, error) {
 		if err := check(pass, file); err != nil {
 			return nil, err
 		}
+		// The other marker rules skip the same generated and excluded files.
+		if markers.Checked != nil {
+			markers.Checked(pass, file)
+		}
 	}
 	return nil, nil
 }

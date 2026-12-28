@@ -28,11 +28,12 @@ func writeOpengrepStub(t *testing.T) string {
 		"  if [ \"$skip\" = \"1\" ]; then skip=0; continue; fi\n" +
 		"  case \"$a\" in\n" +
 		"    scan|--error|--json|--disable-nosem) ;;\n" +
+		"    --text-output=*) : > \"${a#*=}\" ;;\n" +
 		"    --config) skip=1 ;;\n" +
 		"    *) printf '%s\\n' \"$a\" >> \"$rec\" ;;\n" +
 		"  esac\n" +
 		"done\n" +
-		"exit 0\n"
+		"printf '{\"results\":[],\"errors\":[]}'\n"
 	if err := os.WriteFile(filepath.Join(dir, "opengrep"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -125,9 +126,7 @@ func TestInnerSpawnChunksHugeTargetSet(t *testing.T) {
 	}
 }
 
-// writeOpengrepFindingStub writes an "opengrep" that, in --json mode, emits one
-// result per scan target (exit 1, findings) so the test can verify the wrapper
-// merges machine findings across batches exactly as a single scan would.
+// One finding per target makes dropped batches visible.
 func writeOpengrepFindingStub(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -135,25 +134,23 @@ func writeOpengrepFindingStub(t *testing.T) string {
 	}
 	dir := t.TempDir()
 	script := "#!/bin/sh\n" +
-		"json=0; skip=0; targets=\"\"\n" +
+		"skip=0; targets=\"\"\n" +
 		"for a in \"$@\"; do\n" +
 		"  if [ \"$skip\" = \"1\" ]; then skip=0; continue; fi\n" +
 		"  case \"$a\" in\n" +
-		"    --json) json=1 ;;\n" +
 		"    --config) skip=1 ;;\n" +
-		"    scan|--error|--disable-nosem) ;;\n" +
+		"    scan|--error|--json|--disable-nosem) ;;\n" +
+		"    --text-output=*) : > \"${a#*=}\" ;;\n" +
 		"    *) targets=\"$targets $a\" ;;\n" +
 		"  esac\n" +
 		"done\n" +
-		"if [ \"$json\" = \"1\" ]; then\n" +
-		"  printf '{\"results\":['\n" +
-		"  sep=\"\"\n" +
-		"  for t in $targets; do\n" +
-		"    printf '%s{\"check_id\":\"r.go-exit-in-recover\",\"path\":\"%s\",\"start\":{\"line\":1},\"extra\":{\"message\":\"m\"}}' \"$sep\" \"$t\"\n" +
-		"    sep=\",\"\n" +
-		"  done\n" +
-		"  printf ']}'\n" +
-		"fi\n" +
+		"printf '{\"results\":['\n" +
+		"sep=\"\"\n" +
+		"for t in $targets; do\n" +
+		"  printf '%s{\"check_id\":\"r.go-exit-in-recover\",\"path\":\"%s\",\"start\":{\"line\":1},\"extra\":{\"message\":\"m\"}}' \"$sep\" \"$t\"\n" +
+		"  sep=\",\"\n" +
+		"done\n" +
+		"printf '],\"errors\":[]}'\n" +
 		"exit 1\n"
 	if err := os.WriteFile(filepath.Join(dir, "opengrep"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -249,7 +246,7 @@ func TestOpengrepFlagIsRequiredAndAbsolute(t *testing.T) {
 	}{
 		{[]string{"a.go"}, "--opengrep <path> is required"},
 		{[]string{"--opengrep", "opengrep", "a.go"}, `--opengrep needs an absolute path, got "opengrep"`},
-		{[]string{"a.go", "--opengrep"}, "--opengrep requires the opengrep executable's path"},
+		{[]string{"a.go", "--opengrep"}, "--opengrep requires a path argument"},
 	} {
 		_, stderr, err := runWrapper(t, bin, repo, tc.args...)
 		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 2 {
@@ -263,6 +260,26 @@ func TestOpengrepFlagIsRequiredAndAbsolute(t *testing.T) {
 
 // Windows CreateProcess cannot run shebang scripts, and raw printf cannot
 // JSON-escape backslashes, so these stubs are compiled Go.
+const windowsStubTargets = `package main
+
+import (
+	"os"
+	"strings"
+)
+
+func scanTargets() []string {
+	for i, arg := range os.Args {
+		if text, ok := strings.CutPrefix(arg, "--text-output="); ok {
+			if err := os.WriteFile(text, nil, 0o644); err != nil {
+				panic(err)
+			}
+			return os.Args[i+1:]
+		}
+	}
+	panic("no --text-output")
+}
+`
+
 const windowsRecordingStub = `package main
 
 import (
@@ -277,22 +294,12 @@ func main() {
 	}
 	defer file.Close()
 
-	skip := false
-	for _, arg := range os.Args[1:] {
-		if skip {
-			skip = false
-			continue
-		}
-		switch arg {
-		case "scan", "--error", "--json", "--disable-nosem":
-		case "--config":
-			skip = true
-		default:
-			if _, err := fmt.Fprintln(file, arg); err != nil {
-				panic(err)
-			}
+	for _, target := range scanTargets() {
+		if _, err := fmt.Fprintln(file, target); err != nil {
+			panic(err)
 		}
 	}
+	fmt.Print(` + "`" + `{"results":[],"errors":[]}` + "`" + `)
 }
 `
 
@@ -304,33 +311,17 @@ import (
 )
 
 func main() {
-	machine := false
-	skip := false
 	results := make([]any, 0)
-	for _, arg := range os.Args[1:] {
-		if skip {
-			skip = false
-			continue
-		}
-		switch arg {
-		case "scan", "--error", "--disable-nosem":
-		case "--config":
-			skip = true
-		case "--json":
-			machine = true
-		default:
-			results = append(results, map[string]any{
-				"check_id": "r.go-exit-in-recover",
-				"path":     arg,
-				"start":    map[string]any{"line": 1},
-				"extra":    map[string]any{"message": "m"},
-			})
-		}
+	for _, target := range scanTargets() {
+		results = append(results, map[string]any{
+			"check_id": "r.go-exit-in-recover",
+			"path":     target,
+			"start":    map[string]any{"line": 1},
+			"extra":    map[string]any{"message": "m"},
+		})
 	}
-	if machine {
-		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"results": results}); err != nil {
-			panic(err)
-		}
+	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"results": results, "errors": []any{}}); err != nil {
+		panic(err)
 	}
 	os.Exit(1)
 }
@@ -339,12 +330,14 @@ func main() {
 func writeWindowsOpengrepStub(t *testing.T, source string) string {
 	t.Helper()
 	dir := t.TempDir()
-	src := filepath.Join(dir, "main.go")
-	if err := os.WriteFile(src, []byte(source), 0o644); err != nil {
-		t.Fatal(err)
+	src, targets := filepath.Join(dir, "main.go"), filepath.Join(dir, "targets.go")
+	for file, text := range map[string]string{src: source, targets: windowsStubTargets} {
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	bin := filepath.Join(dir, "opengrep.exe")
-	cmd := exec.Command("go", "build", "-o", bin, src)
+	cmd := exec.Command("go", "build", "-o", bin, src, targets)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("build windows opengrep stub: %v", err)

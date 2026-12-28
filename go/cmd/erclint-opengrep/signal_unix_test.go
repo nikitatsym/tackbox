@@ -16,7 +16,8 @@ kill -KILL $$
 
 const findingThenKilledStub = `if [ ! -e "$0.called" ]; then
   : > "$0.called"
-  printf '{"results":[{"check_id":"r.go-exit-in-recover","path":"/first.go","start":{"line":3}}]}'
+  for arg; do case $arg in --text-output=*) : > "${arg#*=}" ;; esac; done
+  printf '{"results":[{"check_id":"r.go-exit-in-recover","path":"/first.go","start":{"line":3}}],"errors":[]}'
   exit 1
 fi
 ` + killedStub
@@ -32,7 +33,7 @@ func TestOpengrepKilledBySignalFailsTheScan(t *testing.T) {
 		args               []string
 	}{
 		{"only batch", killedStub, "", []string{"--machine", "/a.go"}},
-		{"only batch, text output", killedStub, `{"results":[`, []string{"/a.go"}},
+		{"only batch, text output", killedStub, "", []string{"/a.go"}},
 		{"batch after findings", findingThenKilledStub, finding, []string{"--machine", long + "1", long + "2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

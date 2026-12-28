@@ -10,10 +10,15 @@ from importlib.metadata import version
 from pathlib import Path
 
 from conftest import tackbox_env
-from tackbox.engines import DEV_ENGINES, located_findings
+from tackbox.engines import DEV_ENGINES, EngineResult, located_findings, normalize_erclint_result
 from tackbox.pyrules.flake8_runner import run as run_flake8
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _located(result, tmp_path):
+    output = normalize_erclint_result(EngineResult("pyrules", result.returncode, result.stdout, result.stderr))
+    return located_findings("pyrules", output.stdout, tmp_path)
 
 
 def _engine(tmp_path, source, machine=False):
@@ -23,7 +28,7 @@ def _engine(tmp_path, source, machine=False):
     if machine:
         argv.append("--machine")
     result = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True)
-    return result, located_findings("pyrules", result.stdout, tmp_path)
+    return result, _located(result, tmp_path)
 
 
 def test_unused_python_bindings_reach_both_output_forms(tmp_path):
@@ -90,7 +95,7 @@ def test_lazy_import_alias_has_no_side_effect_exemption(tmp_path):
     )
     script = (
         "from tackbox.pyrules.flake8_runner import run\n"
-        "run(['sample.py'], ['--isolated', '--disable-noqa', '--select=F401'], True)\n"
+        "run(['sample.py'], ['--isolated', '--disable-noqa', '--select=F401'], False)\n"
     )
     env = tackbox_env()
     # The suite's redirect would hide uv's installed interpreters and refetch one per run.
@@ -109,22 +114,21 @@ def test_lazy_import_alias_has_no_side_effect_exemption(tmp_path):
 def test_formatter_returns_only_emitted_findings(tmp_path, capsys):
     target = tmp_path / 'sample.py'
     target.write_text("import os as _os, sys\nfrom json import dumps as _dumps\n")
-    count = run_flake8([str(target)], ['--isolated', '--disable-noqa', '--select=F401'], True)
-    assert count == 2
-    findings = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert len(findings) == 2
+    assert run_flake8([str(target)], ['--isolated', '--disable-noqa', '--select=F401'], True) == 1
+    *findings, checked = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert len(findings) == 2 and checked == {"checked": str(target)}
     assert all(item['rule'] == 'python-unused-import' for item in findings)
 
 
 def test_alias_filter_uses_flake8_source_decoding(tmp_path):
     target = tmp_path / 'sample.py'
-    target.write_bytes(b'import json as _json\nimport re\nx = "\xe9"\n')
+    target.write_bytes(b'# coding: latin-1\nimport json as _json\nimport re\nx = "\xe9"\n')
     engine = next(e for e in DEV_ENGINES if e.id == 'pyrules')
     result = subprocess.run(engine.build_argv(tmp_path, ROOT, ['sample.py'], (), tmp_path),
                             cwd=tmp_path, capture_output=True, text=True)
     assert result.returncode == 1, result.stdout + result.stderr
     assert [(f.rule, f.line) for f in located_findings('pyrules', result.stdout, tmp_path)] == [
-        ('python-unused-import', 2),
+        ('python-unused-import', 3),
     ]
     assert 'Traceback' not in result.stderr
 
@@ -218,7 +222,7 @@ def test_underscore_convention_survives_multi_file_flake8_runs(tmp_path):
             argv.append("--machine")
         result = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True)
         assert result.returncode == 0, result.stdout + result.stderr
-        assert located_findings("pyrules", result.stdout, tmp_path) == []
+        assert _located(result, tmp_path) == []
 
 
 def test_hook_reports_private_declaration_on_whole_file_write(tmp_path):

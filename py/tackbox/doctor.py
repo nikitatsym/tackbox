@@ -22,7 +22,7 @@ from typing import TextIO
 
 from . import engines as engines_mod
 from . import proc, store
-from .gitfiles import collect_snapshot
+from .gitfiles import GitError, collect_snapshot, find_worktree
 from .hashing import sha256_file, sha256_tree
 from .source_set import EXCLUSION_ATTRIBUTES, Snapshot
 
@@ -38,54 +38,47 @@ class CheckResult:
 
 
 def run(out: TextIO) -> int:
-    checks = _run_all_checks()
+    sources = _listed_sources()
+    checks = _run_all_checks(sources)
     for c in checks:
         status = "ok" if c.ok else "fail"
         out.write(f"{status} {c.check_id}: {c.detail}\n")
-    _attributes_section(out)
+    if not isinstance(sources, GitError):
+        _attributes_section(out)
     failed = sum(1 for c in checks if not c.ok)
     out.write(f"doctor: {len(checks)} checks, {failed} failed\n")
     return 0 if failed == 0 else 1
 
 
-def _run_all_checks() -> list[CheckResult]:
-    # One shared source snapshot feeds both toolchain sections: attributes
-    # resolve once per doctor run, not once per section.
-    snapshot = _resolve_source_snapshot()
+def _run_all_checks(sources: Snapshot | GitError | None) -> list[CheckResult]:
+    if isinstance(sources, GitError):
+        unlisted = f"cannot list the source files: {' '.join(str(sources).split())}"
+        toolchains = [CheckResult(name, False, unlisted) for name in ("go-toolchain", "java-toolchain")]
+    else:
+        toolchains = [_check_go_toolchain(sources), _check_java_toolchain(sources)]
     return [
         _check_platform(),
         *(_check_store(name) for name in _STORE_TOOLS),
         _check_payload_checksums(),
         _check_binaries_start(),
         _check_git_in_path(),
-        _check_go_toolchain(snapshot),
-        _check_java_toolchain(snapshot),
+        *toolchains,
         _check_ast_grep(),
     ]
 
 
-def _repo_root_or_none() -> Path | None:
-    """The repo root for the process cwd, or None when git is absent or the cwd is
-    not a repo. Guarded (not a swallowing try/except) so callers carry no marker."""
-    if shutil.which("git") is None:
-        return None
-    completed = proc.run(
-        ["git", "rev-parse", "--show-toplevel"], capture_output=True
-    )
-    if completed.returncode != 0:
-        return None
-    return Path(completed.stdout.strip())
+def _listed_sources() -> Snapshot | GitError | None:
+    try:
+        return _resolve_source_snapshot()
+    except GitError as error:
+        # no-report: the toolchain checks fail with it, and the other checks still run
+        return error
 
 
 def _resolve_source_snapshot() -> Snapshot | None:
-    """The one source inventory the Go and Java sections share. git absent or
-    not-a-repo degrades to None (the toolchain probes then read 'not needed'); a
-    genuine attribute-resolution failure is NOT degraded here - it travels as
-    AttributeResolutionError, loud, never swallowed into 'no such sources'."""
-    root = _repo_root_or_none()
-    if root is None:
-        return None
-    return collect_snapshot(root)
+    """Outside a repository neither toolchain is required."""
+    root = find_worktree()
+    return None if root is None else collect_snapshot(root)
 
 
 def _snapshot_has_ext(snapshot: Snapshot | None, ext: str) -> bool:
@@ -105,7 +98,7 @@ def _attributes_section(out: TextIO) -> None:
     neutralized attribute source override. Strictly informational - never a check,
     no exit-code or tally effect. Class order is pinned; paths are lexicographic
     within a class; the whole section is absent when no condition holds."""
-    root = _repo_root_or_none()
+    root = find_worktree()
     if root is None:
         return
     lines: list[str] = []
@@ -272,7 +265,7 @@ def _check_store(name: str) -> CheckResult:
         if problem is None and name == "npm-packages":
             problem = _unresolved_modules(tool)
         detail = problem or _provenance(tool)
-    except engines_mod.EnginesStoreError as e:
+    except (OSError, engines_mod.EnginesStoreError) as e:
         # no-report: doctor reports the store error via CheckResult (no short-circuit)
         return CheckResult(name, False, str(e))
     return CheckResult(name, problem is None, detail)
@@ -451,10 +444,8 @@ def _check_java_toolchain(snapshot: Snapshot | None) -> CheckResult:
             "source set has .java files but `java` not on PATH",
         )
     major = _java_major_version(found)
-    if major is None:
-        return CheckResult(
-            "java-toolchain", False, f"cannot determine java version from {found}"
-        )
+    if isinstance(major, str):
+        return CheckResult("java-toolchain", False, major)
     if major < _JAVA_MIN_MAJOR:
         return CheckResult(
             "java-toolchain", False,
@@ -463,21 +454,20 @@ def _check_java_toolchain(snapshot: Snapshot | None) -> CheckResult:
     return CheckResult("java-toolchain", True, f"{found} (java {major})")
 
 
-def _java_major_version(java: str) -> int | None:
-    """Major version from `java -version` (which prints to stderr, e.g.
-    `openjdk version "21.0.11"` or legacy `java version "1.8.0_..."`), or None
-    when it cannot be run or parsed."""
+def _java_major_version(java: str) -> int | str:
+    """Return the major version or a diagnostic."""
     try:
         completed = proc.run(
             [java, "-version"], capture_output=True, timeout=60
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as error:
         # no-report: doctor reports the unparseable/absent java via CheckResult
-        return None
+        return f"cannot run {java} -version: {error}"
     text = completed.stderr or completed.stdout
     m = re.search(r'version "(\d+)(?:\.(\d+))?', text)
-    if not m:
-        return None
+    if completed.returncode != 0 or not m:
+        return (f"cannot determine java version from {java}: exit {completed.returncode}; "
+                f"{' '.join(text.split()) or 'no output'}")
     major = int(m.group(1))
     # Legacy scheme `1.N` (1.8 = Java 8); modern scheme is the feature number.
     if major == 1 and m.group(2):

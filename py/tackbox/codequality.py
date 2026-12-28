@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -20,10 +21,12 @@ from . import proc
 from .engines import (
     EngineOutput,
     EngineResult,
+    EnginesStoreError,
     Finding,
     erclint_base_import_path,
     iter_json_objects,
     located_findings,
+    recorded_failure,
     run_failed,
 )
 from .source_set import module_relative
@@ -82,12 +85,15 @@ def build_report(findings: list[Finding], fingerprint_of: FingerprintOf | None =
     return issues
 
 
-def _package_paths(output: EngineOutput, root: Path) -> dict[str, str]:
+def package_paths(output: EngineOutput, root: Path) -> dict[str, str]:
+    """Map Go import paths to repo-relative directories."""
     completed = proc.run(
         ["go", "list", "-e", "-json", *[f"./{module_relative(output.scope, target)}" for target in output.targets]],
-        cwd=root / output.scope, capture_output=True, check=True,
+        cwd=root / output.scope, capture_output=True,
     )
-    return {package["ImportPath"]: Path(package["Dir"]).relative_to(root).as_posix()
+    if completed.returncode != 0:
+        raise EnginesStoreError(f"exit {completed.returncode}: {completed.stderr.strip()}")
+    return {package["ImportPath"]: os.path.relpath(package["Dir"], root).replace(os.sep, "/")
             for package in iter_json_objects(completed.stdout)}
 
 
@@ -105,10 +111,16 @@ def engine_findings(result: EngineResult, root: Path) -> list[Finding]:
                         if isinstance(payload, dict) and "error" in payload:
                             key = erclint_base_import_path(package) if result.engine_id == "erclint" else package
                             packages.setdefault(key, []).append(f"{analyzer}: {payload['error']}")
-            paths = _package_paths(output, root) if packages and result.engine_id == "erclint" else {}
+            paths = {}
+            unlocated: list[EngineResult] = []
+            if packages and result.engine_id == "erclint":
+                with recorded_failure("go list", [output.scope], unlocated):
+                    paths = package_paths(output, root)
             for package, details in packages.items():
                 path = paths.get(package, output.scope) if result.engine_id == "erclint" else package
                 reasons.setdefault(path, []).extend(details)
+            if unlocated:
+                reasons[output.scope].append(unlocated[0].stderr)
         if not reasons and run_failed(result.engine_id, output):
             reasons[output.scope] = [output.stderr or f"exit {output.exit_code} without a diagnostic"]
         errors.extend(Finding(_ENGINE_ERROR, path or ".", 1,

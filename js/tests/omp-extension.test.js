@@ -227,6 +227,31 @@ test('protocol stream failures are unverified and EPIPE outranks a readable resp
   assert.match(result.failure, /stdin stream failed.*EPIPE/)
 })
 
+test('hook failures include the cause and the end of child stderr', async () => {
+  const circular = protocolEvent()
+  circular.self = circular
+  const never = { set: () => null, clear: () => {} }
+  const atOnce = { set: fn => setImmediate(fn), clear: clearImmediate }
+  const refuseInput = () => { throw new Error('write after end') }
+  for (const { expected, event = protocolEvent(), timers = never, end = () => {}, exit = [2, null] } of [
+    { expected: /stdin stream failed: write after end: error: No solution found$/, end: refuseInput },
+    { expected: /cannot serialize the hook event: .*circular[^]*: error: No solution found$/i, event: circular },
+    { expected: /timed out after 20s: error: No solution found$/, timers: atOnce },
+    { expected: /^child was killed by SIGKILL: error: No solution found$/, exit: [null, 'SIGKILL'] },
+  ]) {
+    const child = childWithProtocolStreams()
+    child.stdin.end = end
+    const run = hook.execute(['child'], event, timers, () => child)
+    setTimeout(() => {
+      child.stderr.write('error: No solution found\n')
+      setImmediate(() => child.emit('close', ...exit))
+    }, 20)
+    const { code, failure } = await run
+    assert.equal(code, null)
+    assert.match(failure, expected)
+  }
+})
+
 test('an ask waits on one untimed dialog; only yes runs the call, and a refusal says why', async () => {
   assert.equal(await toolCall(answering('allow')), undefined)
   assert.deepEqual(await toolCall(answering('block', 'policy violation')), { block: true, reason: 'policy violation' })

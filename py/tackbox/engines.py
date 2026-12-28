@@ -28,8 +28,9 @@ from pathlib import Path
 from typing import Callable
 
 from . import callable_zones, proc, scopes, store
+from .gitfiles import GitError
 from .hashing import sha256_file, sha256_tree
-from .pyrules.codes import CODE_TO_ID, PYFLAKES_CODES
+from .pyrules.codes import CODE_TO_ID, FLAKE8_CODES
 from .source_set import (
     files_to_go_packages,
     group_go_packages_by_module,
@@ -291,8 +292,11 @@ def _resolve_npm_packages() -> Tool:
 
 
 def _lock_version(lock_dir: Path, package: str) -> str:
-    lock = json.loads((lock_dir / "package-lock.json").read_text(encoding="utf-8"))
-    return lock["packages"][f"node_modules/{package}"]["version"]
+    path = lock_dir / "package-lock.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))["packages"][f"node_modules/{package}"]["version"]
+    except (OSError, ValueError, KeyError) as error:
+        raise EnginesStoreError(f"cannot read the {package} version from {path}: {error!r}") from error
 
 
 def unresolvable_npm_modules() -> list[str]:
@@ -306,10 +310,10 @@ def unresolvable_npm_modules() -> list[str]:
              str(_hermetic_rule_script("tackbox-eslint.js"))],
             env=tool_env(("npm-packages",)), capture_output=True, timeout=120,
         )
-        missing = json.loads(completed.stdout)
+        missing = json.loads(completed.stdout) if completed.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         raise EnginesStoreError(f"{failed}: {error}") from error
-    if completed.returncode != 0 or not isinstance(missing, list):
+    if not isinstance(missing, list):
         detail = (completed.stderr or completed.stdout).strip() or "no output"
         raise EnginesStoreError(f"{failed} (exit {completed.returncode}): {detail}")
     return missing
@@ -360,9 +364,10 @@ class EngineSpec:
     # Per-path predicate applied after extension match; drop when False.
     # Used to encode language conventions like Go's `testdata/` exclusion.
     path_filter: Callable[[str], bool] = lambda _p: True
-    # Accepts the internal --machine flag (one {file, line, rule} JSON per
-    # finding). erclint is False: its -json output is parsed directly.
+    # --machine adds checked-file records even for engines that always emit JSON.
     machine_flag: bool = False
+    # Opengrep honors no markers, so the marker pass can skip it.
+    judges_markers: bool = True
     # Included in the per-file content cache. jscpd is False: duplication is
     # cross-file, so a per-file key is false by construction - it always runs
     # and never writes clean markers.
@@ -373,6 +378,8 @@ class EngineSpec:
     wants_link_targets: bool = False
     # The third-party tools it runs (see tool()), resolved before dispatch.
     tools: tuple[str, ...] = ()
+    # Reuse both output formats to avoid sending duplicate defect reports.
+    shared: bool = False
 
 
 @dataclass(frozen=True)
@@ -391,10 +398,16 @@ class EngineResult:
     stdout: str
     stderr: str
     outputs: tuple[EngineOutput, ...] = ()
+    # Paths as emitted by the engine, not necessarily repo-relative.
+    checked: frozenset[str] = frozenset()
+    text: str | None = None
 
     def runs(self) -> tuple[EngineOutput, ...]:
         """The separate runs behind this result: one per Go module, else one."""
         return self.outputs or (EngineOutput(".", (), self.exit_code, self.stdout, self.stderr),)
+
+
+SharedRuns = dict[tuple[EngineSpec, tuple[str, ...]], EngineResult]
 
 
 def merge_results(engine_id: str, parts: list[EngineResult]) -> EngineResult:
@@ -406,6 +419,7 @@ def merge_results(engine_id: str, parts: list[EngineResult]) -> EngineResult:
         "".join(part.stderr if part.stderr.endswith("\n") else part.stderr + "\n"
                 for part in parts if part.stderr),
         tuple(run for part in parts for run in part.runs()),
+        frozenset().union(*(part.checked for part in parts)),
     )
 
 
@@ -419,7 +433,8 @@ def run_failed(engine_id: str, run: EngineOutput) -> bool:
 
 @contextmanager
 def recorded_failure(
-    engine_id: str, args: list[str], failed: list[EngineResult], module: str | None = None
+    engine_id: str, args: list[str], failed: list[EngineResult], module: str | None = None,
+    also: tuple[type[Exception], ...] = (),
 ):
     """Turn a missing or broken dependency met in the block into a failing result
     of `engine_id`, so that it neither stops the other engines, or the engine's
@@ -428,10 +443,13 @@ def recorded_failure(
         yield
     except (
         EnginesStoreError,
+        GitError,
         scopes.ScopesError,
         OSError,
+        UnicodeDecodeError,
         subprocess.SubprocessError,
         proc.ChildStreamError,
+        *also,
     ) as error:
         # no-report: the failing result carries the reason to every lint and hook verdict
         where = "" if module is None else f" in module {module}"
@@ -508,6 +526,7 @@ def run_engines(
     reporters: tuple[tuple[str, str, str], ...] = (),
     machine: bool = False,
     link_targets: tuple[tuple[str, str], ...] = (),
+    shared_runs: SharedRuns | None = None,
 ) -> list[EngineResult]:
     """Run each dispatched engine as a subprocess in parallel.
 
@@ -515,11 +534,13 @@ def run_engines(
     one-JSON-object-per-finding output instead of its human format.
     link_targets is the whole-tree link inventory, appended as flags for the
     engine that wants it (tackbox-mdlint).
+    Share `shared_runs` across passes of one lint invocation only.
     """
-    if not plan:
-        return []
-    results: list[EngineResult] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(plan)) as pool:
+    if shared_runs is None:
+        shared_runs = {}
+    results = [shared_runs[key] for engine, args in plan if (key := (engine, tuple(args))) in shared_runs]
+    plan = [(engine, args) for engine, args in plan if (engine, tuple(args)) not in shared_runs]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(plan) or 1) as pool:
         futures = [
             pool.submit(
                 _run_one,
@@ -530,7 +551,21 @@ def run_engines(
         for (engine, args), future in zip(plan, futures):
             with recorded_failure(engine.id, args, results):
                 results.append(future.result())
+            if engine.shared:
+                shared_runs[engine, tuple(args)] = results[-1]
+    if not machine:
+        results = [_console_format(result) for result in results]
     return sorted(results, key=lambda r: r.engine_id)
+
+
+def _console_format(result: EngineResult) -> EngineResult:
+    if result.text is None:
+        return result
+    return replace(result, stdout=result.text,
+                   outputs=tuple(replace(run, stdout=result.text) for run in result.outputs))
+
+
+_CONSOLE_TEXT = "console.txt"
 
 
 def _machine_argv(engine: EngineSpec, argv: list[str], machine: bool) -> list[str]:
@@ -554,6 +589,7 @@ def _run_one(run: EngineRun) -> EngineResult:
     if run.engine.package_mode:
         return _run_per_module(run)
     env = tool_env(run.engine.tools)
+    machine = run.machine or run.engine.shared
     # The temp dir holds the engine's list-file / @argfile; it must outlive the
     # subprocess and is torn down once the child has read it.
     with tempfile.TemporaryDirectory(prefix="tackbox-argv-") as paths_dir:
@@ -562,7 +598,7 @@ def _run_one(run: EngineRun) -> EngineResult:
             run.engine.build_argv(
                 run.repo_root, run.tackbox_root, run.args, run.reporters, Path(paths_dir)
             ),
-            run.machine,
+            machine,
         )
         argv = _link_target_argv(run, argv, Path(paths_dir))
         completed = proc.run_bytes(
@@ -572,10 +608,12 @@ def _run_one(run: EngineRun) -> EngineResult:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        console = Path(paths_dir) / _CONSOLE_TEXT
+        text = proc.decode(console.read_bytes()) if console.is_file() else None
     stdout, stderr = proc.decode(completed.stdout), proc.decode(completed.stderr)
     code = normalize_exit_code(completed.returncode)
-    result = EngineResult(run.engine.id, code, stdout, stderr)
-    if run.machine or run.engine.id in ("javalint", "pyrules"):
+    result = EngineResult(run.engine.id, code, stdout, stderr, text=text)
+    if machine or run.engine.id in ("javalint", "pyrules"):
         result = normalize_erclint_result(result)
     return replace(result, outputs=(EngineOutput(_common_scope(run.args), tuple(run.args), result.exit_code,
                                                result.stdout, result.stderr),))
@@ -627,20 +665,79 @@ def _run_per_module(run: EngineRun) -> EngineResult:
     return replace(result, stderr=result.stderr + skipped)
 
 
+_CHECKED_RECORD = '{"checked":'
+
+
+def _take_checked(result: EngineResult) -> EngineResult:
+    if _CHECKED_RECORD not in result.stdout:
+        return result
+    lines: dict[bool, list[str]] = {True: [], False: []}
+    for line in result.stdout.split("\n"):
+        lines[line.startswith(_CHECKED_RECORD)].append(line)
+    return replace(result, stdout="\n".join(lines[False]),
+                   checked=frozenset(json.loads(line)["checked"] for line in lines[True]))
+
+
+def _valid_suppression(item: dict) -> bool:
+    # The string "false" is truthy in Python.
+    kind, line = item.get("marker_kind"), item.get("marker_line")
+    return (type(item.get("suppressed", False)) is bool and (kind is None or isinstance(kind, str))
+            and (line is None or type(line) is int))
+
+
+def _is_record(engine_id: str, line: str) -> bool:
+    if engine_id in ("erclint", "javalint"):  # their findings are one JSON tree
+        return line.startswith(_CHECKED_RECORD)
+    return line.startswith("{") if engine_id == "pyrules" else line.strip() != ""
+
+
+def _check_record(line: str) -> None:
+    record = json.loads(line)
+    if not isinstance(record, dict):
+        raise ValueError("invalid record")
+    if line.startswith(_CHECKED_RECORD):
+        valid = isinstance(record["checked"], str) and record["checked"] != ""
+    else:
+        rule, file, number, message = (record.get(key) for key in ("rule", "file", "line", "message"))
+        valid = (isinstance(rule, str) and rule != "" and (file is None or isinstance(file, str))
+                 and (number is None or (type(number) is int and number > 0))
+                 and (message is None or isinstance(message, str)) and _valid_suppression(record))
+    if not valid:
+        raise ValueError("invalid record")
+
+
+def _drop_invalid_records(result: EngineResult) -> EngineResult:
+    """Preserve object identity on success and valid records on failure."""
+    kept: list[str] = []
+    problems: list[str] = []
+    for line in result.stdout.split("\n"):
+        try:
+            if _is_record(result.engine_id, line):
+                _check_record(line)
+        except ValueError as error:
+            # no-report: the failing result names the record beside the valid ones
+            problems.append(f"{error}: {line[:200]}")
+            continue
+        kept.append(line)
+    if not problems:
+        return result
+    more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+    return replace(result, exit_code=max(result.exit_code, 2), stdout="\n".join(kept),
+                   stderr=result.stderr + f"tackbox: invalid {result.engine_id} output: {problems[0]}{more}\n")
+
+
 def normalize_erclint_result(result: EngineResult) -> EngineResult:
     """Validate engine output and prefer ERC011's widest loaded test variant.
 
     Analyzer failures remain in stdout and make the engine result fail.
     """
     try:
+        valid = _drop_invalid_records(result)
+        # A dropped record can be the finding that a marker suppressed.
+        result = _take_checked(result) if valid is result else replace(_take_checked(valid), checked=frozenset())
         if result.engine_id not in ("erclint", "javalint"):
-            parsed = located_findings(result.engine_id, result.stdout, Path("."))
-            if any(not isinstance(f.rule, str) or not f.rule
-                   or (f.file is not None and not isinstance(f.file, str))
-                   or (f.line is not None and (type(f.line) is not int or f.line < 1))
-                   or (f.message is not None and not isinstance(f.message, str)) for f in parsed):
-                raise ValueError("invalid finding record")
-            if result.engine_id == "pyrules" and result.stdout.strip() and not parsed:
+            if (result.engine_id == "pyrules" and result.stdout.strip()
+                    and not pyrules_located_findings(result.stdout, Path("."))):
                 raise ValueError("no parseable flake8 findings")
             return result
         docs = list(iter_json_objects(result.stdout))
@@ -659,7 +756,8 @@ def normalize_erclint_result(result: EngineResult) -> EngineResult:
                     if not isinstance(payload, list) or any(not isinstance(item, dict) for item in payload):
                         raise ValueError(f"invalid {analyzer!r} payload for {pkg!r}")
                     if any(not isinstance(item.get("posn", ""), str)
-                           or not isinstance(item.get("message", ""), str) for item in payload):
+                           or not isinstance(item.get("message", ""), str)
+                           or not _valid_suppression(item) for item in payload):
                         raise ValueError(f"invalid {analyzer!r} diagnostic for {pkg!r}")
                     if result.engine_id != "erclint" or analyzer != "unusedparams":
                         continue
@@ -692,7 +790,7 @@ def normalize_erclint_result(result: EngineResult) -> EngineResult:
     except (ValueError, TypeError, AttributeError, KeyError) as error:
         # no-report: malformed engine output returns a failing result with the parse error on stderr
         return replace(result, exit_code=(max(result.exit_code, 2) if result.engine_id == "erclint"
-                                         else result.exit_code or 2), stdout="",
+                                         else result.exit_code or 2), stdout="", checked=frozenset(),
                        stderr=result.stderr + f"tackbox: invalid {result.engine_id} output: {error}\n")
     stderr = result.stderr
     for pkg, failures in errors.items():
@@ -703,8 +801,10 @@ def normalize_erclint_result(result: EngineResult) -> EngineResult:
                             for error, analyzers in failures.items())
         stderr += f"tackbox: {result.engine_id} analyzers failed for {pkg!r}: {details}\n"
     stdout = json.dumps(normalized, indent="\t") + "\n" if normalized else ""
-    code = max(result.exit_code, int(bool(errors))) if result.engine_id == "erclint" else result.exit_code
-    return replace(result, exit_code=code, stdout=stdout, stderr=stderr)
+    code = max(result.exit_code, int(bool(errors)))
+    # Go and Java can emit checked paths before a later analyzer fails.
+    checked = frozenset() if code or errors else result.checked
+    return replace(result, exit_code=code, stdout=stdout, stderr=stderr, checked=checked)
 
 
 def parse_erclint_findings(raw: str, *, allow_errors: bool = False) -> list[dict]:
@@ -823,13 +923,17 @@ class Finding:
     marker_kind: str | None = None
     marker_line: int | None = None
 
+    def marker_key(self) -> tuple[str | None, int | None, str | None]:
+        return self.file, self.marker_line, self.marker_kind
+
 
 def parse_machine_findings(stdout: str) -> list[Finding]:
     """Parse the internal one-JSON-object-per-line machine output. Bins emit
     valid JSON per finding; a missing file/line becomes None (location
     unknown)."""
     out: list[Finding] = []
-    for line in stdout.splitlines():
+    # splitlines() would split JSON strings containing U+2028.
+    for line in stdout.split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -911,7 +1015,7 @@ def javalint_located_findings(stdout: str, _repo_root: Path) -> list[Finding]:
 # The path is non-greedy so a Windows drive colon stays with the file.
 _FLAKE8_LINE = re.compile(
     r"^(?P<file>.+?):(?P<line>\d+):\d+: (?P<code>TBX\d+|"
-    + "|".join(re.escape(code) for code in PYFLAKES_CODES) + r") (?P<msg>.*)$"
+    + "|".join(re.escape(code) for code in FLAKE8_CODES) + r") (?P<msg>.*)$"
 )
 
 
@@ -1052,6 +1156,7 @@ def _java_argfile_argv(
 
 # The rule id bin/tackbox-eslint.js gives a file ESLint cannot parse.
 JS_SYNTAX_ERROR = "tackbox/syntax-error"
+SYNTAX_ERRORS = frozenset({JS_SYNTAX_ERROR, CODE_TO_ID["E999"]})
 
 # --- Dev-mode engine specs ------------------------------------------------
 
@@ -1071,6 +1176,7 @@ _RUST_EXTS = frozenset([".rs"])
 _OPENGREP_EXTS = _GO_EXTS
 # Prose duplication is not a defect, so leave Markdown out.
 _JSCPD_EXTS = _GO_EXTS | _PY_EXTS | _JAVA_EXTS | _JS_EXTS | _RUST_EXTS
+DUPLICATION_ENGINE = "tackbox-jscpd"
 
 
 def _built_go_binary(tackbox_root: Path, name: str) -> Path:
@@ -1086,18 +1192,26 @@ def _built_go_binary(tackbox_root: Path, name: str) -> Path:
 
 
 def resolve_dev_versions(tackbox_root: Path) -> dict[str, str]:
-    """Resolve local versions for the banner (`?` when unavailable).
+    def installed(package: str) -> str:
+        manifest = tackbox_root / "node_modules" / package / "package.json"
+        return json.loads(manifest.read_text(encoding="utf-8"))["version"]
 
-    Only used by the CLI banner; kept here so registry and version
-    resolution share the same binary-location logic.
-    """
     return {
-        "erclint": _erclint_dev_version(tackbox_root),
-        "opengrep": _banner_version("opengrep"),
-        "node": _version_from_binary("node", ("--version",), strip_v=True),
-        "eslint": _version_from_npm_manifest(tackbox_root, "eslint"),
-        "markdownlint": _version_from_npm_manifest(tackbox_root, "markdownlint"),
+        "engines": "dev",
+        "erclint": "dev",
+        "opengrep": _banner_field(lambda: _banner_version("opengrep")),
+        "node": _banner_field(lambda: probe_version(Path("node"))),
+        "eslint": _banner_field(lambda: installed("eslint")),
+        "markdownlint": _banner_field(lambda: installed("markdownlint")),
     }
+
+
+def _banner_field(read: Callable[[], str]) -> str:
+    try:
+        return read()
+    except (EnginesStoreError, OSError, ValueError, KeyError, TypeError):
+        # no-report: the banner only informs; an engine or doctor reports a broken install
+        return "?"
 
 
 def _banner_version(name: str) -> str:
@@ -1111,46 +1225,6 @@ def _banner_version(name: str) -> str:
     key = store.platform_key()
     pins = load_engines_json()["tools"] if is_hermetic() else _checkout_tools(key) if key else {}
     return pins[name]["version"] if name in pins else "-"
-
-
-def _erclint_dev_version(tackbox_root: Path) -> str:
-    try:
-        bin_ = _built_go_binary(tackbox_root, "erclint")
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        # no-report: no go toolchain - the dev binary builds on demand, so the
-        # version banner degrades to "?" rather than crash
-        return "?"
-    return _version_from_binary(bin_, ("--version",), prefix="erclint ")
-
-
-def _version_from_binary(
-    binary, args: tuple[str, ...], prefix: str = "", strip_v: bool = False
-) -> str:
-    try:
-        result = proc.run(
-            [str(binary), *args], capture_output=True, check=True
-        )
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        # no-report: binary missing or non-zero exit - the version banner degrades to "?"
-        return "?"
-    line = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
-    if not line:
-        return "?"
-    if prefix and line.startswith(prefix):
-        line = line[len(prefix):]
-    if strip_v and line.startswith("v"):
-        line = line[1:]
-    return line or "?"
-
-
-def _version_from_npm_manifest(tackbox_root: Path, pkg: str) -> str:
-    manifest = tackbox_root / "node_modules" / pkg / "package.json"
-    try:
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        # no-report: manifest missing or unparseable - the version banner degrades to "?"
-        return "?"
-    return data.get("version") or "?"
 
 
 def _erclint_argv(
@@ -1173,8 +1247,12 @@ def _erclint_argv(
 def _erclint_opengrep_argv(
     _repo_root: Path, tackbox_root: Path, files: list[str], reporters=(), paths_dir: Path | None = None
 ) -> list[str]:
-    bin_ = _built_go_binary(tackbox_root, "erclint-opengrep")
-    return [*_paths_from_argv([str(bin_)], files, paths_dir), "--opengrep", str(tool("opengrep").path)]
+    return _opengrep_argv(_built_go_binary(tackbox_root, "erclint-opengrep"), files, paths_dir)
+
+
+def _opengrep_argv(wrapper: Path, files: list[str], paths_dir: Path) -> list[str]:
+    return [*_paths_from_argv([str(wrapper)], files, paths_dir),
+            "--opengrep", str(tool("opengrep").path), "--text", str(paths_dir / _CONSOLE_TEXT)]
 
 
 def _tackbox_jscpd_argv(
@@ -1210,26 +1288,14 @@ def _physical_endpoint_path(repo_root: Path, name: str) -> tuple[Path, str] | No
     return path, rel.as_posix()
 
 
-def _raw_endpoint_files(repo_root: Path, report: dict) -> tuple[bool, list[str]]:
-    duplicates = report.get("duplicates")
-    if not isinstance(duplicates, list):
-        raise EnginesStoreError("parse jscpd report: missing duplicates array")
-    files: set[str] = set()
-    for index, duplicate in enumerate(duplicates):
-        if not isinstance(duplicate, dict):
-            raise EnginesStoreError(
-                f"parse jscpd report: duplicates[{index}] is not an object"
-            )
-        for side in ("firstFile", "secondFile"):
-            endpoint = duplicate.get(side)
-            if not isinstance(endpoint, dict) or not isinstance(endpoint.get("name"), str):
-                raise EnginesStoreError(
-                    f"parse jscpd report: duplicates[{index}].{side}.name is missing"
-                )
-            physical = _physical_endpoint_path(repo_root, endpoint["name"])
-            if physical is not None:
-                files.add(physical[1])
-    return bool(duplicates), sorted(files)
+_ENDPOINT_NAME = re.compile(r'"name"\s*:\s*("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*")')
+
+
+def _raw_endpoint_files(repo_root: Path, report: str) -> tuple[bool, list[str]]:
+    """Leave validation to the wrapper so it can report malformed output."""
+    names = {json.loads(name) for name in _ENDPOINT_NAME.findall(report)}
+    physical = (_physical_endpoint_path(repo_root, name) for name in names)
+    return bool(names), sorted({path[1] for path in physical if path is not None})
 
 
 def _write_callable_zones(
@@ -1250,32 +1316,21 @@ def _write_callable_zones(
     )
 
 
-def _prepare_jscpd_argv(
-    wrapper: Path,
-    jscpd: Path,
-    repo_root: Path,
-    files: list[str],
-    paths_dir: Path | None,
-) -> list[str]:
-    """Run jscpd once, extract endpoint-file zones, return post-processor argv."""
-    if paths_dir is None:
-        raise ValueError("tackbox-jscpd preparation requires a temporary argv dir")
+def _run_jscpd(jscpd: Path, repo_root: Path, files: list[str], output: Path, *options: str) -> None:
     absolute = []
     for file in files:
         path = Path(file)
         absolute.append(str(path if path.is_absolute() else (repo_root / path).resolve()))
-    config = paths_dir / "jscpd.config.json"
+    config = output / "jscpd.config.json"
     config.write_text(
         json.dumps({"path": absolute}, separators=(",", ":")),
         encoding="utf-8",
     )
-    report_path = paths_dir / "jscpd-report.json"
     argv = [
         str(jscpd),
-        "--min-tokens", "50",
-        "--min-lines", "5",
+        *options,
         "--reporters", "json",
-        "--output", str(paths_dir),
+        "--output", str(output),
         "--absolute",
         "--no-gitignore",
         "--no-colors", "--no-tips", "--silent",
@@ -1295,17 +1350,47 @@ def _prepare_jscpd_argv(
         raise EnginesStoreError(
             f"run jscpd ({jscpd}) failed ({completed.returncode}): {detail}"
         )
-    try:
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        raise EnginesStoreError(f"parse jscpd report {report_path}: {e}") from e
-    has_endpoints, endpoint_files = _raw_endpoint_files(repo_root, report)
-    head = [str(wrapper), "--report", str(report_path)]
+
+
+def _prepare_jscpd_argv(
+    wrapper: Path,
+    jscpd: Path,
+    repo_root: Path,
+    files: list[str],
+    paths_dir: Path | None,
+) -> list[str]:
+    if paths_dir is None:
+        raise ValueError("tackbox-jscpd preparation requires a temporary argv dir")
+    _run_jscpd(jscpd, repo_root, files, paths_dir, "--min-tokens", "50", "--min-lines", "5")
+    report_path = paths_dir / "jscpd-report.json"
+    has_endpoints, endpoint_files = _raw_endpoint_files(repo_root, proc.decode(report_path.read_bytes()))
+    head = [str(wrapper), "--report", str(report_path), "--text", str(paths_dir / _CONSOLE_TEXT)]
     if has_endpoints:
         zones_path = paths_dir / "callable-zones.json"
         _write_callable_zones(repo_root, endpoint_files, zones_path)
         head.extend(["--callable-zones", str(zones_path)])
     return _paths_from_argv(head, files, paths_dir)
+
+
+def _jscpd_coverage_argv(
+    repo_root: Path, tackbox_root: Path, files: list[str], _reporters=(), paths_dir: Path | None = None
+) -> list[str]:
+    # Zero thresholds keep small files in the coverage report.
+    _run_jscpd(tool("jscpd").path, repo_root, files, paths_dir, "--complexity",
+               "--summary-top", str(len(files)), "--min-tokens", "0", "--min-lines", "0")
+    wrapper = (_hermetic_erclint_bin("tackbox-jscpd") if is_hermetic()
+               else _built_go_binary(tackbox_root, "tackbox-jscpd"))
+    return [str(wrapper), "--coverage", str(paths_dir / "jscpd-complexity.json")]
+
+
+_JSCPD_COVERAGE = EngineSpec(DUPLICATION_ENGINE, _JSCPD_EXTS, _jscpd_coverage_argv, shared=True)
+
+
+def jscpd_coverage(repo_root: Path, files: list[str], shared_runs: SharedRuns | None) -> EngineResult:
+    """jscpd can skip files and still exit 0."""
+    [result] = run_engines([(_JSCPD_COVERAGE, files)], repo_root, _TACKBOX_PKG_ROOT.parent.parent,
+                           machine=True, shared_runs=shared_runs)
+    return result
 
 
 def _javalint_src_hash(tackbox_root: Path) -> str:
@@ -1392,7 +1477,7 @@ def _pyrules_argv(
         "-W", "ignore::RuntimeWarning:runpy",
         "-m", "tackbox.pyrules.checker",
         "--files-from", listfile,
-        "--isolated", "--disable-noqa", "--select=" + ",".join(("TBX", *PYFLAKES_CODES)),
+        "--isolated", "--disable-noqa", "--select=" + ",".join(("TBX", *FLAKE8_CODES)),
         *flag,
     ]
 
@@ -1423,6 +1508,7 @@ DEV_ENGINES: list[EngineSpec] = [
         build_argv=_erclint_argv,
         package_mode=True,
         path_filter=_drop_go_testdata,
+        machine_flag=True,
     ),
     EngineSpec(
         id="erclint-opengrep",
@@ -1430,21 +1516,25 @@ DEV_ENGINES: list[EngineSpec] = [
         build_argv=_erclint_opengrep_argv,
         path_filter=_drop_go_testdata,
         machine_flag=True,
+        judges_markers=False,
         tools=("opengrep",),
+        shared=True,
     ),
     EngineSpec(
-        id="tackbox-jscpd",
+        id=DUPLICATION_ENGINE,
         extensions=_JSCPD_EXTS,
         build_argv=_tackbox_jscpd_argv,
         path_filter=_drop_go_testdata,
         machine_flag=True,
         cacheable=False,
         tools=("jscpd",),
+        shared=True,
     ),
     EngineSpec(
         id="javalint",
         extensions=_JAVA_EXTS,
         build_argv=_javalint_argv,
+        machine_flag=True,
     ),
     EngineSpec(
         id="tackbox-eslint",
@@ -1503,8 +1593,7 @@ def _erclint_argv_hermetic(
 def _erclint_opengrep_argv_hermetic(
     _repo_root: Path, _tackbox_root: Path, files: list[str], reporters=(), paths_dir: Path | None = None
 ) -> list[str]:
-    return [*_paths_from_argv([str(_hermetic_erclint_bin("erclint-opengrep"))], files, paths_dir),
-            "--opengrep", str(tool("opengrep").path)]
+    return _opengrep_argv(_hermetic_erclint_bin("erclint-opengrep"), files, paths_dir)
 
 
 def _tackbox_jscpd_argv_hermetic(
@@ -1552,6 +1641,7 @@ HERMETIC_ENGINES: list[EngineSpec] = [
         build_argv=_erclint_argv_hermetic,
         package_mode=True,
         path_filter=_drop_go_testdata,
+        machine_flag=True,
     ),
     EngineSpec(
         id="erclint-opengrep",
@@ -1559,21 +1649,25 @@ HERMETIC_ENGINES: list[EngineSpec] = [
         build_argv=_erclint_opengrep_argv_hermetic,
         path_filter=_drop_go_testdata,
         machine_flag=True,
+        judges_markers=False,
         tools=("opengrep",),
+        shared=True,
     ),
     EngineSpec(
-        id="tackbox-jscpd",
+        id=DUPLICATION_ENGINE,
         extensions=_JSCPD_EXTS,
         build_argv=_tackbox_jscpd_argv_hermetic,
         path_filter=_drop_go_testdata,
         machine_flag=True,
         cacheable=False,
         tools=("jscpd",),
+        shared=True,
     ),
     EngineSpec(
         id="javalint",
         extensions=_JAVA_EXTS,
         build_argv=_javalint_argv_hermetic,
+        machine_flag=True,
     ),
     EngineSpec(
         id="tackbox-eslint",
@@ -1606,19 +1700,23 @@ def active_engines() -> list[EngineSpec]:
 
 
 def load_engines_json() -> dict:
-    return json.loads((_TACKBOX_PKG_ROOT / "engines.json").read_text())
+    path = _TACKBOX_PKG_ROOT / "engines.json"
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise EnginesStoreError(f"cannot read {path}: {error}; reinstall tackbox") from error
 
 
 def resolve_hermetic_versions() -> dict[str, str]:
-    data = load_engines_json()
-    versions = {e["id"]: e.get("version", "?") for e in data.get("engines", [])}
     lock_dir = _TACKBOX_PKG_ROOT / "vendor"
     return {
-        "erclint": versions.get("erclint", "?"),
-        "opengrep": _banner_version("opengrep"),
-        "node": _banner_version("node"),
-        "eslint": _lock_version(lock_dir, "eslint"),
-        "markdownlint": _lock_version(lock_dir, "markdownlint"),
+        "engines": _banner_field(lambda: f"sha256:{engines_hash_hermetic()}"),
+        "erclint": _banner_field(
+            lambda: {e["id"]: e for e in load_engines_json()["engines"]}["erclint"]["version"]),
+        "opengrep": _banner_field(lambda: _banner_version("opengrep")),
+        "node": _banner_field(lambda: _banner_version("node")),
+        "eslint": _banner_field(lambda: _lock_version(lock_dir, "eslint")),
+        "markdownlint": _banner_field(lambda: _lock_version(lock_dir, "markdownlint")),
     }
 
 

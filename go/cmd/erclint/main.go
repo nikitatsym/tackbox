@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
 	"os"
 	"strings"
 
@@ -28,6 +29,8 @@ const reportersFlag = "--reporters="
 const usageSinksFlag = "--usage-sinks="
 const pathsFromFlag = "--paths-from"
 
+const machineFlag = "--machine"
+
 // shellSyntaxFlag makes erclint the parser of tackbox's shell gate instead.
 const shellSyntaxFlag = "-shell-syntax"
 
@@ -45,6 +48,8 @@ func main() {
 		case arg == "--version" || arg == "-version":
 			fmt.Printf("erclint %s\n", version)
 			return
+		case arg == machineFlag:
+			markers.Checked = emitChecked
 		case strings.HasPrefix(arg, reportersFlag):
 			spec = arg[len(reportersFlag):]
 		case strings.HasPrefix(arg, usageSinksFlag):
@@ -100,13 +105,19 @@ func main() {
 
 var outputMu sync.Mutex
 
+func emitChecked(pass *analysis.Pass, file *ast.File) {
+	path := pass.Fset.PositionFor(file.Package, false).Filename
+	writeLine(pass.Analyzer.Name, map[string]string{"checked": path})
+}
+
 func emitSuppressed(pass *analysis.Pass, diagnostic analysis.Diagnostic, marker markers.Marker) {
+	// Approvals address the physical line, which a //line directive would remap.
 	finding := map[string]interface{}{
-		"posn":        pass.Fset.Position(diagnostic.Pos).String(),
+		"posn":        pass.Fset.PositionFor(diagnostic.Pos, false).String(),
 		"message":     diagnostic.Message,
 		"suppressed":  true,
 		"marker_kind": marker.Kind.String(),
-		"marker_line": pass.Fset.Position(marker.Pos).Line,
+		"marker_line": pass.Fset.PositionFor(marker.Pos, false).Line,
 	}
 	writeJSON(pass, pass.Analyzer.Name, finding)
 }
@@ -124,11 +135,15 @@ func emitUnusedParams(pass *analysis.Pass, variant string, diagnostic *analysis.
 }
 
 func writeJSON(pass *analysis.Pass, analyzer string, item map[string]interface{}) {
+	writeLine(analyzer, map[string]interface{}{
+		pass.Pkg.Path(): map[string]interface{}{analyzer: []interface{}{item}},
+	})
+}
+
+func writeLine(analyzer string, record interface{}) {
 	outputMu.Lock()
 	defer outputMu.Unlock()
-	if err := json.NewEncoder(os.Stdout).Encode(map[string]interface{}{
-		pass.Pkg.Path(): map[string]interface{}{analyzer: []interface{}{item}},
-	}); err != nil {
+	if err := json.NewEncoder(os.Stdout).Encode(record); err != nil {
 		report.Error(context.Background(), "write JSON output", err, map[string]string{"analyzer": analyzer}, "erclint.output")
 		os.Exit(2)
 	}

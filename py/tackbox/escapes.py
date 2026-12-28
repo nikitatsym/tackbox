@@ -37,7 +37,7 @@ from typing import TextIO
 
 from . import proc
 from .engines import EngineSpec, active_engines, lintable
-from .gitfiles import collect_snapshot, resolve_attributes
+from .gitfiles import collect_snapshot, git, resolve_attributes
 from .reporters import FILENAME as REPORTERS_FILE
 
 # The counts block always carries every kind (a stable schema), even absent.
@@ -193,7 +193,7 @@ def _rev_identities(
         content = _git_show(root, rev, rel)
         if content is not None:
             entries += _scan_content(rel, content, verbs, marker_re, 0)
-    rep = _git_show(root, rev, REPORTERS_FILE)
+    rep = _git_show(root, rev, REPORTERS_FILE) if REPORTERS_FILE in paths else None
     if rep is not None:
         entries += _reporter_entries(rep, 0)
     for rel in sorted(rev_excluded):
@@ -354,11 +354,9 @@ def _git_version() -> tuple[int, int] | None:
 
 
 def _ls_tree(root: Path, rev: str) -> tuple[list[str], str | None]:
-    """(repo-relative paths tracked at `<rev>`, error). A bad rev yields ([], one
-    error line) - detected by returncode, not an exception, so the caller reports
-    it as the one clean infra line instead of a swallowed catch."""
+    """Return tracked files or a single diagnostic for a bad revision."""
     r = proc.run_bytes(
-        ["git", "ls-tree", "-r", "--name-only", "-z", rev],
+        ["git", "ls-tree", "-r", "-z", rev],
         cwd=root,
         capture_output=True,
     )
@@ -366,17 +364,14 @@ def _ls_tree(root: Path, rev: str) -> tuple[list[str], str | None]:
         detail = proc.decode(r.stderr).strip()
         first = detail.splitlines()[0] if detail else f"cannot resolve rev {rev!r}"
         return [], first
-    paths = [p for p in proc.decode(r.stdout).split("\0") if p]
-    return paths, None
+    entries = (entry.partition("\t") for entry in proc.decode(r.stdout).split("\0"))
+    # A submodule is a commit, which has no content to show.
+    return [path for meta, _tab, path in entries if " blob " in meta], None
 
 
 def _git_show(root: Path, rev: str, rel: str) -> str | None:
-    """`git show <rev>:<rel>` decoded utf-8/replace; None when the path is absent
-    at that rev or is binary (a NUL byte - no marker/verb text to scan)."""
-    r = proc.run_bytes(["git", "show", f"{rev}:{rel}"], cwd=root, capture_output=True)
-    if r.returncode != 0:
-        return None
-    return _decode(r.stdout)
+    """Return None for binary files; a missing blob is an error."""
+    return _decode(git(root, "show", f"{rev}:{rel}").stdout)
 
 
 def _read_worktree(root: Path, rel: str) -> str | None:

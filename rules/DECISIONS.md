@@ -779,7 +779,7 @@ red after an upgrade. `tackbox approvals` remains only the D011 consistency
 checker, so marker plus matching entry can be consistent there while full
 lint, check, and CI fail with DUP003. Marker without approval also gets the
 existing uncovered-marker result; approval without marker gets the existing
-orphan result. This is not a general unused-marker scan or clone graph.
+orphan result. D028 covers other unused `dup-ok` markers.
 
 Rationale: repeated callable contracts are language scaffolding, while a clone
 that reaches even the first implementation token is still refactoring
@@ -827,9 +827,8 @@ suppressed flag, marker kind, and marker line. These are not ordinary
 diagnostics and do not affect lint output, exit status, or codequality.
 Their sole presentation channel is the shared approvals renderer, matched
 by file, marker line, and kind: one actionable line per inconsistency.
-It names the rule being suppressed when known, otherwise asks whether the
-marker is needed. A missing finding is not evidence that the marker is unused:
-the engine may not have run. It never prints an approval entry to copy.
+It names the suppressed rule, identifies an unused marker (D028), or asks
+whether the marker is needed. It never prints an approval entry to copy.
 Multiple rules suppressed by one marker share one line. Markdown code spans
 are examples, not HTML-comment markers; an unclosed backtick run is literal.
 
@@ -1218,3 +1217,19 @@ One comment, annotation or outer attribute can disable multiple checks.
 Java matches annotation names without symbol resolution. Go follows the
 native analyzer's build and file selection. Project configuration and
 macro expansion are outside this rule.
+
+## D028 - an unused suppression marker is an error (2026-12-27)
+
+Rules affected: MARK001.
+
+Decision: lint, codequality and the post-edit hook report
+[unused markers](../docs/suppression.md#unused-markers-mark001) even if
+approved. Compare the inventory (D011) with suppressed findings (D020)
+only where the engines confirm coverage. Do not duplicate DUP003 or an
+approval diagnostic. A cache hit must not hide an unused marker.
+
+Rationale: a stale marker can silently suppress a future failure. A missing
+finding alone is not proof: the rule may not have run.
+
+Named gaps: coverage depends on the platform and Go build settings. Svelte
+`//` markers matched as text (D014) may not be comments.

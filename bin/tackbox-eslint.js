@@ -124,6 +124,10 @@ function emitMachine(results) {
       const rule = m.fatal ? 'tackbox/syntax-error' : m.ruleId
       process.stdout.write(JSON.stringify({ file, line: m.line ?? null, rule, message: m.message }) + '\n')
     }
+    // ESLint sets `fatal` even for ignored files, where its value is false.
+    if (r.messages.every(m => m.fatal === undefined)) {
+      process.stdout.write(JSON.stringify({ checked: file }) + '\n')
+    }
   }
 }
 
@@ -131,7 +135,8 @@ async function main() {
   const { decls, files, machine } = parseArgv(process.argv.slice(2))
   if (files.length === 0) {
     process.stderr.write('tackbox-eslint: no files supplied\n')
-    process.exit(2)
+    process.exitCode = 2
+    return
   }
   if (machine) {
     setSuppressedReporter(finding => {
@@ -155,11 +160,17 @@ async function main() {
     if (output) process.stdout.write(output + '\n')
   }
   const fail = results.some(r => r.errorCount > 0 || r.fatalErrorCount > 0)
-  process.exit(fail ? 1 : 0)
+  // process.exit would cut off output still queued for a pipe.
+  process.exitCode ??= fail ? 1 : 0
 }
+
+process.stdout.on('error', err => {
+  process.stderr.write(`tackbox-eslint: cannot write the report: ${err.message}\n`)
+  process.exitCode = 2
+})
 
 // no-report: CLI bootstrap, no reporter wired before main() runs
 main().catch(err => {
   process.stderr.write('tackbox-eslint: ' + (err && err.stack || err) + '\n')
-  process.exit(2)
+  process.exitCode = 2
 })

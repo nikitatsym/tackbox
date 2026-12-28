@@ -17,12 +17,12 @@ CODE_TO_ID: dict[str, str] = {
     "TBX011": "python-reporter-args",
     "TBX012": "python-unused-private",
     "TBX013": "python-check-suppression",
+    "E999": "python-syntax-error",
     "F401": "python-unused-import",
     "F841": "python-unused-variable",
 }
 
-PYFLAKES_CODES = tuple(code for code in CODE_TO_ID if not code.startswith("TBX"))
-
+FLAKE8_CODES = tuple(code for code in CODE_TO_ID if not code.startswith("TBX"))
 
 MESSAGES: dict[str, str] = {
     "TBX001": "let the exception propagate or wrap+reraise via raise ... from e",

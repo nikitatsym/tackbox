@@ -27,6 +27,9 @@ func Runner(visit func(idx *Index, pass *analysis.Pass, n ast.Node) bool) func(*
 // Suppressed receives machine-only findings without creating analysis diagnostics.
 var Suppressed func(*analysis.Pass, analysis.Diagnostic, Marker)
 
+// Checked receives files covered by all marker rules.
+var Checked func(*analysis.Pass, *ast.File)
+
 func Suppress(pass *analysis.Pass, marker Marker) *analysis.Pass {
 	copy := *pass
 	copy.Report = func(d analysis.Diagnostic) {

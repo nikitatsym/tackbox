@@ -2,6 +2,7 @@ const { spawn } = require('node:child_process')
 
 const SUBCOMMAND = 'hook-protocol'
 const TIMEOUT_MS = 20000
+const DRAIN_MS = 500
 const COMMAND_ENV = 'TACKBOX_OMP_COMMAND'
 
 const ALLOW = 'allow'
@@ -80,16 +81,22 @@ function execute(argv, event, timers, spawnChild = spawn) {
     let closed = false
     let closeCode = null
     let stdinFinished = false
+    let stopped = null
+    let drain = null
     const finish = (failure, code) => {
       if (settled) return
       settled = true
       if (timer !== null) timers.clear(timer)
-      resolve({ code, stdout, stderr, failure })
+      clearTimeout(drain)
+      const said = failure === null ? '' : stderrSummary(stderr)
+      resolve({ code, stdout, stderr, failure: said === '' ? failure : `${failure}: ${said}` })
     }
+    // The child's last stderr often holds the cause, but a grandchild can keep the pipe open.
     const stop = failure => {
-      let detail = failure
-      if (!child.kill()) detail += '; child had already exited'
-      finish(detail, null)
+      if (settled || stopped !== null) return
+      stopped = child.kill() ? failure : `${failure}; child had already exited`
+      if (closed) finish(stopped, null)
+      else drain = setTimeout(() => finish(stopped, null), DRAIN_MS)
     }
     const finishClose = () => {
       if (closed && stdinFinished) finish(null, closeCode)
@@ -111,11 +118,13 @@ function execute(argv, event, timers, spawnChild = spawn) {
     child.stderr.on('error', error => {
       stop(`the tackbox hook stderr stream failed: ${message(error)}`)
     })
-    child.on('error', error => finish(`cannot run ${argv[0]}: ${message(error)}`, null))
-    child.on('close', code => {
+    child.on('error', error => finish(stopped ?? `cannot run ${argv[0]}: ${message(error)}`, null))
+    child.on('close', (code, signal) => {
       closed = true
       closeCode = code
-      finishClose()
+      if (stopped !== null) finish(stopped, null)
+      else if (code === null) finish(`${argv[0]} was killed by ${signal}`, null)
+      else finishClose()
     })
     child.stdin.on('finish', () => {
       stdinFinished = true
@@ -124,11 +133,13 @@ function execute(argv, event, timers, spawnChild = spawn) {
     child.stdin.on('error', error => {
       stop(`the tackbox hook stdin stream failed: ${message(error)}`)
     })
+    let input = null
     // no-report: a synchronous stdin failure has the same unverified outcome as EPIPE.
     try {
-      child.stdin.end(JSON.stringify(event))
+      input = JSON.stringify(event)
+      child.stdin.end(input)
     } catch (error) {
-      stop(`the tackbox hook stdin stream failed: ${message(error)}`)
+      stop(`${input === null ? 'cannot serialize the hook event' : 'the tackbox hook stdin stream failed'}: ${message(error)}`)
     }
   })
 }

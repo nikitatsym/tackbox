@@ -281,19 +281,6 @@ def test_jscpd_endpoint_extended_length_name_maps_to_repo_relative(tmp_path):
     assert physical[1] == "sub/a.py"
 
 
-def test_jscpd_preparation_malformed_report_is_loud(monkeypatch, tmp_path):
-    def malformed(argv, *, cwd, stdout, stderr):
-        output = Path(argv[argv.index("--output") + 1])
-        (output / "jscpd-report.json").write_text("{", encoding="utf-8")
-        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
-
-    monkeypatch.setattr(engines.subprocess, "run", malformed)
-    with pytest.raises(engines.EnginesStoreError, match="parse jscpd report"):
-        engines._prepare_jscpd_argv(
-            Path("/wrapper"), Path("/jscpd"), tmp_path, ["a.py"], tmp_path
-        )
-
-
 def test_jscpd_preparation_nonzero_detector_exit_is_loud(monkeypatch, tmp_path):
     def fail(*_args, **_kwargs):
         return subprocess.CompletedProcess(

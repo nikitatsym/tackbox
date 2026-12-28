@@ -4,11 +4,12 @@ import argparse
 import json
 import re
 import sys
+import traceback
 from collections.abc import Iterator
 from pathlib import Path
 
 from . import scopes
-from .engines import Finding
+from .engines import EngineResult, Finding, recorded_failure
 
 
 _ATTRIBUTE = r"""
@@ -199,23 +200,35 @@ def main() -> int:
     parser.add_argument("--files-from", type=Path, required=True)
     parser.add_argument("--machine", action="store_true")
     args = parser.parse_args()
-    failed = False
-    try:
-        for path in args.files_from.read_text(encoding="utf-8").splitlines():
-            for finding in _findings(path):
-                if args.machine:
-                    print(json.dumps(vars(finding)))
-                elif not finding.suppressed:
-                    print(f"{path}:{finding.line}: {finding.rule}: {finding.message}")
-                failed |= not finding.suppressed
-    except (OSError, scopes.ScopesError) as error:
-        print(f"rustlint: {error}", file=sys.stderr)
-        raise SystemExit(2) from error
-    return int(failed)
+    found = False
+    failed: list[EngineResult] = []
+    for path in args.files_from.read_text(encoding="utf-8").splitlines():
+        findings = None
+        with recorded_failure("rustlint", [path], failed):
+            findings = list(_findings(path))
+        if findings is None:
+            continue
+        for finding in findings:
+            if args.machine:
+                print(json.dumps(vars(finding)))
+            elif not finding.suppressed:
+                print(f"{path}:{finding.line}: {finding.rule}: {finding.message}")
+            found |= not finding.suppressed
+        if args.machine:
+            print(json.dumps({"checked": path}))
+    for failure in failed:
+        sys.stderr.write(failure.stderr)
+    return 2 if failed else int(found)
 
 
 if __name__ == "__main__":
     # The isolated interpreter ignores PYTHONUTF8; the parent decodes both pipes as UTF-8.
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
-    sys.exit(main())
+    try:
+        _code = main()
+    except Exception as _error:
+        # Python exits 1 on a crash, which here means findings.
+        traceback.print_exc()
+        raise SystemExit(2) from _error
+    sys.exit(_code)

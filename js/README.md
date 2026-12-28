@@ -199,9 +199,10 @@ The wrapper's `--machine` output retains suppressed findings with the
 same rule text plus `suppressed`, `marker_kind`, and `marker_line`.
 Human ESLint output and its exit status ignore them. Only the shared
 approvals renderer presents them (D020 in
-[../rules/DECISIONS.md](../rules/DECISIONS.md)); a marker that excuses
-no violation produces no suppressed finding. A file that does not parse
-yields one `tackbox/syntax-error` finding where the parser stopped.
+[../rules/DECISIONS.md](../rules/DECISIONS.md)). A `{"checked": path}` line
+marks each linted file for the
+[unused marker check](../docs/suppression.md#unused-markers-mark001).
+A parse failure yields `tackbox/syntax-error` where the parser stopped instead.
 
 ## Markdown
 

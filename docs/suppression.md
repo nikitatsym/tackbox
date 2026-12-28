@@ -102,6 +102,22 @@ suppresses nothing. Svelte template expressions are matched as text.
 `long-comment` suppresses no rule. `tackbox escapes` matches the same keywords
 in raw source instead ([escapes](escapes.md)).
 
+### Unused markers (MARK001)
+
+`tackbox lint` and the post-edit hook flag markers that suppress no finding.
+Remove the marker and its approval together. For an unapproved marker,
+the approval diagnostic replaces MARK001.
+
+Every rule that honors the marker must have checked the file. A failed or
+skipped check, a parse error or a Go build constraint can prevent a verdict.
+If the same engine still reports a finding in the file, fix it first: the
+marker may just be misplaced.
+
+`dup-ok` requires a comparison of all eligible files, since the other copy
+may be outside the lint scope. If jscpd skips any code (files over 1 MB,
+non-UTF-8 files or `jscpd:ignore`), no `dup-ok` marker gets MARK001.
+MARK001 skips `long-comment` and `//` markers in Svelte template expressions.
+
 ## Approval manifest
 
 The format and example are in the [README](../README.md#approval-manifest);
@@ -137,9 +153,9 @@ only reads it, a guardrail on literal names
 still reaches the tree, where the whole-tree check establishes that markers and
 entries agree, not that the owner approved them.
 
-Approvals messages carry the suppressed rule's text when available. Otherwise
-check whether the marker is needed: a failed engine or the standalone
-`approvals` command cannot tell you what it suppresses.
+Approval messages show the suppressed rule's text or identify an
+[unused marker](#unused-markers-mark001) when possible. Otherwise check the
+marker yourself: `tackbox approvals` alone runs no engines.
 Each inconsistency takes one line; no message supplies
 an approval entry to copy. Suppressed findings stay out of ordinary lint
 output, its exit status, and codequality.

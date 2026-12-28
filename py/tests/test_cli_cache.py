@@ -13,6 +13,7 @@ Plan acceptance for step 4:
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -21,8 +22,8 @@ from pathlib import Path
 import pytest
 from conftest import commit_all, init_repo, run_lint, tackbox_env
 
+from tackbox import approvals, cli, engines, reporters
 from tackbox import cache as tackbox_cache
-from tackbox import cli
 from tackbox.engines import DEV_ENGINES, EngineResult
 
 
@@ -178,7 +179,7 @@ def test_runtime_version_change_invalidates_warm_cache(monkeypatch, tmp_path, en
     engine = next(e for e in DEV_ENGINES if e.id == engine_id)
     monkeypatch.setattr(cli, "_digests_for_engine", lambda *args: ([("source", "digest")], {}))
     monkeypatch.setattr(tackbox_cache, "engine_runtime_version", lambda *args: versions[0])
-    args = ([(engine, ["source"])], tmp_path, tmp_path, "payload", tmp_path / "cache", "policy", [])
+    args = ([(engine, ["source"])], tmp_path, tmp_path, "payload", tmp_path / "cache", (), [], [])
     cold, pending = cli._apply_cache(*args)
     assert cold == [(engine, ["source"])]
     digest = pending[engine_id]["arg_digest"][0][1]
@@ -193,7 +194,7 @@ def test_go_version_change_invalidates_warm_cache(go_repo, tmp_path, monkeypatch
     version = {"value": "go1.27.0"}
 
     def probe(argv, **kwargs):
-        if argv == ["go", "env", "GOVERSION"]:
+        if argv[:3] == ["go", "env", "GOVERSION"]:
             assert kwargs["cwd"] == go_repo
             return subprocess.CompletedProcess(argv, 0, version["value"], "")
         return real_run(argv, **kwargs)
@@ -202,13 +203,199 @@ def test_go_version_change_invalidates_warm_cache(go_repo, tmp_path, monkeypatch
     monkeypatch.setattr(tackbox_cache, "engine_runtime_version", lambda *args: "")
     engine = next(e for e in DEV_ENGINES if e.id == "erclint")
     args = ([(engine, ["pkg_a", "pkg_b", "pkg_c"])], go_repo,
-            Path(__file__).resolve().parents[2], "payload", tmp_path / "cache", "policy", [])
+            Path(__file__).resolve().parents[2], "payload", tmp_path / "cache", (), [], [])
     cold, pending = cli._apply_cache(*args)
     for _, digest in pending["erclint"]["arg_digest"]:
         tackbox_cache.mark_clean(tackbox_cache.CacheKey("payload", digest, "erclint"), tmp_path / "cache")
     assert cli._apply_cache(*args)[0] == []
     version["value"] = "go1.27.1"
     assert cli._apply_cache(*args)[0] == cold
+
+
+GO_SWALLOW = """package pkg_b
+
+import "errors"
+
+func Fail() error {
+\terr := errors.New("boom")
+\tif err != nil {
+\t\t_ = "swallowed"
+\t}
+\treturn errors.New("noop")
+}
+"""
+
+
+@pytest.mark.parametrize(("constraint", "clean", "dirty"), [
+    ("extra", "", "-tags=extra"), ("!extra", "-tags=extra", ""),
+])
+def test_build_tags_are_part_of_the_cached_unit(go_repo, tmp_path, monkeypatch, constraint, clean, dirty):
+    (go_repo / "pkg_b/tagged.go").write_text(f"//go:build {constraint}\n\n{GO_SWALLOW}")
+    for flags, code, cached in ((clean, 0, False), (clean, 0, True), (dirty, 1, False), (clean, 0, True)):
+        monkeypatch.setenv("GOFLAGS", flags)
+        result = run_lint(go_repo, tmp_path / "cache")
+        assert result.returncode == code, result.stdout + result.stderr
+        assert ("ERC001" in result.stdout) is (code == 1)
+        assert ("== erclint ==" not in result.stdout) is cached
+
+
+@pytest.fixture
+def lint_at(go_repo, tmp_path, monkeypatch, capsys):
+    # Build once rather than recompiling the analyzers for each GOAMD64 level.
+    built = {name: engines._built_go_binary(cli._tackbox_root(), name)
+             for name in ("erclint", "erclint-opengrep", "tackbox-jscpd")}
+    monkeypatch.setattr(engines, "_built_go_binary", lambda _root, name: built[name])
+    monkeypatch.setattr(cli, "_print_banner", lambda *_: None)
+    monkeypatch.setenv("TACKBOX_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("GOARCH", "amd64")
+    monkeypatch.chdir(go_repo)
+
+    def lint(level, scope, no_cache=False):
+        monkeypatch.setenv("GOAMD64", level)
+        return cli._run_lint(scope, no_cache, False, None), capsys.readouterr()
+
+    return lint
+
+
+@pytest.mark.parametrize(("constraint", "clean", "dirty"), [("amd64.v2", "v1", "v2"), ("!amd64.v2", "v2", "v1")])
+def test_a_cpu_level_that_activates_a_file_invalidates_its_package(go_repo, lint_at, constraint, clean, dirty):
+    marker = "no-report: the caller handles the failure"
+    (go_repo / "pkg_b/level.go").write_text(f"//go:build {constraint}\n\n{GO_SWALLOW}")
+    (go_repo / "pkg_c/level.go").write_text(f"//go:build {constraint}\n\npackage pkg_c\n\n// {marker}\nconst Size = 2\n")
+    (go_repo / ".tackbox").mkdir()
+    (go_repo / approvals.FILENAME).write_text(f"pkg_c/level.go: {marker}\n")
+    for level, cached in ((clean, False), (clean, True), (dirty, False), (clean, True)):
+        code, console = lint_at(level, ".")
+        assert code == int(level == dirty), console.out + console.err
+        assert ("ERC001" in console.out) is (level == dirty)
+        assert ("pkg_c/level.go:5: MARK001: " in console.out) is (level == dirty)
+        assert ("== erclint ==" not in console.out) is cached
+
+
+@pytest.mark.parametrize(("constraint", "alive", "dead", "module"), [
+    ("amd64.v2", "v2", "v1", "."), ("!amd64.v2", "v1", "v2", "other"),
+])
+def test_a_cpu_level_that_drops_a_reporter_fails_despite_the_cache(
+    go_repo, lint_at, constraint, alive, dead, module
+):
+    sink = go_repo / module / "sink"
+    sink.mkdir(parents=True)
+    (sink.parent / "go.mod").write_text(GO_MOD)
+    (sink / "s.go").write_text("package sink\n")
+    (sink / "level.go").write_text(f"//go:build {constraint}\n\npackage sink\n\nfunc Report(err error) {{}}\n")
+    (go_repo / ".tackbox").mkdir()
+    (go_repo / reporters.FILENAME).write_text(f"{module}/sink/s.go#Report: the only sink\n")
+    for level, no_cache, ran in (
+        (alive, False, True), (alive, False, False), (dead, False, True), (dead, True, True), (alive, False, False),
+    ):
+        code, console = lint_at(level, "pkg_c", no_cache)
+        assert code == (2 if level == dead else 0), console.out + console.err
+        assert ("no top-level function Report" in console.err) is (level == dead)
+        assert ("== erclint ==" in console.out) is ran
+
+
+@pytest.mark.parametrize(("config", "line"), [
+    (".gitattributes", "b.go linguist-generated\n"), (".gitignore", "b.go\n"),
+])
+def test_a_go_file_joining_the_source_set_invalidates_its_package(tmp_path, config, line):
+    repo, marker = tmp_path / "repo", "no-report: the caller handles the failure"
+    (repo / ".tackbox").mkdir(parents=True)
+    (repo / "go.mod").write_text(GO_MOD)
+    (repo / "a.go").write_text("package app\n")
+    (repo / "b.go").write_text(f"package app\n\n// {marker}\nconst Size = 2\n")
+    init_repo(repo)
+    for outside, cached in ((True, False), (True, True), (False, False), (True, True), (False, False)):
+        (repo / config).write_text(line if outside else "")
+        (repo / approvals.FILENAME).write_text("" if outside else f"b.go: {marker}\n")
+        result = run_lint(repo, tmp_path / "cache")
+        assert result.returncode == (0 if outside else 1), result.stdout + result.stderr
+        assert ("b.go:3: MARK001: " in result.stdout) != outside
+        assert ("== erclint ==" not in result.stdout) is cached
+
+
+def test_semgrepignore_is_refused_on_a_warm_cache(go_repo, tmp_path):
+    cache_home = tmp_path / "cache"
+    assert run_lint(go_repo, cache_home).returncode == 0
+    (go_repo / ".semgrepignore").write_text("pkg_a/\n")
+    refused = run_lint(go_repo, cache_home)
+    assert refused.returncode == 2 and ".semgrepignore in " in refused.stderr, refused.stderr
+    (go_repo / ".semgrepignore").unlink()
+    assert run_lint(go_repo, cache_home).returncode == 0
+
+
+REPORTER_SINKS = {
+    "pyrules": ("app.py", "x = 1\n", "sink.py", "sink.py", "def report(e):\n    print(e)\n"),
+    "tackbox-eslint": ("app.js", "export const x = 1\n", "sink.js", "sink.js",
+                       "export function report(e) { console.log(e) }\n"),
+    "erclint": ("app/app.go", "package app\n", "sink/sink.go", "sink/impl.go",
+                "package sink\n\nfunc report(err error) { println(err.Error()) }\n"),
+}
+
+
+def _scoped_lint(repo: Path, scope: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "tackbox.cli", "lint", scope], cwd=repo, capture_output=True,
+                          text=True, env=tackbox_env(TACKBOX_CACHE_HOME=str(repo / ".git/cache")))
+
+
+@pytest.mark.parametrize("engine", REPORTER_SINKS)
+def test_a_reporter_that_died_after_a_cached_run_is_found_in_its_language(tmp_path, engine):
+    app, source, declared, defined, sink = REPORTER_SINKS[engine]
+    files = {"go.mod": GO_MOD, "notes.md": MD_CLEAN, declared: "package sink\n", defined: sink, app: source,
+             ".tackbox/reporters": f"{declared}#report: the only sink\n"}
+    for name, content in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(content)
+    init_repo(tmp_path)
+    commit_all(tmp_path)
+    for section in (True, False):
+        alive = _scoped_lint(tmp_path, app)
+        assert alive.returncode == 0, alive.stdout + alive.stderr
+        assert (f"== {engine} ==" in alive.stdout) is section
+    (tmp_path / defined).write_text(sink.replace("report", "renamed"))
+    dead = _scoped_lint(tmp_path, app)
+    assert dead.returncode == 2, dead.stdout + dead.stderr
+    assert "no top-level function report" in dead.stderr
+    assert _scoped_lint(tmp_path, "notes.md").returncode == 0, "the language of the declaration is not in scope"
+
+
+@pytest.mark.parametrize(("scope", "no_cache", "readable", "code"), [
+    ("app/swallow.py", False, False, 1), ("app", True, False, 1), ("app", False, False, 2), ("app", False, True, 1),
+])
+def test_only_the_cache_of_its_own_engine_reads_a_reporter(
+    tmp_path, monkeypatch, capsys, scope, no_cache, readable, code
+):
+    repo, marker = tmp_path / "repo", "nil-return: the caller handles no match"
+    for name, content in {
+        "go.mod": GO_MOD, "app/sub/sub.go": "package sub\n",
+        "app/app.go": f"package app\n\nfunc Find() []int {{\n\t// {marker}\n\treturn nil\n}}\n",
+        "app/swallow.py": "try:\n    run()\nexcept Exception:\n    pass\n",
+        "sink/report.go": "package sink\n\nfunc Report() {}\n", "sink/generated.go/notes.txt": "",
+        ".tackbox/reporters": "sink/report.go#Report: the only sink\n",
+        approvals.FILENAME: f"app/app.go#Find: {marker}\n",
+    }.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(content)
+    init_repo(repo)
+    sha256_file = tackbox_cache.sha256_file
+
+    def digest(path):
+        if path.parts[-2:] == ("sink", "report.go") and not readable:
+            raise PermissionError(13, "Permission denied", str(path))
+        return sha256_file(path)
+
+    monkeypatch.setattr(tackbox_cache, "sha256_file", digest)
+    monkeypatch.setattr(cli, "_print_banner", lambda *_: None)
+    monkeypatch.setenv("TACKBOX_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.chdir(repo)
+    report = tmp_path / "quality.json"
+    assert cli._run_lint(scope, no_cache, False, None, str(report)) == code
+    console = capsys.readouterr()
+    assert "python-swallowed-exception" in console.out
+    assert ("== erclint-opengrep ==" in console.out) is (scope == "app")
+    failures = int(code == 2)
+    assert console.err.count("erclint failed in module .: [Errno 13] Permission denied") == failures, console.err
+    assert sorted(issue["check_name"] for issue in json.loads(report.read_text())) == [
+        "python-swallowed-exception", *["tackbox-engine-error"] * failures]
 
 
 def test_signature_change_in_b_invalidates_a(go_repo, tmp_path):
@@ -305,6 +492,16 @@ def test_corrupt_marker_does_not_fail(clean_js_repo, tmp_path):
     )
 
 
+def test_an_unusable_cache_is_one_warning_and_no_failure(clean_js_repo, tmp_path):
+    cache_home = tmp_path / "cache"
+    cache_home.write_text("a file where the cache directory belongs")
+    for _run in range(2):
+        r = run_lint(clean_js_repo, cache_home)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "== tackbox-eslint ==" in r.stdout
+        assert r.stderr.count("tackbox: warning: cache unavailable: ") == 1, r.stderr
+
+
 # -- --no-cache flag
 
 
@@ -352,7 +549,7 @@ def test_missing_digest_still_lints_and_never_caches(monkeypatch, tmp_path):
     """
     (tmp_path / "go.mod").write_text("module m\n")
     monkeypatch.setattr(
-        tackbox_cache, "erclint_package_digests", lambda root, dirs, policy: {"pkg_a": "d1"}
+        tackbox_cache, "erclint_package_digests", lambda root, dirs, policy, included: {"pkg_a": "d1"}
     )
     monkeypatch.setattr(
         tackbox_cache, "erclint_import_paths", lambda root, dirs: {"pkg_a": "m/pkg_a"}
@@ -361,7 +558,7 @@ def test_missing_digest_still_lints_and_never_caches(monkeypatch, tmp_path):
     cache_root = tmp_path / "cacheroot"
 
     filtered, pending = cli._apply_cache(
-        [(erclint, ["pkg_a", "pkg_b"])], tmp_path, tmp_path, "h", cache_root, "p", []
+        [(erclint, ["pkg_a", "pkg_b"])], tmp_path, tmp_path, "h", cache_root, (), [], []
     )
     assert [(e.id, args) for e, args in filtered] == [
         ("erclint", ["pkg_a", "pkg_b"])

@@ -34,24 +34,18 @@ HOST = store.platform_key()
 
 
 def test_hermetic_hash_changes_with_only_python_rule_or_dependency_pin(tmp_path):
-    pyrules = tmp_path / 'tackbox' / 'pyrules'
-    pyrules.mkdir(parents=True)
-    checker = pyrules / 'checker.py'
-    checker.write_text('first rule\n')
-    rust = pyrules.parent / 'rustlint.py'
-    rust.write_text('first rust rule\n')
-    (pyrules.parent / 'scopes.py').write_text('scanner\n')
-    setup = tmp_path / 'setup.py'
-    setup.write_text('flake8==7.3.0; pyflakes==3.4.0\n')
+    (tmp_path / 'tackbox' / 'pyrules').mkdir(parents=True)
+    sources = [tmp_path / name for name in (
+        'tackbox/pyrules/checker.py', 'tackbox/rustlint.py', 'tackbox/scopes.py',
+        'tackbox/unused_markers.py', 'tackbox/gitfiles.py', 'setup.py')]
+    for source in sources:
+        source.write_text('first\n')
     before = compute_payload_sha(python_rule_entries(tmp_path))
-    checker.write_text('second rule\n')
-    after_rule = compute_payload_sha(python_rule_entries(tmp_path))
-    assert after_rule != before
-    rust.write_text('second rust rule\n')
-    after_rust = compute_payload_sha(python_rule_entries(tmp_path))
-    assert after_rust != after_rule
-    setup.write_text('flake8==7.3.0; pyflakes==next\n')
-    assert compute_payload_sha(python_rule_entries(tmp_path)) != after_rust
+    for source in sources:
+        source.write_text('second\n')
+        after = compute_payload_sha(python_rule_entries(tmp_path))
+        assert after != before, source.name
+        before = after
 
 
 def _needs(cmd: str) -> None:

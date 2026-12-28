@@ -46,9 +46,9 @@ def test_parse_machine_findings_carries_message():
 
 def test_parse_machine_findings_missing_location_is_none():
     # location-unknown: reported, not dropped.
-    out = '{"rule": "opengrep-json-unparseable"}\n'
+    out = '{"rule": "go-exit-in-recover"}\n'
     assert parse_machine_findings(out) == [
-        Finding(rule="opengrep-json-unparseable", file=None, line=None)
+        Finding(rule="go-exit-in-recover", file=None, line=None)
     ]
 
 

@@ -11,6 +11,7 @@ malformed / failed resolution is loud.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -21,6 +22,7 @@ from conftest import count_calls, git, init_repo
 from tackbox import gitfiles
 from tackbox.gitfiles import (
     AttributeResolutionError,
+    GitNames,
     collect_snapshot,
     resolve_attributes,
 )
@@ -269,16 +271,30 @@ def test_malformed_check_attr_output_is_infra_error(tmp_path, monkeypatch):
 
 
 def test_check_attr_subprocess_failure_is_loud(tmp_path):
-    # A bad source rev fails the subprocess; it travels as AttributeResolutionError,
-    # not a wrapped CalledProcessError.
     root = _repo(tmp_path, "x.go linguist-generated\n", {"x.go": "package p\n"})
-    with pytest.raises(AttributeResolutionError):
+    with pytest.raises(AttributeResolutionError, match="no-such-rev"):
         resolve_attributes(root, ["x.go"], source="no-such-rev")
 
 
-def test_resolution_error_is_not_called_process_error(tmp_path):
-    # doctor must not swallow it via `except CalledProcessError`.
-    assert not issubclass(AttributeResolutionError, subprocess.CalledProcessError)
+# -- GitNames
+
+
+def test_git_names_match_the_file_and_not_only_the_letters(tmp_path, monkeypatch):
+    for name in ("a.py", "A.py"):
+        (tmp_path / name).write_text("")
+    one_file = len(list(tmp_path.iterdir())) == 1
+    names = GitNames(tmp_path, ["a.py", "gone.py"])
+    for path in ("A.py", str(tmp_path / "A.py")):
+        assert names.of(path) == ("a.py" if one_file else path)
+    assert names.of("GONE.py") == "GONE.py"
+
+    def touched(*_args):
+        raise AssertionError("an exact name needs no filesystem access")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os.path, "exists", touched)
+        patched.setattr(os.path, "samefile", touched)
+        assert names.of("a.py") == names.of(str(tmp_path / "a.py")) == "a.py"
 
 
 # -- collect_snapshot

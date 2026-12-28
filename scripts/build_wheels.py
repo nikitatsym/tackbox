@@ -240,7 +240,8 @@ def verify_wheel_payload(wheel: Path, pkg_root: Path, pkg_name: str) -> None:
 
 def python_rule_entries(py_dir: Path) -> list[dict]:
     package = py_dir / "tackbox"
-    sources = [*sorted((package / "pyrules").glob("*.py")), package / "rustlint.py", package / "scopes.py"]
+    sources = [*sorted((package / "pyrules").glob("*.py")),
+               *(package / name for name in ("rustlint.py", "scopes.py", "unused_markers.py", "gitfiles.py"))]
     entries = [
         {
             "id": source.relative_to(package).as_posix(), "kind": "rules",

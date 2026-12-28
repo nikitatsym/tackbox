@@ -46,6 +46,7 @@ class ResolvedMarker:
     address: str  # serialized `path` (file scope) or `path#chain`
     marker: str  # exact marker text (`keyword: reason`, through end of line)
     line: int  # 1-based line of the marker occurrence in the file
+    textual: bool = False  # Svelte template text may not be a comment
 
 
 @dataclass
@@ -62,6 +63,7 @@ class FileResult:
 @dataclass
 class _Sub:
     markers: list[tuple[list[str], str, int, int]] = field(default_factory=list)  # chain,text,line,byte
+    textual: list[tuple[list[str], str, int, int]] = field(default_factory=list)
     unresolvable: bool = False
 
 
@@ -632,7 +634,7 @@ def _resolve_svelte(raw: bytes, marker_re: re.Pattern[str]) -> _Sub:
         rest = scan[hit.start() + 2: len(scan) if eol < 0 else eol].decode("utf-8", errors="replace")
         mk = marker_re.search(rest)
         if mk is not None:
-            sub.markers.append(([], rest[mk.start():].strip(), scan.count(b"\n", 0, hit.start()) + 1, hit.start()))
+            sub.textual.append(([], rest[mk.start():].strip(), scan.count(b"\n", 0, hit.start()) + 1, hit.start()))
     return sub
 
 
@@ -671,8 +673,9 @@ def resolve_content(rel: str, raw: bytes, marker_re: re.Pattern[str]) -> FileRes
     if sub.unresolvable:
         return FileResult(unresolvable=True)
     out = FileResult()
-    for chain, text, line, _byte in sub.markers:
-        out.markers.append(ResolvedMarker(_address(rel, chain), text, line))
+    for markers, textual in ((sub.markers, False), (sub.textual, True)):
+        out.markers += [ResolvedMarker(_address(rel, chain), text, line, textual)
+                        for chain, text, line, _byte in markers]
     return out
 
 

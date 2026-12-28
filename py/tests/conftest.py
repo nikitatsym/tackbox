@@ -19,11 +19,14 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -97,6 +100,29 @@ def unavailable_ast_grep(monkeypatch) -> str:
 
     monkeypatch.setattr(engines, "_resolve", without_ast_grep)
     return reason
+
+
+@pytest.fixture
+def events(monkeypatch):
+    """Request bodies sent to the local TACKBOX_DSN receiver."""
+    received: list[str] = []
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("TACKBOX_DSN", f"http://key@127.0.0.1:{server.server_port}/1")
+    monkeypatch.delenv(engines.USE_INSTALLED_ENV, raising=False)
+    yield received
+    server.shutdown()
+    server.server_close()
 
 
 # How the `broken` module of `go_modules` fails -> what its diagnosis must say.
@@ -193,6 +219,13 @@ def tackbox_env(**overrides: str) -> dict[str, str]:
     return env
 
 
+def plant(root: Path, code: str) -> str:
+    """A PYTHONPATH under which every Python child runs `code` at startup."""
+    root.mkdir()
+    (root / "sitecustomize.py").write_text(code)
+    return os.pathsep.join([str(root), str(_PY_DIR)])
+
+
 def run_lint(repo, cache_home, *extra):
     """`python -m tackbox.cli lint . [extra]` under `repo` with the cache redirected
     to `cache_home`. Shared by the cache and mdlint-link CLI tests so the spawn
@@ -204,6 +237,24 @@ def run_lint(repo, cache_home, *extra):
         capture_output=True,
         text=True,
     )
+
+
+def lint_quality(tmp_path, capsys, no_cache: bool = True) -> tuple[int, str, str, list[tuple[str, str]]]:
+    """Return exit code, stdout, stderr and CodeQuality (rule, path) pairs."""
+    report = tmp_path / "quality.json"
+    code = cli._run_lint(".", no_cache, False, None, codequality_path=str(report))
+    console = capsys.readouterr()
+    issues = [(issue["check_name"], issue["location"]["path"]) for issue in json.loads(report.read_text())]
+    return code, console.out, console.err, issues
+
+
+def check_event(events: list[str], wrapper: str, stage: str, reason: str, private: str) -> None:
+    assert len(events) == 1, f"{len(events)} events for one defect"
+    [body] = events
+    event = json.loads(body.split("\n")[2])
+    assert event["fingerprint"] == [wrapper, stage]
+    assert reason in event["exception"][-1]["value"]
+    assert not re.search(private, body), body
 
 
 def count_calls(monkeypatch, module, name: str) -> dict:

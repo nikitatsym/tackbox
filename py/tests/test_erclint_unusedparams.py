@@ -10,6 +10,7 @@ import pytest
 from conftest import init_repo, tackbox_env
 from tackbox import cli, engines
 from tackbox.engines import EngineResult
+from tackbox.gitfiles import GitNames
 
 
 PARAM = {"posn": "/repo/p.go:2:13", "message": "ERC011: unused parameter x", "variant": "plain"}
@@ -27,7 +28,7 @@ def test_zero_findings_internal_variant_normalized_before_cache_and_renderers(tm
     assert "ERC010" in result.stdout
     assert cli._aggregate_exit([result]) == 1
     assert [f.rule for f in cli._located([result], Path("/repo"))] == ["unused"]
-    filtered = cli._filter_erclint_result(result, Path("/repo"), frozenset({"p.go"}))
+    filtered = cli._filter_erclint_result(result, GitNames(Path("/repo"), ["p.go"]), frozenset({"p.go"}))
     assert not filtered.stdout
     clean = normalize({"p": {"unusedparams": [PARAM]}}, {"p": {"unusedparams": [PRESENCE]}})
     info = {"arg_digest": [(".", "digest")], "arg_ip": {".": "p"}}

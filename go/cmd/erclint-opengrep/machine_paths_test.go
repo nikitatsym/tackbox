@@ -21,6 +21,7 @@ func opengrepJSON(t *testing.T, path string) []byte {
 			"start":    map[string]any{"line": 7},
 			"extra":    map[string]any{"message": "m"},
 		}},
+		"errors": []any{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -75,8 +76,12 @@ func TestRepoRelPathKeepsLiteralBackslashOffWindows(t *testing.T) {
 // against an as_posix() path, so a Windows `\` misfiles the finding silently.
 func TestMachineFindingFileIsRepoRelativePosix(t *testing.T) {
 	cwd := t.TempDir()
+	result, err := parseResult(opengrepJSON(t, filepath.Join(cwd, "pkg", "bad.go")))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var buf strings.Builder
-	if err := emitMachine(&buf, opengrepJSON(t, filepath.Join(cwd, "pkg", "bad.go")), cwd); err != nil {
+	if err := emitMachine(&buf, result.Results, cwd); err != nil {
 		t.Fatal(err)
 	}
 	var f wrapcli.Finding

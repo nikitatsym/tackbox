@@ -39,6 +39,7 @@ public final class Javalint {
     static int run(String[] args) throws IOException {
         List<String> files = new ArrayList<>();
         List<Reporters.Resolved> reporters = List.of();
+        boolean machine = false;
         for (String arg : args) {
             if (arg.equals("--version") || arg.equals("-version")) {
                 System.out.println("javalint " + VERSION);
@@ -48,14 +49,13 @@ public final class Javalint {
                 try {
                     reporters = resolveReporters(arg.substring("--reporters=".length()));
                 } catch (Reporters.ReportersException e) {
-                    // no-report: CLI boundary: a malformed or dead reporter declaration
-                    // surfaces as one stderr line + exit 2; a stack trace here is the bug
                     System.err.println("javalint: " + e.getMessage());
                     return 2;
                 }
                 continue;
             }
             if (arg.startsWith("--")) {
+                machine |= arg.equals("--machine");
                 continue;
             }
             files.add(arg);
@@ -63,6 +63,9 @@ public final class Javalint {
         List<Finding> findings = new ArrayList<>();
         for (String f : files) {
             findings.addAll(analyze(Path.of(f), reporters));
+            if (machine) {
+                System.out.println(JsonWriter.checked(f));
+            }
         }
         System.out.print(JsonWriter.write(findings));
         return 0;

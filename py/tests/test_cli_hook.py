@@ -448,7 +448,7 @@ def test_span_lines_multiline_and_repeat():
 
 
 def test_partition_location_unknown_over_reports():
-    unknown = Finding(rule="opengrep-json-unparseable", file=None, line=None)
+    unknown = Finding(rule="go-exit-in-recover", file=None, line=None)
     on, els = _partition_by_scope([unknown], {"a.go": {1}})
     assert on == [unknown] and els == []
 

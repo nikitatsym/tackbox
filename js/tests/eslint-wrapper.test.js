@@ -32,6 +32,11 @@ function runWrapper(dir, args) {
   return spawnSync('node', [WRAPPER, ...args, 'bad.js'], { cwd: dir, encoding: 'utf8' })
 }
 
+function machineRecords(dir, args = []) {
+  const r = runWrapper(dir, ['--machine', ...args])
+  return { r, records: r.stdout.trim().split('\n').map(record => JSON.parse(record)) }
+}
+
 test('inline eslint-disable cannot silence a swallow (default mode)', () => {
   inTmpDir(dir => {
     const r = runWrapper(dir, [])
@@ -74,16 +79,25 @@ for (const [ext, source, line] of [
     inTmpDir(dir => {
       const broken = `broken.${ext}`
       fs.writeFileSync(path.join(dir, broken), source)
-      const r = runWrapper(dir, ['--machine', broken])
+      const { r, records } = machineRecords(dir, [broken])
       assert.equal(r.status, 1, r.stdout + r.stderr)
-      const records = r.stdout.trim().split('\n').map(record => JSON.parse(record))
       const [syntax, ...others] = records.filter(record => record.file === broken)
       assert.deepEqual([syntax.line, syntax.rule, others], [line, 'tackbox/syntax-error', []])
       assert.match(syntax.message, /^Parsing error: ./)
       assert.ok(records.some(record => record.file === 'bad.js' && record.rule === 'tackbox/no-swallow-catch'), r.stdout)
+      assert.deepEqual(records.flatMap(record => record.checked ?? []), ['bad.js'])
     })
   })
 }
+
+test('machine output does not name an ignored file as checked', () => {
+  inTmpDir(dir => {
+    fs.mkdirSync(path.join(dir, 'node_modules'))
+    fs.writeFileSync(path.join(dir, 'node_modules', 'dep.js'), 'run()\n')
+    const { records } = machineRecords(dir, ['node_modules/dep.js'])
+    assert.deepEqual(records.flatMap(record => record.checked ?? []), ['bad.js'])
+  })
+})
 
 test('machine output preserves suppressed findings without failing human lint', () => {
   inTmpDir(dir => {
@@ -92,9 +106,9 @@ test('machine output preserves suppressed findings without failing human lint', 
     const human = runWrapper(dir, [])
     assert.equal(human.status, 0, human.stderr)
     assert.equal(human.stdout, '')
-    const machine = runWrapper(dir, ['--machine'])
+    const { r: machine, records: [finding, checked] } = machineRecords(dir)
     assert.equal(machine.status, 0, machine.stderr)
-    const finding = JSON.parse(machine.stdout)
+    assert.deepEqual(checked, { checked: 'bad.js' })
     assert.equal(finding.suppressed, true)
     assert.equal(finding.marker_kind, 'no-report')
     assert.equal(finding.marker_line, 1)
@@ -102,7 +116,7 @@ test('machine output preserves suppressed findings without failing human lint', 
     assert.equal(finding.message, 'every catch path must throw, call a reporter, or convert to a Result boundary')
     fs.writeFileSync(path.join(dir, 'bad.js'),
       '// no-report: caller tolerates this failure\ntry { work() } catch (error) { throw error }\n')
-    const remaining = JSON.parse(runWrapper(dir, ['--machine']).stdout)
+    const { records: [remaining] } = machineRecords(dir)
     assert.equal(remaining.rule, 'tackbox/ts-useless-catch')
     assert.equal(remaining.suppressed, undefined)
   })
