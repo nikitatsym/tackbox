@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from conftest import count_calls
+from conftest import break_gitdir, count_calls
 
 from tackbox import cli, doctor
 from tackbox import engines as engines_mod
@@ -283,19 +283,15 @@ def test_unlisted_sources_fail_the_toolchain_checks_beside_the_others(tmp_path, 
     assert "doctor: 11 checks, 2 failed" in out.getvalue()
 
 
-@pytest.mark.parametrize(("git_file", "reason"), [
-    ("gitdir: ../gone\n", "not a git repository: "),
-    ("garbage\n", "invalid gitfile format"),
-])
-def test_a_worktree_git_cannot_open_is_not_a_missing_repository(tmp_path, monkeypatch, git_file, reason):
-    (tmp_path / ".git").write_text(git_file)
+@pytest.mark.parametrize("git_file", ["gitdir: ../gone\n", "garbage\n"])
+def test_a_worktree_git_cannot_open_is_not_a_missing_repository(tmp_path, monkeypatch, git_file):
+    reason = break_gitdir(tmp_path, git_file)
     (tmp_path / "Main.java").write_text("class Main {}\n")
     monkeypatch.chdir(tmp_path)
     out = io.StringIO()
     with mock.patch.object(engines_mod, "is_hermetic", return_value=False):
         assert doctor.run(out) == 1
-    assert "fail java-toolchain: cannot list the source files: git rev-parse failed (exit 128)" in out.getvalue()
-    assert reason in out.getvalue()
+    assert f"fail java-toolchain: cannot list the source files: {reason}" in out.getvalue()
     assert "ok git-in-path" in out.getvalue()
 
 

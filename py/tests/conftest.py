@@ -205,6 +205,16 @@ def init_repo(root: Path, *, commit: bool = False) -> None:
         git(root, "commit", "-q", "-m", "fixture")
 
 
+def break_gitdir(root: Path, git_file: str = "gitdir: ../gone\n") -> str:
+    """Return the failure that Git itself gives for the broken `root/.git`."""
+    (root / ".git").write_text(git_file)
+    refused = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
+                             env=os.environ | {"LC_ALL": "C", "LANG": "C"})
+    reason = refused.stderr.strip()
+    assert refused.returncode == 128 and reason, refused
+    return f"git rev-parse failed (exit 128): {reason}"
+
+
 def commit_all(root: Path, msg: str = "snap") -> None:
     git(root, "add", ".")
     git(root, "commit", "-q", "-m", msg)

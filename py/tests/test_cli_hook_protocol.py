@@ -8,7 +8,7 @@ import sys
 import pytest
 from pathlib import Path
 
-from conftest import GO_MODULE_FAILURES, commit_all, git, init_repo, tackbox_env
+from conftest import GO_MODULE_FAILURES, break_gitdir, commit_all, git, init_repo, tackbox_env
 
 from tackbox import cli, engines, hookproto
 from tackbox.gitfiles import GitNames
@@ -609,11 +609,11 @@ def test_repository_discovery_corrupt_git_config_is_unverified(tmp_path, monkeyp
 
 @pytest.mark.parametrize(("phase", "decision"), [("pre", "block"), ("post", "warn")])
 def test_a_worktree_with_a_broken_gitdir_is_unverified_not_inactive(tmp_path, phase, decision):
-    (tmp_path / ".git").write_text("gitdir: ../gone\n")
+    reason = break_gitdir(tmp_path)
     (tmp_path / "a.py").write_text("x = 1\n")
     payload = _decide(_event(phase, "edit", [_edit_target(tmp_path, "a.py")]))
     assert payload["decision"] == decision, payload
-    assert "not a git repository: " in payload["reason"]
+    assert reason in payload["reason"]
 
 
 def test_an_unreadable_index_is_named_by_git(tmp_path):

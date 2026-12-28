@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import commit_all, git, init_repo, tackbox_env
+from conftest import break_gitdir, commit_all, git, init_repo, tackbox_env
 
 MARKED = "def f():\n    return 1  # no-report: the caller retries\n"
 
@@ -18,18 +18,13 @@ def _outside(_root):
     return "not inside a git worktree"
 
 
-def _broken_gitdir(root):
-    (root / ".git").write_text("gitdir: ../gone\n")
-    return "git rev-parse failed (exit 128): fatal: not a git repository: "
-
-
 def _corrupt_index(root):
     init_repo(root, commit=True)
     (root / ".git/index").write_bytes(b"garbage" * 10)
     return "index file corrupt"
 
 
-@pytest.mark.parametrize("damage", [_outside, _broken_gitdir, _corrupt_index])
+@pytest.mark.parametrize("damage", [_outside, break_gitdir, _corrupt_index])
 @pytest.mark.parametrize(("command", "code"), [(["lint", "."], 2), (["approvals"], 1), (["escapes"], 1)])
 def test_a_git_failure_is_one_reason_and_the_documented_code(tmp_path, damage, command, code):
     (tmp_path / "a.py").write_text("x = 1\n")
