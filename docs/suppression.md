@@ -1,7 +1,6 @@
 # Suppression markers, approvals, and excluded code
 
-The README's [Exceptions](../README.md#exceptions) section is the overview;
-this file holds the details.
+[When to use a marker](../README.md#exceptions)
 
 ## Markers
 
@@ -17,11 +16,11 @@ ordinary comment token:
   immediately above an element or a suppression directive (see
   [Svelte template markers](../js/README.md#svelte-template-markers)).
 
-The keywords that suppress a finding are `no-report`, `parse-skip`,
-`nil-return`, `test-skip`, `check-skip`, and `dup-ok`. Placement per rule (above the `try`,
-standalone above the block, directly above the statement) is each rule's own
-contract. A marker suppresses only with a reason of at least 10 characters
-(D009).
+The keywords are `no-report`, `parse-skip`, `nil-return`, `test-skip`,
+`check-skip` and `dup-ok`. A marker needs a reason of at least 10 characters
+(D009). Placement depends on the rule. For example, Python's TBX001 points
+to the `try`, but `# no-report: <reason>` goes inside the `except` block,
+directly above its first statement.
 
 For `test-skip` and `check-skip`, a reason may continue on adjacent
 standalone comment lines. The marker line itself must meet the minimum
@@ -120,8 +119,14 @@ MARK001 skips `long-comment` and `//` markers in Svelte template expressions.
 
 ## Approval manifest
 
-The format and example are in the [README](../README.md#approval-manifest);
-`--draft` and the exit codes are under [Commands](../README.md#commands).
+At the repository root, `.tackbox/approvals` holds one line per approved
+occurrence: the file path, the chain of scopes and the exact marker text.
+
+```text
+py/app/svc.py#Handler.process: no-report: caller logs the failure
+js/src/boot.ts#init.<h4f2a9c1e>: no-report: splash fallback, reported upstream
+tools/gen.mjs: parse-skip: config validated upstream
+```
 
 The chain walks functions, classes, methods, PowerShell enums, Rust modules,
 traits and `impl` blocks, or Markdown headings, joined by `.`; an entry with
@@ -137,8 +142,8 @@ identical occurrence.
 Every marker needs a covering entry and every entry a live marker; an entry
 without one is an orphan. `tackbox lint` reports both under an
 `approvals (whole tree):` header. To adopt tackbox in a repo that already
-carries markers, generate the lines with `tackbox approvals --draft`, review
-them line by line, and commit.
+carries markers, generate the lines with [`tackbox approvals --draft`](cli.md#approvals)
+and review them one by one with the owner before committing.
 
 Only markers in lintable files count (D012). A Go `testdata/` file, a
 `.java.txt` fixture or a `.sh` file for an [unknown interpreter](rules.md#shell)
@@ -150,26 +155,26 @@ removing them. In Oh My Pi an agent can ask for
 [one marker](agent-hook.md#asking-for-one-marker). The whole-tree check
 establishes that markers and entries agree, not that the owner approved them.
 
-Approval messages show the suppressed rule's text or identify an
-[unused marker](#unused-markers-mark001) when possible. Otherwise check the
-marker yourself: `tackbox approvals` alone runs no engines.
-Each inconsistency takes one line; no message supplies
-an approval entry to copy. Suppressed findings stay out of ordinary lint
-output, its exit status, and codequality.
+Each inconsistency gets one line, never a manifest entry to copy. When known,
+`tackbox lint` names the suppressed finding or [unused marker](#unused-markers-mark001).
+`tackbox approvals` runs no lint engines. Suppressed findings do not affect
+ordinary lint output, exit status or the Code Quality report.
 
 ## Generated and vendored code
 
-Findings in generated or vendored files are not fixable in the file (they
-belong in the generator), and a marker cannot survive regeneration, so tackbox
-reads the host's own attributes from `.gitattributes` the way GitHub and
-GitLab do, with no exclude surface of its own.
+Regenerating a file can erase a marker. To exclude generated or vendored
+files, set `linguist-generated`, `gitlab-generated` or `linguist-vendored`
+in `.gitattributes`, as you would for GitHub or GitLab:
 
-A file is excluded when `git check-attr` reports one of the three attributes
-as set. For the [README example](../README.md#generated-and-vendored-code),
-`gen/**` excludes everything under `gen/`; `vendor/**` the same for
-vendored. `=false` re-includes a single file inside an excluded tree
-(`gen/keep.go` is linted normally); `-attr` and `!attr` also leave a file in.
-Only `set` / `=true` excludes.
+```text
+gen/**       linguist-generated
+vendor/**    linguist-vendored
+gen/keep.go  linguist-generated=false
+```
+
+Use `dir/**`, not `dir/`: a trailing slash does not match a directory tree in
+`.gitattributes`. Only `set` or `true` from `git check-attr` excludes a file.
+Here `gen/keep.go` stays in scope. `-attr` and `!attr` also leave a file in.
 
 The exclusion covers everything: per-file engines, the erclint Go
 package run (a mixed package's excluded file is compiled but its

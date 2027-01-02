@@ -1,7 +1,8 @@
 # Distribution
 
-How tackbox gets the third-party engines it runs. The requirements and
-platforms are in the [README](../README.md#requirements).
+Wheels are available for Linux x86_64 and arm64 (manylinux), macOS 15+ on
+arm64, Windows x86_64 and [Android arm64](#android) (`android_24_arm64_v8a`,
+Termux). See the [requirements](../README.md#requirements) before running lint.
 
 `uvx tackbox@latest` installs a platform wheel with the CLI, Go and Markdown
 analyzers, `javalint.jar` and the rules. Third-party engines come from
@@ -110,10 +111,19 @@ and, on Android, the PowerShell parser if needed.
 
 ## Android
 
-Install the [Termux packages](../README.md#requirements), then run
-`tackbox fetch` with the version the hook runs. Repeat after a tackbox or
-Python update. This avoids a hook timeout during the first jscpd build;
-an interrupted build starts over.
+In Termux, use Python 3.13+ and a [supported Node.js](#where-each-engine-comes-from).
+Install npm separately from Node.js. Add `golang` for Go files and
+`openjdk-17` for Java files as needed.
+
+```sh
+pkg install python uv git nodejs-lts npm rust
+uvx tackbox@latest fetch
+```
+
+Run `fetch` before lint to build jscpd, ast-grep and the PowerShell parser.
+For an [agent hook](../README.md#agent-hook), replace `latest` with the
+adapter's version to avoid a hook timeout during the first jscpd build.
+An interrupted build starts over. Repeat `fetch` after updating tackbox or Python.
 
 Termux's `rust` package supplies clang for the PowerShell parser. Only
 `fetch` and `doctor` build it, once per pin and Python ABI. Lint and the

@@ -1,8 +1,8 @@
 # Escapes inventory
 
-`tackbox escapes` prints the repo's bypass surface as JSON on stdout, for
-review tooling (D013); exit codes are under [Commands](../README.md#commands).
-It lists:
+`tackbox escapes` prints a JSON inventory on stdout for review (D013).
+[Exit codes](cli.md#audit-exceptions) tell you whether the scan ran, not
+whether it found exceptions. The inventory lists:
 
 - **suppression markers** - every marker keyword
   ([keywords](suppression.md#markers)) followed by a colon, each with its
